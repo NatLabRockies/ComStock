@@ -70,3 +70,4 @@ documentation/reference_doc/*.out
 documentation/reference_doc/*.run.xml
 documentation/reference_doc/*.synctex*
 documentation/reference_doc/*.toc
+contam_dev_output/
