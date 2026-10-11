@@ -71,3 +71,5 @@ documentation/reference_doc/*.run.xml
 documentation/reference_doc/*.synctex*
 documentation/reference_doc/*.toc
 contam_dev_output/
+contam_survey_output/
+contam_campaign_output/
