@@ -818,6 +818,24 @@ def _assess(args) -> None:
                 "timeseries table comes from buildstockbatch's own "
                 "postprocessing crawl of the run, not from this assessment.")
             ts_locs = []
+        # Every location's hourly queries go to Athena together, the slow
+        # all-measures one of each location first; fetch_measure_hourly below
+        # then reads the answers one location at a time.
+        per_loc = []
+        for loc in ts_locs:
+            if loc["kind"] == "county" and not county_ts_ok:
+                continue
+            md_for_loc = (primary.md_county_table if loc["kind"] == "county"
+                          else primary.md_table)
+            try:
+                per_loc.append(measures.measure_hourly_queries(
+                    primary.ts_table, md_for_loc, loc, measure_ids, no_cache=args.no_cache))
+            except Exception as exc:                          # noqa: BLE001
+                # Not fatal here: the location's own pass below raises it in place.
+                logger.info("could not plan the hourly queries for %s (%s)", loc["label"], exc)
+        athena.prefetch([q[0] for q in per_loc] + [x for q in per_loc for x in q[1:]],
+                        no_cache=args.no_cache)
+
         done_locs, skipped_locs = [], {}
         for loc in ts_locs:
             # STATE locations do not need the county aggregate: the

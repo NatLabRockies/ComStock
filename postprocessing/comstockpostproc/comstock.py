@@ -38,6 +38,7 @@ from comstockpostproc.comstock_apportionment import Apportion
 from comstockpostproc.eia import EIA
 from comstockpostproc.gas_correction_model import GasCorrectionModelMixin
 from comstockpostproc.naming_mixin import NamingMixin
+from comstockpostproc import parallel
 from comstockpostproc.s3_utilities_mixin import S3UtilitiesMixin, write_geo_data
 from comstockpostproc.units_mixin import UnitsMixin
 from comstockpostproc import allocation
@@ -240,57 +241,22 @@ class ComStock(NamingMixin, UnitsMixin, GasCorrectionModelMixin, S3UtilitiesMixi
             # The upgrades found above: results files on disk, less the ones this run leaves out
             upgrade_ids = list(self.upgrade_ids_to_process)
 
-            # Import columns from buildstock, results.csv, and other files
-            up_lazyframes = []
+            # Import columns from buildstock, results.csv, and other files: one cache file per upgrade,
+            # built in worker processes when the machine has room for them (comstockpostproc.parallel)
             upgrade_ids.sort()
-            for upgrade_id in upgrade_ids:
-                self.data = None
-                self.load_data(upgrade_id, acceptable_failure_percentage, drop_failed_runs)
-                self.add_buildstock_csv_columns()
-                self.data = self.downselect_imported_columns(self.data)
-                self.rename_columns_and_convert_units()
-                self.set_column_data_types()
-                self.fix_supermarket_building_type_name()
-                self.remove_unused_as_simulated_geog_cols()
-                # Calculate/generate columns based on imported columns
-                # self.add_aeo_nems_building_type_column()  # TODO POLARS figure out apply function
-                self.add_missing_energy_columns()
-                self.add_enduse_total_energy_columns()
-                self.add_energy_intensity_columns()
-                self.add_load_intensity_columns()
-                self.add_normalized_qoi_columns()
-                self.add_peak_intensity_columns()
-                self.add_vintage_column()
-                self.add_dataset_column()
-                self.add_state_id_column()
-                # self.add_upgrade_building_id_column()  # TODO POLARS figure out apply function
-                self.add_hvac_metadata()
-                self.add_building_type_group()
-                self.add_enduse_fuel_group_columns()
-                self.add_enduse_group_columns()
-                self.add_addressable_segments_columns()
-                self.combine_emissions_cols()
-                self.add_emissions_intensity_columns()
-                self.add_criteria_pollutant_emissions_intensity_columns()
-                self.get_comstock_unscaled_monthly_energy_consumption()
-                self.add_unweighted_savings_columns()
-                # Downselect the self.data to just the upgrade
-                self.data = self.data.filter(pl.col(self.UPGRADE_ID) == upgrade_id)
-                # self._sightGlass_metadata_check(self.data)
-                # Write self.data to parquet file, hive partition on upgrade to make later processing faster
-                file_name = f'cached_simulation_outputs_upgrade{upgrade_id}.parquet'
-                upgrade_dir = f'{self.output_dir["fs_path"]}/cached_simulation_outputs/upgrade={upgrade_id}'
-                if isinstance(self.output_dir['fs'], s3fs.S3FileSystem):
-                    upgrade_dir = f's3://{upgrade_dir}'
-                else:
-                    os.makedirs(upgrade_dir, exist_ok=True)
-                file_path = f'{upgrade_dir}/{file_name}'
+            # With an athena_table_name the step also queries the run's monthly energy through
+            # self.athena_client and keeps it in self.monthly_data, so it stays in this process.
+            built = parallel.run_per_upgrade(
+                self, '_cache_simulation_outputs_for_upgrade',
+                [(u, dict(acceptable_failure_percentage=acceptable_failure_percentage,
+                          drop_failed_runs=drop_failed_runs)) for u in upgrade_ids],
+                label='simulation outputs', in_process=self.athena_table_name is not None)
+            up_lazyframes = []
+            for upgrade_id, (file_path, umap) in built.items():
+                # The savings columns each upgrade's step named; the same for every upgrade
+                if umap is not self.unweighted_weighted_map:
+                    self.unweighted_weighted_map.update(umap)
                 self.cached_parquet.append((upgrade_id, file_path)) #cached_parquet is a list of parquets used to export and reload
-                logger.info(f'Caching to: {file_path}')
-                self.data = self.data.select(self.reorder_columns(self.data.columns))
-                self.data = self.data.drop('upgrade')  # upgrade column will be read from hive partition dir name
-                with self.output_dir['fs'].open(file_path, "wb") as f:
-                    self.data.write_parquet(f, use_pyarrow=True, pyarrow_options={"use_dictionary": False})
                 up_lazyframes.append(file_path)
 
             # Create a single LazyFrame that includes all upgrades
@@ -301,6 +267,59 @@ class ComStock(NamingMixin, UnitsMixin, GasCorrectionModelMixin, S3UtilitiesMixi
         self.add_upgrade_measure_id_column()
         if self.upgrade_aliases:
             self.check_upgrade_aliases()
+
+    def _cache_simulation_outputs_for_upgrade(self, upgrade_id, acceptable_failure_percentage=0.01,
+                                              drop_failed_runs=True):
+        """Load, transform and cache one upgrade's results (with its baseline, which the savings
+        columns need); returns the cached file's path. Runs in a worker process or in this one."""
+        self.data = None
+        self.load_data(upgrade_id, acceptable_failure_percentage, drop_failed_runs)
+        self.add_buildstock_csv_columns()
+        self.data = self.downselect_imported_columns(self.data)
+        self.rename_columns_and_convert_units()
+        self.set_column_data_types()
+        self.fix_supermarket_building_type_name()
+        self.remove_unused_as_simulated_geog_cols()
+        # Calculate/generate columns based on imported columns
+        # self.add_aeo_nems_building_type_column()  # TODO POLARS figure out apply function
+        self.add_missing_energy_columns()
+        self.add_enduse_total_energy_columns()
+        self.add_energy_intensity_columns()
+        self.add_load_intensity_columns()
+        self.add_normalized_qoi_columns()
+        self.add_peak_intensity_columns()
+        self.add_vintage_column()
+        self.add_dataset_column()
+        self.add_state_id_column()
+        # self.add_upgrade_building_id_column()  # TODO POLARS figure out apply function
+        self.add_hvac_metadata()
+        self.add_building_type_group()
+        self.add_enduse_fuel_group_columns()
+        self.add_enduse_group_columns()
+        self.add_addressable_segments_columns()
+        self.combine_emissions_cols()
+        self.add_emissions_intensity_columns()
+        self.add_criteria_pollutant_emissions_intensity_columns()
+        self.get_comstock_unscaled_monthly_energy_consumption()
+        self.add_unweighted_savings_columns()
+        # Downselect the self.data to just the upgrade
+        self.data = self.data.filter(pl.col(self.UPGRADE_ID) == upgrade_id)
+        # self._sightGlass_metadata_check(self.data)
+        # Write self.data to parquet file, hive partition on upgrade to make later processing faster
+        file_name = f'cached_simulation_outputs_upgrade{upgrade_id}.parquet'
+        upgrade_dir = f'{self.output_dir["fs_path"]}/cached_simulation_outputs/upgrade={upgrade_id}'
+        if isinstance(self.output_dir['fs'], s3fs.S3FileSystem):
+            upgrade_dir = f's3://{upgrade_dir}'
+        else:
+            os.makedirs(upgrade_dir, exist_ok=True)
+        file_path = f'{upgrade_dir}/{file_name}'
+        logger.info(f'Caching to: {file_path}')
+        self.data = self.data.select(self.reorder_columns(self.data.columns))
+        self.data = self.data.drop('upgrade')  # upgrade column will be read from hive partition dir name
+        with self.output_dir['fs'].open(file_path, "wb") as f:
+            self.data.write_parquet(f, use_pyarrow=True, pyarrow_options={"use_dictionary": False})
+        self.data = None  # the caller scans every upgrade's file
+        return file_path
 
     def _aggregate_failure_summaries(self):
         # Aggregate and deduplicate lines from all failure_summary_*.csv files, then remove them
@@ -720,7 +739,9 @@ class ComStock(NamingMixin, UnitsMixin, GasCorrectionModelMixin, S3UtilitiesMixi
 
                 # Add building IDs that are missing to the list of "failed" buildings
                 assert type(up_res) is pl.DataFrame
-                missing_ids = [id for id in buildstock['sample_building_id'] if id not in up_res.get_column("building_id").to_list()]
+                # A set: rebuilding the id list for every buildstock row made this O(n^2), hours on a 100k run
+                result_ids = set(up_res.get_column("building_id").to_list())
+                missing_ids = [id for id in buildstock['sample_building_id'] if id not in result_ids]
                 base_failed_ids.update(missing_ids)
 
             # Determine the verified success/failure/NA status
@@ -2715,6 +2736,34 @@ class ComStock(NamingMixin, UnitsMixin, GasCorrectionModelMixin, S3UtilitiesMixi
         alloc_wts = alloc_wts.join(geospatial_data, on=self.TRACT_ID)
 
         return alloc_wts
+
+    def create_allocated_weights_plus_util_bills(self, upgrade_ids=None, reuse=True):
+        """create_allocated_weights_plus_util_bills_for_upgrade for every upgrade (default: all
+        the run processes), in worker processes when the machine has room for them
+        (comstockpostproc.parallel). Returns {upgrade_id: cache folder}."""
+        if upgrade_ids is None:
+            upgrade_ids = self.upgrade_ids_to_process
+        done = parallel.run_per_upgrade(
+            self, 'create_allocated_weights_plus_util_bills_for_upgrade',
+            [(u, dict(reuse=reuse)) for u in upgrade_ids], label='bills')
+        folders = {}
+        for upgrade_id, (folder, umap) in done.items():
+            # The bill columns every upgrade's step names, as the loop left them
+            if umap is not self.unweighted_weighted_map:
+                self.unweighted_weighted_map.update(umap)
+            folders[upgrade_id] = folder
+        return folders
+
+    def export_metadata_and_annual_results(self, geo_exports, upgrade_ids=None, output_dir=None):
+        """export_metadata_and_annual_results_for_upgrade for every upgrade (default: all the run
+        processes), in worker processes when the machine has room for them (comstockpostproc.parallel)."""
+        if upgrade_ids is None:
+            upgrade_ids = self.upgrade_ids_to_process
+        done = parallel.run_per_upgrade(
+            self, 'export_metadata_and_annual_results_for_upgrade',
+            [(u, dict(geo_exports=geo_exports, output_dir=output_dir)) for u in upgrade_ids],
+            label='export')
+        parallel.keep_map_of_last(self, done)
 
     def create_allocated_weights_plus_util_bills_for_upgrade(self, upgrade_id, reuse=True):
         """Weights plus utility bills for one upgrade, cached in output/ComStock <version>/

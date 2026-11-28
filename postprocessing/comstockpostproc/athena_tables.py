@@ -54,6 +54,7 @@ from __future__ import annotations
 import logging
 from dataclasses import dataclass, field
 
+from . import parallel
 from .athena_config import ATHENA_WORKGROUP
 
 logger = logging.getLogger(__name__)
@@ -464,6 +465,7 @@ def prepare_athena_tables(comstock, database: str = "enduse",
                 if len(todo.get(COUNTY_EXPORT, [])) > 1:
                     logger.warning("athena tables: the county export runs for %d "
                                    "upgrades, ~3,100 files each", len(todo[COUNTY_EXPORT]))
+                calls = []
                 for upgrade_id in sorted(set().union(*todo.values())):
                     geo = [by_dir[level] for level in (NATIONAL_EXPORT, COUNTY_EXPORT)
                            if upgrade_id in todo.get(level, ())]
@@ -471,8 +473,13 @@ def prepare_athena_tables(comstock, database: str = "enduse",
                         continue
                     logger.info("athena tables: exporting upgrade %s of %s (%s) to S3",
                                 upgrade_id, run, ", ".join(g["geo_top_dir"] for g in geo))
-                    comstock.export_metadata_and_annual_results_for_upgrade(
-                        upgrade_id=upgrade_id, geo_exports=geo, output_dir=s3_out)
+                    calls.append((upgrade_id, dict(geo_exports=geo, output_dir=s3_out)))
+                # In worker processes when the machine has room for them (comstockpostproc.parallel)
+                done = parallel.run_per_upgrade(
+                    comstock, "export_metadata_and_annual_results_for_upgrade", calls,
+                    label="athena tables: export")
+                # Each export drops the bill columns from the map; leave it as the loop did
+                parallel.keep_map_of_last(comstock, done)
             if p.crawl:
                 step = "crawling"
                 logger.info("athena tables: crawling %s into %s", run, database)

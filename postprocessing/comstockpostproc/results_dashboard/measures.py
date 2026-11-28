@@ -929,6 +929,14 @@ def assess_measures(md_table: str, upgrades: list[str], no_cache: bool = False):
     # the floor-area ones. Reporting only one invites a false discrepancy.
     stock_sqft = float(srow.get("sqft") or 0)
 
+    # The three per-measure queries below, sent to Athena together; the loop
+    # then reads their answers in order.
+    athena.prefetch([q for up in upgrades for q in (
+        (build_savings_sql(md_table, up, have, up_type), f"measure {up} savings"),
+        (build_pair_sql(md_table, up, have, up_type), f"measure {up} pair"),
+        (build_dist_sql(md_table, up, have, up_type), f"measure {up} savings dist"))],
+        no_cache=no_cache)
+
     for up in upgrades:
         sav = athena.query(build_savings_sql(md_table, up, have, up_type),
                            no_cache=no_cache, label=f"measure {up} savings")
@@ -1200,6 +1208,44 @@ def _season_of(ts: pd.Series) -> pd.Series:
     return season
 
 
+def _hourly_plan(ts_table: str, md_table: str, loc: dict, upgrades: list[str],
+                 no_cache: bool = False) -> dict:
+    """The (sql, label) of every query fetch_measure_hourly runs for `loc`.
+
+    Built in one place so a prefetch of these queries and the reads that use
+    them ask for exactly the same SQL, and so the same cached answers.
+    """
+    tt = athena.table_column_types(ts_table)
+    dialect = ts_dialect(ts_table, no_cache=no_cache)
+    up_type = str(tt.get("upgrade", "varchar"))
+    md_state = _md_state_col(md_table, no_cache=no_cache)
+    lab = loc["label"]
+    return {
+        "sqft": (build_ts_sqft_sql(md_table, loc, upgrades, up_type, md_state=md_state),
+                 f"measure ts sqft {lab}"),
+        "ts": (build_ts_sql(ts_table, md_table, loc, upgrades, dialect, up_type,
+                            md_state=md_state),
+               f"measure ts {lab}"),
+        "base": {up: (build_ts_base_sql(ts_table, md_table, loc, up, dialect, up_type,
+                                        md_state=md_state),
+                      f"measure ts base {up} {lab}") for up in upgrades},
+        "base_sqft": {up: (build_ts_base_sqft_sql(md_table, loc, up, up_type,
+                                                  md_state=md_state),
+                           f"measure ts base sqft {up} {lab}") for up in upgrades},
+    }
+
+
+def measure_hourly_queries(ts_table: str, md_table: str, loc: dict, upgrades: list[str],
+                           no_cache: bool = False, plan: dict | None = None) -> list[tuple]:
+    """fetch_measure_hourly's queries for `loc` as (sql, label) pairs, slowest
+    first, so a caller can prefetch several locations at once."""
+    plan = plan or _hourly_plan(ts_table, md_table, loc, upgrades, no_cache=no_cache)
+    # The all-measures query takes the longest (13 min per state on 103k
+    # buildings); started first, it overlaps the per-measure ones.
+    return ([plan["ts"], plan["sqft"]] + [plan["base"][u] for u in upgrades]
+            + [plan["base_sqft"][u] for u in upgrades])
+
+
 def fetch_measure_hourly(ts_table: str, md_table: str, loc: dict,
                          upgrades: list[str], no_cache: bool = False) -> pd.DataFrame:
     """Every hour of the year at `loc`, local standard time, for each scenario.
@@ -1211,25 +1257,20 @@ def fetch_measure_hourly(ts_table: str, md_table: str, loc: dict,
     The seasonal averages and the peak weeks are both computed from this frame,
     so the two can never be drawn from different data.
     """
-    tt = athena.table_column_types(ts_table)
-    dialect = ts_dialect(ts_table, no_cache=no_cache)
-    up_type = str(tt.get("upgrade", "varchar"))
-    md_state = _md_state_col(md_table, no_cache=no_cache)
-    sqft = athena.query(build_ts_sqft_sql(md_table, loc, upgrades, up_type,
-                                              md_state=md_state),
-                        no_cache=no_cache, label=f"measure ts sqft {loc['label']}")
-    ts = athena.query(build_ts_sql(ts_table, md_table, loc, upgrades,
-                                   dialect, up_type, md_state=md_state),
-                      no_cache=no_cache, label=f"measure ts {loc['label']}")
+    plan = _hourly_plan(ts_table, md_table, loc, upgrades, no_cache=no_cache)
+    # A no-op when the dashboard already prefetched every location's queries.
+    athena.prefetch(measure_hourly_queries(ts_table, md_table, loc, upgrades,
+                                           no_cache=no_cache, plan=plan), no_cache=no_cache)
+    def ask(item):
+        sql, label = item
+        return athena.query(sql, no_cache=no_cache, label=label)
+
+    sqft = ask(plan["sqft"])
+    ts = ask(plan["ts"])
     parts = [ts.merge(sqft, on="upgrade", how="left")]
     for up in upgrades:
-        b = athena.query(build_ts_base_sql(ts_table, md_table, loc, up,
-                                           dialect, up_type,
-                                           md_state=md_state),
-                         no_cache=no_cache, label=f"measure ts base {up} {loc['label']}")
-        bs = athena.query(build_ts_base_sqft_sql(md_table, loc, up, up_type,
-                                                   md_state=md_state),
-                          no_cache=no_cache, label=f"measure ts base sqft {up} {loc['label']}")
+        b = ask(plan["base"][up])
+        bs = ask(plan["base_sqft"][up])
         b["sqft_weighted"] = float(bs["sqft_weighted"].iloc[0])
         parts.append(b)
     ts = pd.concat(parts, ignore_index=True)

@@ -50,7 +50,9 @@ from __future__ import annotations
 import hashlib
 import logging
 import os
+import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import pandas as pd
@@ -83,6 +85,8 @@ def configure(database: str | None = None, reflect_table: str | None = None) -> 
     _STATE["database"] = database or os.environ.get("ATHENA_DATABASE", DEFAULT_DATABASE)
     _STATE["reflect_table"] = reflect_table
     _STATE["client"] = None            # force a reconnect on the next query
+    with _PREFETCHED_LOCK:             # answers from another connection never apply
+        _PREFETCHED.clear()
 
 
 def configured() -> tuple[str | None, str | None]:
@@ -146,10 +150,20 @@ def _cache_path(sql: str) -> Path:
 def query(sql: str, no_cache: bool = False, label: str = "") -> pd.DataFrame:
     """Execute SQL, returning a DataFrame. Cached on disk by SQL + connection."""
     path = _cache_path(sql)
+    with _PREFETCHED_LOCK:
+        df = _PREFETCHED.pop(path, None)
+    if df is not None:
+        # Fetched moments ago by prefetch(), from Athena itself (it honours
+        # no_cache the same way), so it is as fresh as running it here.
+        return df
     if not no_cache and path.exists():
         logger.info("cache hit%s: %s", f" ({label})" if label else "", path.name)
         return pd.read_parquet(path)
+    return _execute(sql, path, label)
 
+
+def _execute(sql: str, path: Path, label: str) -> pd.DataFrame:
+    """Run SQL on Athena and cache a non-empty result at `path`."""
     t0 = time.time()
     df = _client().execute(sql)
     if not isinstance(df, pd.DataFrame):
@@ -172,6 +186,92 @@ def query(sql: str, no_cache: bool = False, label: str = "") -> pd.DataFrame:
         # that read a given run's tables after those tables are rebuilt.
         path.with_suffix(".sql").write_text(sql, encoding="utf-8")
     return df
+
+
+# ---------------------------------------------------------------------------
+# several queries at once
+# ---------------------------------------------------------------------------
+# The dashboard asks Athena hundreds of questions -- three per measure for the
+# annual figures, two per measure per load-shape location -- and each one spends
+# its time waiting on Athena, not on this machine. Asked one at a time they took
+# 2 h 50 min for 69 measures and 3 states on the 2026 R1 full run. prefetch()
+# sends a batch of them at once and holds the answers until query() asks for
+# them, so the code that consumes the results stays serial and unchanged.
+#
+# Threads, not processes: each worker only waits on the network. BuildStockQuery
+# opens a new pyathena cursor per execute() on one shared connection, and the
+# client is built here, before any thread starts.
+_PREFETCHED: dict[Path, pd.DataFrame] = {}
+_PREFETCHED_LOCK = threading.Lock()
+DEFAULT_WORKERS = 8
+
+
+def query_workers() -> int:
+    """How many Athena queries prefetch() runs at once.
+
+    RESULTS_DASHBOARD_ATHENA_WORKERS overrides the default of 8; 1 turns the
+    prefetching off. Kept modest because the account's Athena query quota is
+    shared with everyone else's postprocessing and dashboards.
+    """
+    raw = os.environ.get("RESULTS_DASHBOARD_ATHENA_WORKERS", "").strip()
+    if not raw:
+        return DEFAULT_WORKERS
+    try:
+        return max(1, int(raw))
+    except ValueError:
+        logger.warning("RESULTS_DASHBOARD_ATHENA_WORKERS=%r is not a whole number; using %d",
+                       raw, DEFAULT_WORKERS)
+        return DEFAULT_WORKERS
+
+
+def prefetch(items, no_cache: bool = False, workers: int | None = None) -> int:
+    """Run (sql, label) queries concurrently ahead of the query() calls that want them.
+
+    Each result is held in memory until query() is called with the same SQL,
+    which then returns it instead of asking Athena again. Queries query() would
+    answer from the disk cache anyway are skipped. A query that fails here is
+    only logged: query() runs it again when its caller asks, so an error still
+    surfaces exactly where it did before, with the same traceback.
+
+    Returns the number of queries that ran.
+    """
+    workers = query_workers() if workers is None else max(1, int(workers))
+    todo, seen = [], set()
+    for sql, label in items:
+        path = _cache_path(sql)
+        if path in seen:
+            continue
+        seen.add(path)
+        with _PREFETCHED_LOCK:
+            if path in _PREFETCHED:
+                continue
+        if not no_cache and path.exists():
+            continue
+        todo.append((sql, path, label))
+    if workers <= 1 or len(todo) <= 1:
+        return 0              # nothing to gain; query() runs them as they come
+
+    _client()                 # one client, built before any thread uses it
+    n = min(workers, len(todo))
+    logger.info("athena: running %d queries, %d at a time", len(todo), n)
+    t0 = time.time()
+
+    def run(item):
+        sql, path, label = item
+        try:
+            df = _execute(sql, path, label)
+        except Exception as exc:                                  # noqa: BLE001
+            logger.info("athena (%s): failed while prefetching (%s); it runs again "
+                        "when it is needed", label, exc)
+            return 0
+        with _PREFETCHED_LOCK:
+            _PREFETCHED[path] = df
+        return 1
+
+    with ThreadPoolExecutor(max_workers=n, thread_name_prefix="athena") as pool:
+        done = sum(pool.map(run, todo))
+    logger.info("athena: %d of %d queries done in %.0fs", done, len(todo), time.time() - t0)
+    return done
 
 
 def invalidate_cache(needle: str) -> int:

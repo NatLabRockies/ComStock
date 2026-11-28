@@ -128,9 +128,8 @@ def main():
     alloc_wts = comstock.get_allocated_weights()
     comstock.create_allocated_weights_scaled_to_cbecs(cbecs, base_sim_outs, alloc_wts, remove_non_comstock_bldg_types_from_cbecs=True)
 
-    # Add utility bills onto allocated weights
-    for upgrade_id in comstock.upgrade_ids_to_process:
-        comstock.create_allocated_weights_plus_util_bills_for_upgrade(upgrade_id, reuse=REUSE_CACHES)
+    # Add utility bills onto allocated weights, several upgrades at once where memory allows
+    comstock.create_allocated_weights_plus_util_bills(reuse=REUSE_CACHES)
 
     # Local copies of the metadata aggregates (LOCAL_EXPORTS at the top). Nothing here
     # reads them; the S3 exports behind the Athena tables are chosen below.
@@ -157,8 +156,7 @@ def main():
     }
     geo_exports = [levels[name] for name in LOCAL_EXPORTS if name in levels]
     if geo_exports:
-        for upgrade_id in comstock.upgrade_ids_to_process:
-            comstock.export_metadata_and_annual_results_for_upgrade(upgrade_id, geo_exports)
+        comstock.export_metadata_and_annual_results(geo_exports)  # several upgrades at once where memory allows
 
     # ---- S3 exports + Athena tables ----------------------------------------
     # Checks Glue first and builds only what is missing (REBUILD_ATHENA_TABLES replaces all of it).

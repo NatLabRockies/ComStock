@@ -202,8 +202,7 @@ def main():
         # folder from another draw is rebuilt, since the S3 export reads from it.
         # REUSE_CACHES=False rebuilds every one. One per upgrade LOADED: the baseline, plus
         # every upgrade of REVIEW_RUN under INCLUDE_UPGRADES (the others load only the baseline).
-        for upgrade_id in sorted(loaded_upgrades(obj)):
-            obj.create_allocated_weights_plus_util_bills_for_upgrade(upgrade_id, reuse=REUSE_CACHES)
+        obj.create_allocated_weights_plus_util_bills(sorted(loaded_upgrades(obj)), reuse=REUSE_CACHES)
     cbecs.export_to_csv_wide()             # the dashboard reads 'CBECS wide.csv'
 
     # 5. The processed runs against each other and CBECS: figures (optional).

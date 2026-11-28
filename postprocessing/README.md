@@ -199,6 +199,28 @@ upgrade when a `TIMESERIES_LOCATIONS` entry is a county. In the two upgrade temp
 minutes per upgrade). A table that exists but lacks an upgrade this pass needs gets it
 added: Athena is asked which upgrades the table holds.
 
+### Several upgrades at once
+
+Three steps run once per upgrade: building the cached simulation outputs, the bills, and the S3
+export. They run in worker processes, as many at a time as the computer has room for, and the
+dashboard sends its Athena queries several at a time. Nothing in the templates needs to change;
+two environment variables set how many.
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `CSPP_WORKERS` | `auto` | Worker processes for the per-upgrade steps. `auto` runs one upgrade alone, measures its peak memory, then starts as many workers as the free memory and the CPUs allow (4 CPUs each). A step that took under 15 seconds for that upgrade, such as one that reused its cache, runs the rest in the driver's own process. A number fixes the count; `1` runs every upgrade in the driver's own process, one at a time. |
+| `RESULTS_DASHBOARD_ATHENA_WORKERS` | `8` | Dashboard queries sent to Athena at once. `1` sends them one at a time. The account's Athena query quota is shared with everyone else's work. |
+
+Set them before starting the driver, for example `$env:CSPP_WORKERS = '1'` in PowerShell or
+`export CSPP_WORKERS=1` in a shell. A Kestrel job inherits them from the shell that submits it.
+
+On a laptop `auto` usually starts one or two workers; on a Kestrel node it starts as many as the
+node's memory allows. The worker processes need the driver's work to start under
+`if __name__ == '__main__':`, as in every template. A driver without it runs each step in its own
+process, with a warning. If a worker stops without finishing, which usually means it ran out of
+memory, the driver stops with an error that says so. Set `CSPP_WORKERS` lower, delete the cache
+folders of the upgrades that did not finish, and run the driver again.
+
 ### Upgrade names, plot aliases and measure IDs
 
 `comstockpostproc/resources/comstock_upgrade_definitions.csv` has one row per upgrade:
@@ -689,6 +711,10 @@ How much to ask for, from the all-measure test run 10k_6 (8,634 buildings, 70 up
 - A first pass of the subset test run 10k_7 (same buildings, 18 upgrades) took 29 minutes and still
   peaked at 67 GiB: the peak comes from the stock's weights, not from the number of upgrades, so a
   first pass needs a standard node however few upgrades the run has.
+- The combined 2026 R1 full run (103,608 buildings, 69 upgrades, load shapes for 3 states) took
+  4 h 15 min on a standard node and peaked at 86 GiB, before upgrades ran several at a time
+  ("Several upgrades at once" above): 1 h 20 min for the outputs, weights, bills and S3 export, then
+  2 h 50 min for the dashboard's 650 Athena queries, sent one at a time.
 - A rerun that reuses its caches and rebuilds the dashboard peaked at 15 GiB and used about one core.
   `dict(account='eusscom', partition='shared', mem='32G', cpus=4, time='4:00:00')` fits it; Slurm's
   billing for the shared partition counts that as about 13 % of a whole node.
