@@ -208,7 +208,7 @@ two environment variables set how many.
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `CSPP_WORKERS` | `auto` | Worker processes for the per-upgrade steps. `auto` runs one upgrade alone, measures its peak memory, then starts as many workers as the free memory and the CPUs allow (4 CPUs each). A step that took under 15 seconds for that upgrade, such as one that reused its cache, runs the rest in the driver's own process. A number fixes the count; `1` runs every upgrade in the driver's own process, one at a time. |
+| `CSPP_WORKERS` | `auto` | Worker processes for the per-upgrade steps. `auto` runs one upgrade alone and measures its time and peak memory. The free memory and the CPUs then set the most workers it may start (4 CPUs each). It starts them only when they are expected to save at least a minute over running the other upgrades one after another. A step that reused its caches, or a run with few upgrades, therefore runs in the driver's own process. A number fixes the count; `1` runs every upgrade in the driver's own process, one at a time. |
 | `RESULTS_DASHBOARD_ATHENA_WORKERS` | `8` | Dashboard queries sent to Athena at once. `1` sends them one at a time. The account's Athena query quota is shared with everyone else's work. |
 
 Set them before starting the driver, for example `$env:CSPP_WORKERS = '1'` in PowerShell or
@@ -715,6 +715,13 @@ How much to ask for, from the all-measure test run 10k_6 (8,634 buildings, 70 up
   4 h 15 min on a standard node and peaked at 86 GiB, before upgrades ran several at a time
   ("Several upgrades at once" above): 1 h 20 min for the outputs, weights, bills and S3 export, then
   2 h 50 min for the dashboard's 650 Athena queries, sent one at a time.
+- With upgrades several at a time, a first pass of 10k_6 (2026-11-28, standard node, national
+  exports to S3, load shapes for 3 states) took 43 min instead of 1 h 45 min one at a time. The bills
+  took 8 min instead of 25 (4 workers of about 40 GiB each), and the dashboard took 11 min instead of
+  58. The outputs (12 min) and the S3 export (9 min) did not change: each upgrade took under
+  15 seconds, which was then the threshold for starting workers. Memory peaked at 183 GiB instead of 76 GiB,
+  because `auto` uses the memory the job has (the whole node here; only the requested `mem` on the
+  `shared` partition). Set `CSPP_WORKERS` to a number to keep the peak lower.
 - A rerun that reuses its caches and rebuilds the dashboard peaked at 15 GiB and used about one core.
   `dict(account='eusscom', partition='shared', mem='32G', cpus=4, time='4:00:00')` fits it; Slurm's
   billing for the shared partition counts that as about 13 % of a whole node.

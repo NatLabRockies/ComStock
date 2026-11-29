@@ -69,7 +69,7 @@ def test_auto_runs_a_quick_step_here_after_the_pilot(monkeypatch):
 
 def test_auto_sizes_a_pool_for_a_slow_step(monkeypatch):
     monkeypatch.delenv('CSPP_WORKERS', raising=False)
-    monkeypatch.setattr(parallel, 'MIN_TASK_SECONDS', 0)
+    monkeypatch.setattr(parallel, 'MIN_SAVING_SECONDS', float('-inf'))   # pool however small the gain
     monkeypatch.setattr(parallel, 'available_cpus', lambda: 8)
     monkeypatch.setattr(parallel, 'available_memory', lambda: 64 * parallel.GIB)
     toy = Toy()
@@ -105,6 +105,34 @@ def test_size_pool_takes_the_tighter_of_cpus_and_memory():
     assert parallel.size_pool(69, 50 * gib, 10 * gib, 104)[0] == 1
     # Unknown memory: one at a time
     assert parallel.size_pool(69, None, 100 * gib, 104)[0] == 1
+
+
+def _pools(task_s, n, workers, startup_s):
+    alone, pooled = parallel.expected_seconds(task_s, n, workers, startup_s)
+    return workers > 1 and alone - pooled >= parallel.MIN_SAVING_SECONDS
+
+
+def test_the_pool_is_used_when_it_saves_time_in_total():
+    # Measured on Kestrel, 10k_6 (69 upgrades after the pilot)
+    assert _pools(21, 69, 4, 10)        # bills: 21 s each, 4 workers by memory
+    assert _pools(11, 69, 26, 10)       # simulation outputs: quick each, but 13 min in all
+    assert _pools(14, 69, 26, 10)       # S3 export
+    # A step that reused its caches, or a run with few upgrades, stays in this process
+    assert not _pools(0.5, 69, 26, 10)
+    assert not _pools(21, 3, 4, 10)
+    assert not _pools(300, 5, 1, 10)    # one worker is no gain
+    # A slow worker start-up (a laptop's antivirus, a busy file system) counts against it
+    assert not _pools(5, 20, 4, 90)
+    alone, pooled = parallel.expected_seconds(21, 69, 4, 10)
+    assert alone == 21 * 69 and pooled == 10 + 21 * parallel.CONTENTION * 18
+
+
+def test_inactive_file_cache_counts_as_free(tmp_path):
+    stat = tmp_path / 'memory.stat'
+    stat.write_text('anon 100\nfile 900\nactive_file 300\ninactive_file 600\n', encoding='utf-8')
+    assert parallel._stat_value(str(stat), 'inactive_file') == 600
+    assert parallel._stat_value(str(stat), 'total_inactive_file') == 0
+    assert parallel._stat_value(str(tmp_path / 'missing'), 'inactive_file') == 0
 
 
 def test_configured_workers(monkeypatch):

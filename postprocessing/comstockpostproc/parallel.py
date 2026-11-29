@@ -9,12 +9,15 @@ from the run's cache files. Done one upgrade at a time they used about 8 of a Ke
 processes instead, as many as the CPUs and the memory allow.
 
 HOW MANY WORKERS. CSPP_WORKERS sets it: a number, or 'auto' (the default). 'auto' runs the
-first upgrade alone in one worker, measures how long it took and its peak memory, then sizes
-the pool for the rest from the memory still available (the Slurm job's limit on Kestrel, the
-machine's free memory elsewhere) and the CPUs this process may use (4 per worker). A step
-that took under MIN_TASK_SECONDS -- a cache that was reused -- runs the rest in this process,
-where starting workers would cost more than it saves. CSPP_WORKERS=1 keeps everything in this
-process, exactly as before.
+first upgrade alone in one worker, measures how long it took, its peak memory and how long the
+worker took to start, then sizes the pool for the rest from the memory still available (the
+Slurm job's limit on Kestrel, the machine's free memory elsewhere) and the CPUs this process
+may use (4 per worker). It then estimates the rest's time both ways -- one after another in
+this process, or in the pool, with the start-up and each upgrade taking CONTENTION times as
+long beside the others -- and starts the pool only when it is expected to save at least
+MIN_SAVING_SECONDS. A step that reused its caches, or a run with few upgrades, therefore runs
+in this process; many quick upgrades add up and go to the pool. CSPP_WORKERS=1 keeps
+everything in this process, exactly as before.
 
 PROCESSES, NOT THREADS. The steps change the ComStock object (unweighted_weighted_map grows in
 the bills step and shrinks in the export), so each worker gets its own copy. The object is
@@ -31,6 +34,7 @@ does not, the workers fail to start and the step runs in this process with a war
 from __future__ import annotations
 
 import logging
+import math
 import multiprocessing
 import os
 import pickle
@@ -44,7 +48,9 @@ logger = logging.getLogger(__name__)
 THREADS_PER_WORKER = 4      # polars threads a worker needs to keep pace; caps workers at cpus // 4
 MEMORY_HEADROOM = 1.3       # each worker is assumed to need its pilot's peak times this
 MEMORY_RESERVE = 0.10       # share of the available memory left alone
-MIN_TASK_SECONDS = 15       # quicker pilots run the rest in this process
+MIN_SAVING_SECONDS = 60     # workers only when they are expected to save at least this
+CONTENTION = 1.25           # an upgrade's time in a worker beside others, relative to alone
+                            # (bills on Kestrel, 10k_6: 21 s alone, 23-27 s beside 3 others)
 GIB = 2 ** 30
 
 
@@ -85,8 +91,25 @@ def _read_int(path: str) -> int | None:
         return None
 
 
+def _stat_value(path: str, key: str) -> int:
+    """One counter of a cgroup memory.stat file, or 0."""
+    try:
+        with open(path) as f:
+            for line in f:
+                name, _, value = line.partition(' ')
+                if name == key:
+                    return int(value)
+    except (OSError, ValueError):
+        pass
+    return 0
+
+
 def _cgroup_memory_free() -> int | None:
-    """Memory left under this process's cgroup limit (Slurm jobs, containers), or None."""
+    """Memory left under this process's cgroup limit (Slurm jobs, containers), or None.
+
+    The cgroup's usage counts the cache of files the job read or wrote, which the kernel gives
+    back under pressure. Its inactive part is counted as free, as container tools count a
+    working set; otherwise a job that has written many GB looks out of memory."""
     try:
         with open('/proc/self/cgroup') as f:
             lines = f.read().splitlines()
@@ -101,6 +124,7 @@ def _cgroup_memory_free() -> int | None:
                 d = '/sys/fs/cgroup/' + '/'.join(parts[:i])
                 limit, used = _read_int(f'{d}/memory.max'), _read_int(f'{d}/memory.current')
                 if limit and used is not None:
+                    used = max(0, used - _stat_value(f'{d}/memory.stat', 'inactive_file'))
                     free = limit - used
                     best = free if best is None else min(best, free)
         elif 'memory' in controllers.split(','):    # cgroup v1
@@ -108,6 +132,7 @@ def _cgroup_memory_free() -> int | None:
             limit = _read_int(f'{d}/memory.limit_in_bytes')
             used = _read_int(f'{d}/memory.usage_in_bytes')
             if limit and used is not None and limit < 2 ** 60:
+                used = max(0, used - _stat_value(f'{d}/memory.stat', 'total_inactive_file'))
                 free = limit - used
                 best = free if best is None else min(best, free)
     return best
@@ -201,6 +226,19 @@ def size_pool(n_tasks: int, pilot_peak: int | None, free: int | None, cpus: int)
     why = (f'{cpus} CPUs allow {by_cpu}; {free / GIB:.1f} GiB free at '
            f'{pilot_peak / GIB:.1f} GiB per worker allow {max(by_mem, 0)}')
     return n, why
+
+
+def expected_seconds(task_seconds: float, n_tasks: int, workers: int,
+                     startup_seconds: float) -> tuple[float, float]:
+    """Estimated time for n_tasks more upgrades (in this process, in a pool of `workers`),
+    from the pilot's time and its worker's start-up time."""
+    here = task_seconds * n_tasks
+    pooled = startup_seconds + task_seconds * CONTENTION * math.ceil(n_tasks / max(1, workers))
+    return here, pooled
+
+
+def _minutes(seconds: float) -> str:
+    return f'{seconds:.0f} s' if seconds < 120 else f'{seconds / 60:.0f} min'
 
 
 # ---------------------------------------------------------------------------
@@ -301,22 +339,25 @@ def run_per_upgrade(obj, method: str, calls, label: str = '', in_process: bool =
         # there is one: the baseline's step processes half the rows the others do.
         pilot = next((c for c in calls if int(c[0]) != 0), calls[0])
         rest = [c for c in calls if c is not pilot]
+        t0 = time.time()
         try:
             with _Pool(state, 1, max(1, cpus)) as pool:
                 res, umap, secs, peak = pool.submit(_run_task, method, pilot[0], pilot[1]).result()
         except BrokenProcessPool as exc:
             raise RuntimeError(_BROKEN.format(what=what, exc=exc)) from exc
+        startup = max(0.0, time.time() - t0 - secs)     # starting the worker, loading the object
         out[pilot[0]] = (res, umap)
-        if secs < MIN_TASK_SECONDS:
-            logger.info(f'{what}: upgrade {pilot[0]} took {secs:.0f} s; the rest run in this process')
-            here(rest)
-            return _ordered(out, calls)
         workers, why = size_pool(len(rest), peak, available_memory(), cpus)
-        logger.info(f'{what}: upgrade {pilot[0]} took {secs:.0f} s and peaked at '
-                    f'{(peak or 0) / GIB:.1f} GiB; {workers} worker(s) for the other {len(rest)} ({why})')
-        if workers <= 1:
+        alone, pooled = expected_seconds(secs, len(rest), workers, startup)
+        head = (f'{what}: upgrade {pilot[0]} took {secs:.0f} s (worker start {startup:.0f} s) and peaked '
+                f'at {(peak or 0) / GIB:.1f} GiB; ')
+        if workers <= 1 or alone - pooled < MIN_SAVING_SECONDS:
+            logger.info(head + f'the other {len(rest)} run in this process (about {_minutes(alone)}; '
+                        f'{workers} worker(s) would take about {_minutes(pooled)}; {why})')
             here(rest)
             return _ordered(out, calls)
+        logger.info(head + f'{workers} worker(s) for the other {len(rest)} (about {_minutes(pooled)} '
+                    f'instead of {_minutes(alone)}; {why})')
     else:
         workers = min(requested, len(calls))
         logger.info(f'{what}: {workers} worker(s) for {len(calls)} upgrades (CSPP_WORKERS={requested})')
