@@ -67,11 +67,13 @@ EU_CANDIDATES = ENDUSE_STACK_ORDER + ["exterior_equipment"]
 BILL_MEAN_COL = "calc.weighted.utility_bills.total_bill_mean..billion_usd"
 BILL_SAVINGS_COL = "calc.weighted.utility_bills.total_bill_savings_mean..billion_usd"
 
-# Savings-distribution conventions mirror
-# plot_measure_savings_distributions_enduse_and_fuel: UNWEIGHTED, zeros and
-# nulls dropped per category, percent values trimmed at +/-150%, n reported.
-# Unlike upstream, the trimmed and negative shares are also REPORTED — those
-# tails are exactly what QAQC wants to see, not hide.
+# Savings-distribution conventions follow
+# plot_measure_savings_distributions_enduse_and_fuel -- zeros and nulls dropped
+# per category, percent values trimmed at +/-150%, n reported -- except that
+# every statistic is WEIGHTED by buildings, where upstream plots one point per
+# model (savings_distribution_rows says why). Unlike upstream, the trimmed and
+# negative shares are also REPORTED — those tails are exactly what QAQC wants
+# to see, not hide.
 PCT_TRIM = 150.0
 KWH_PER_FT2_TO_KBTU = 3.412141633
 
@@ -538,11 +540,12 @@ def build_savings_sql(md_table: str, upgrade: str, have: set[str],
 def build_dist_sql(md_table: str, upgrade: str, have: set[str],
                    up_type: str = "varchar") -> str:
     cats = dist_columns(have)
-    # bldg_id so the caller can collapse a model's per-geography rows. The
-    # distribution stats here are UNWEIGHTED -- quantiles, KDE, outliers, one
-    # point per model -- so leaving a model in once per geography row silently
-    # weights it by its geographic spread.
+    # One row per (model, geography). weight is that geography's PARTIAL weight,
+    # which every distribution statistic is weighted by; bldg_id lets the counts
+    # count models rather than rows (savings_distribution_rows).
     cols = ['    bldg_id']
+    if "weight" in have:
+        cols.append('    weight')
     cols += [f'    "{c["col"]}" AS "{c["kind"]}|{c["group"]}|{c["label"]}"' for c in cats]
     for kind, c in DIM_KIND_COLS.items():
         if c in have:
@@ -557,94 +560,177 @@ def build_dist_sql(md_table: str, upgrade: str, have: set[str],
 
 
 def savings_distribution_rows(dist: pd.DataFrame, up: str, name: str) -> list[dict]:
-    """Unweighted per-model savings distributions for one measure.
+    """Savings distributions for one measure, weighted by buildings.
 
     `dist` is the build_dist_sql frame: on an apportioned aggregate, one row
-    per (model, geography). Every statistic here is unweighted -- quantiles,
-    KDE, outliers, one point per model -- so a model must enter a distribution
-    exactly once. The distribution columns are model-level (percent savings
-    and intensities are identical across a model's geography rows), so the
-    collapse is a de-replication, not an aggregation choice.
+    per (model, geography), with that geography's PARTIAL weight in `weight`.
+    Every statistic -- quantiles, mean, the negative and trimmed shares, the
+    violin's density -- is weighted by it, so a box describes the buildings the
+    stock represents rather than the sample of models.
 
-    The pooled figures collapse on the model. The by-dimension figures
-    collapse on (model, dimension value): a model whose rows fall in two
-    categories of a dimension belongs in BOTH categories' distributions, and
-    a model-level dedupe before the split would keep whichever row came first
-    and silently drop the model from the other category. Today's dimensions
-    are model attributes, where the two collapses agree; a geographic
-    dimension would not be, and this keeps that from going wrong unnoticed.
+    No row is chosen over another. The statistics run over one point per
+    (model, value), carrying the weight of the rows that hold it. Most columns
+    are the same on all of a model's rows (energy savings and intensities), so
+    the model is one point with its whole weight. The utility-bill columns are
+    not: bills are computed per state and utility, so each geography's bill is
+    its own point with that geography's share. Keeping one row per model, as
+    this did before, kept whichever row the query returned first, and that
+    changes whenever the tables are exported again. Points are sorted, and
+    every sum adds the same numbers in the same order, so the results do not
+    depend on the order the rows arrive in.
+
+    The counts stay counts of MODELS: a model is in n_models when any of its
+    rows has a nonzero value, else in n_zero when any is zero, else in
+    n_undefined. n_buildings is the weight the box rests on; total_models and
+    total_buildings are everything in the cell, and zero_share_pct and
+    undefined_share_pct the shares of those buildings whose value is zero or
+    undefined, which the box leaves out.
+
+    The by-dimension figures split the same rows by the dimension's value, so a
+    model whose rows fall in two categories adds each row's weight to its own
+    category.
+
+    A frame without `weight` gives each model a total weight of one, split
+    evenly over its rows: one vote per model.
+
+    The savings_distributions figures in the measure postprocessing pack plot
+    one point per model, unweighted, so their boxes differ from these.
     """
     rows: list[dict] = []
+    if dist.empty:
+        return rows
+    dist = dist.reset_index(drop=True)
+    ids = dist["bldg_id"].to_numpy() if "bldg_id" in dist.columns else np.arange(len(dist))
+    codes, models = pd.factorize(ids, sort=True)
+    n_all = len(models)
+    if "weight" in dist.columns:
+        weights = pd.to_numeric(dist["weight"], errors="coerce").to_numpy(float)
+    else:
+        logger.warning("distributions: upgrade %s has no weight column; each model counts once", up)
+        weights = 1.0 / np.bincount(codes, minlength=n_all)[codes]
+    usable = np.isfinite(weights) & (weights > 0)
+    # Integer copies of the weights for the building shares: integer sums are
+    # exact, so the shares too do not depend on the order of the rows.
+    scale = 2.0 ** 20
+    scaled = np.where(usable, np.rint(weights * scale), 0).astype(np.int64)
+    logger.info("distributions: upgrade %s, %d rows of %d models, weighted by buildings",
+                up, len(dist), n_all)
+    # The rows grouped by model, by weight within a model: a model's weight is
+    # then always summed in the same order.
+    by_model = np.lexsort((weights, codes))
+    run_start = np.flatnonzero(np.r_[True, codes[by_model][1:] != codes[by_model][:-1]])
+    run_len = np.diff(np.r_[run_start, len(by_model)])
+    model_weight = np.add.reduceat(np.where(usable, weights, 0.0)[by_model], run_start)
 
-    def _stat(v, kind, group, label):
-        v = pd.to_numeric(v, errors="coerce").to_numpy(float)
+    def _counts(v, c, q):
         # Dropped values are COUNTED, not just dropped: a percent saving is
         # undefined for a building with no such end use at baseline (0 -> +x
         # divides by zero), and for the HP-RTU measures that is most applicable
         # buildings for electric heating. A chart that silently drops them says
         # the measure cuts electric heating when it adds it.
-        n_undefined = int((~np.isfinite(v)).sum())
-        v = v[np.isfinite(v)]
-        n_zero = int((v == 0).sum())
-        n_nonzero = int((v != 0).sum())
-        v = v[v != 0]
+        finite = np.isfinite(v)
+        is_zero = finite & (v == 0)
+        nonzero = np.zeros(n_all, bool)
+        nonzero[c[finite & (v != 0)]] = True
+        zero = np.zeros(n_all, bool)
+        zero[c[is_zero]] = True
+        zero &= ~nonzero
+        present = np.zeros(n_all, bool)
+        present[c] = True
+        q_all = int(q.sum())
+
+        def share(part):
+            return 100.0 * int(part.sum()) / q_all if q_all else float("nan")
+        return {"n_models": int(nonzero.sum()), "n_zero": int(zero.sum()),
+                "n_undefined": int((present & ~nonzero & ~zero).sum()),
+                "total_models": int(present.sum()), "total_buildings": q_all / scale,
+                "zero_share_pct": share(q[is_zero]), "undefined_share_pct": share(q[~finite])}
+
+    def _points(v, w, c):
+        """One point per (model, value) with its rows' weight, sorted by value then weight."""
+        keep = np.isfinite(v) & (v != 0) & np.isfinite(w) & (w > 0)
+        v, w, c = v[keep], w[keep], c[keep]
+        if not len(v):
+            return v, w
+        order = np.lexsort((w, v, c))
+        v, w, c = v[order], w[order], c[order]
+        start = np.flatnonzero(np.r_[True, (c[1:] != c[:-1]) | (v[1:] != v[:-1])])
+        v, w = v[start], np.add.reduceat(w, start)
+        order = np.lexsort((w, v))
+        return v[order], w[order]
+
+    def _pooled_points(v):
+        """_points over every row; quicker for a column that is the same on all of a model's rows."""
+        vs = v[by_model]
+        first = np.repeat(vs[run_start], run_len)
+        if not ((vs == first) | (np.isnan(vs) & np.isnan(first))).all():
+            return _points(v, weights, codes)
+        vm = vs[run_start]
+        keep = np.isfinite(vm) & (vm != 0) & (model_weight > 0)
+        vm, wm = vm[keep], model_weight[keep]
+        order = np.lexsort((wm, vm))
+        return vm[order], wm[order]
+
+    def _stat(v, w, counts, kind, group, label):
         if not len(v):
             return
-        neg = float((v < 0).sum() / len(v) * 100)
+        total = float(w.sum())
+        neg = float(w[v < 0].sum() / total * 100)
         trimmed = 0.0
         if kind.startswith("pct"):
-            trimmed = float((np.abs(v) > PCT_TRIM).sum() / len(v) * 100)
-            v = v[np.abs(v) <= PCT_TRIM]
+            beyond = np.abs(v) > PCT_TRIM
+            trimmed = float(w[beyond].sum() / total * 100)
+            v, w = v[~beyond], w[~beyond]
             if not len(v):
                 return
         elif kind == "eui_site":
             v = v * KWH_PER_FT2_TO_KBTU
-        qs = np.percentile(v, [0, 5, 25, 50, 75, 95, 100])
+        qs = weighted_quantile(v, w, [0.0, 0.05, 0.25, 0.5, 0.75, 0.95, 1.0])
         rows.append({
             "upgrade": up, "upgrade_name": name, "kind": kind, "group": group,
             "category": label,
             "vmin": qs[0], "p05": qs[1], "p25": qs[2], "p50": qs[3],
             "p75": qs[4], "p95": qs[5], "vmax": qs[6],
-            "mean": float(v.mean()),
+            "mean": float(np.average(v, weights=w)),
             "share_negative_pct": neg, "share_trimmed_pct": trimmed,
-            "n_models": n_nonzero,
-            "n_undefined": n_undefined,
-            "n_zero": n_zero,
+            "n_models": counts["n_models"],
+            "n_undefined": counts["n_undefined"],
+            "n_zero": counts["n_zero"],
+            "n_buildings": total,
+            "total_models": counts["total_models"],
+            "total_buildings": counts["total_buildings"],
+            "zero_share_pct": counts["zero_share_pct"],
+            "undefined_share_pct": counts["undefined_share_pct"],
             # Density for the violin outline, and the far-tail points drawn
             # as outliers. Both must be computed HERE, from the raw
             # per-model values: seven quantiles cannot be turned back into a
             # distribution shape, and a violin drawn from them would be an
             # invention rather than a measurement.
-            "kde": kde_json(v),          # unweighted: one row per model
+            "kde": kde_json(v, w),
             "outliers": outlier_json(v, qs[2], qs[4]),
         })
 
-    has_id = "bldg_id" in dist.columns
-    models = dist.drop_duplicates(subset="bldg_id") if has_id else dist
-    if len(models) != len(dist):
-        logger.info("distributions: %d apportionment rows -> %d models",
-                    len(dist), len(models))
-    for col in models.columns:
-        if col == "bldg_id" or col.startswith("T|") or col.startswith("D|"):
+    for col in dist.columns:
+        if col in ("bldg_id", "weight") or col.startswith("T|") or col.startswith("D|"):
             continue
         kind, group, label = col.split("|")
-        _stat(models[col], kind, group, label)
+        v = pd.to_numeric(dist[col], errors="coerce").to_numpy(float)
+        _stat(*_pooled_points(v), _counts(v, codes, scaled), kind, group, label)
     # by-dimension figures: the site/total metric split by building attribute
     for dim in DIST_DIMS:
         dcol = f"D|{dim}"
         if dcol not in dist.columns:
             continue
-        per_dim = dist.drop_duplicates(subset=["bldg_id", dcol]) if has_id else dist
-        if len(per_dim) != len(models):
-            logger.info("distributions: %d models sit in more than one %s category "
-                        "(%d model-category pairs); each is counted once per category",
-                        len(per_dim) - len(models), dim, len(per_dim))
+        cells = {cat: idx for cat, idx in dist.groupby(dcol, dropna=True, sort=True).indices.items()
+                 if pd.notna(cat)}
         for kind in DIM_KIND_COLS:
             tcol = f"T|{kind}"
-            if tcol not in per_dim.columns:
+            if tcol not in dist.columns:
                 continue
-            for cat, g in per_dim.groupby(dcol, dropna=True):
-                _stat(g[tcol], kind, dim, str(cat))
+            values = pd.to_numeric(dist[tcol], errors="coerce").to_numpy(float)
+            for cat, idx in cells.items():
+                v, c = values[idx], codes[idx]
+                _stat(*_points(v, weights[idx], c), _counts(v, c, scaled[idx]), kind, dim, str(cat))
     return rows
 
 

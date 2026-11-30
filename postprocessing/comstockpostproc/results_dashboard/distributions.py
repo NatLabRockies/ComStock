@@ -172,10 +172,10 @@ KDE_MAX_OUTLIERS = 40  # per category, so a large category cannot bloat the payl
 def kde_json(values: np.ndarray, weights: np.ndarray | None = None) -> str | None:
     """Weighted Gaussian KDE on a fixed grid, as JSON, for the violin outline.
 
-    ONE implementation, used by the EUI distributions (which are weighted by
-    building count or floor area) and by the measure savings distributions
-    (unweighted, so they pass weights=None). Two copies of a shape calculation
-    is how a figure ends up disagreeing with itself.
+    ONE implementation, used by the EUI distributions (weighted by building
+    count or floor area) and by the measure savings distributions (weighted by
+    buildings). Two copies of a shape calculation is how a figure ends up
+    disagreeing with itself.
 
     It has to be computed where the raw per-building values still exist: a
     violin reconstructed from stored quantiles would be a drawing of an
