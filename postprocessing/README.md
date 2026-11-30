@@ -722,10 +722,25 @@ How much to ask for, from the all-measure test run 10k_6 (8,634 buildings, 70 up
   folder, load shapes for 3 states) took 27 min instead of 1 h 45 min one at a time. The outputs
   took about 1 min instead of 12 (26 workers), the bills 8 min instead of 25 (4 workers of about
   40 GiB each), the national export 4 min instead of 9 (4 workers; the S3 export runs the same
-  step) and the dashboard about 13 min instead of 58. Every cached file matched the one-at-a-time run; the exported aggregates differed
-  only in the last digits (under 1e-9 relative), as they also do between two one-at-a-time runs.
-  Memory peaked at 173 GiB instead of 76 GiB, because `auto` uses the memory the job has, the whole
-  node. Set `CSPP_WORKERS` to a number to keep the peak lower.
+  step) and the dashboard about 13 min instead of 58. Every cached file matched the one-at-a-time
+  run; the exported aggregates differed only in the last digits (under 1e-9 relative), as they also
+  do between two one-at-a-time runs. Memory peaked at 173 GiB instead of 76 GiB, because `auto`
+  uses the memory the job has, the whole node. Set `CSPP_WORKERS` to a number to keep the peak
+  lower.
+- The same for the combined 2026 R1 full run (2026-11-30, standard node, the official weights and
+  Athena tables reused, the national export written to the folder, load shapes for 3 states):
+  55 min instead of 4 h 14 min. The outputs took 2 min instead of 22 (11 workers: each needed 15 to
+  17 GiB, so the memory allowed 11 of the 26 the cores would), the bills 11 min instead of 31
+  (4 workers of up to 45 GiB), the national export 8 min instead of 20 (4 workers) and the
+  dashboard 29 min instead of 2 h 53 min. Memory peaked at 190 GiB of the node's 245 GiB, during
+  the bills. Every cached file matched the one-at-a-time pass, and the national export matched the
+  official pass's S3 export value for value (only the row order differs). A first pass of a new
+  run also downloads the results (about 4 min), draws the weights (about 3 min) and crawls the
+  tables (about 2 min); `time='4:00:00'` leaves room for that and for more time-series states.
+- Rebuilding 10k_6's S3 exports and Athena tables (`REBUILD_ATHENA_TABLES = True`, 2026-11-30)
+  took 26 min. The S3 export ran in 4 workers in under 4 min (about 16 min one at a time), then the
+  crawl, the views and the weights record; the new export matched the one it replaced value for
+  value.
 - A rerun that reuses its caches and rebuilds the dashboard peaked at 15 GiB and used about one core.
   It runs on a standard node like any other pass.
 
