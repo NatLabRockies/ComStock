@@ -257,6 +257,32 @@ RuboCop::RakeTask.new(:rubocop, [:autocorrect_all]) do |t, args|
   t.fail_on_error = false
 end
 
+desc 'Fail if the last rubocop run found missing documentation comments'
+task 'rubocop:check_docs' do
+  report = "#{__dir__}/.rubocop/rubocop-results.xml"
+  abort "#{report} not found; run `rake rubocop` first" unless File.exist?(report)
+
+  missing = []
+  REXML::Document.new(File.read(report)).elements.each('checkstyle/file') do |file|
+    file.elements.each('error') do |error|
+      message = error.attributes['message']
+      next unless message.start_with?('Style/Documentation')
+
+      missing << [file.attributes['name'], error.attributes['line'], message]
+    end
+  end
+  next if missing.empty?
+
+  missing.each do |path, line, message|
+    if ENV['GITHUB_ACTIONS'] == 'true'
+      puts "::error file=#{path},line=#{line}::#{message}"
+    else
+      puts "#{path}:#{line}: #{message}"
+    end
+  end
+  abort "#{missing.size} missing documentation comment(s)"
+end
+
 desc 'Show the rubocop output in a web browser'
 task 'rubocop:show' => [:rubocop] do
   link = "#{__dir__}/.rubocop/rubocop-results.html"

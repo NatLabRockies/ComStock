@@ -68,6 +68,7 @@ jobs:
         run: |
           bundle _2.4.10_ exec rake 'rubocop[true]'
           git diff --exit-code
+          bundle _2.4.10_ exec rake rubocop:check_docs
 
       - name: Run measure tests through Rake
         id: measure-tests

@@ -36,3 +36,19 @@ Style/HashSyntax:
 
 Style/HashEachMethods:
   Enabled: false
+
+Style/Documentation:
+  Enabled: true
+  Include:
+    - 'measures/**/*.rb'
+    - 'resources/measures/**/*.rb'
+  Exclude:
+    - '**/tests/**/*.rb'
+
+Style/DocumentationMethod:
+  Enabled: true
+  Include:
+    - 'measures/**/*.rb'
+    - 'resources/measures/**/*.rb'
+  Exclude:
+    - '**/tests/**/*.rb'
