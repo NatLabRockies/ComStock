@@ -1,6 +1,7 @@
 # ComStock™, Copyright (c) 2025 Alliance for Sustainable Energy, LLC. All rights reserved.
 # See top level LICENSE.txt file for license terms.
 
+# @todo Describe the AdvancedRTUControl class.
 class AdvancedRTUControl < OpenStudio::Measure::ModelMeasure
   require 'comstock-typical'
   # human readable name
@@ -38,6 +39,10 @@ class AdvancedRTUControl < OpenStudio::Measure::ModelMeasure
     return args
   end
 
+  # TODO: describe what air_loop_hvac_unitary_system? does.
+  #
+  # @param air_loop_hvac [OpenStudio::Model::AirLoopHVAC] OpenStudio air loop
+  # @return [TODO] TODO
   def air_loop_hvac_unitary_system?(air_loop_hvac)
     is_unitary_system = false
     air_loop_hvac.supplyComponents.each do |component|
@@ -50,6 +55,10 @@ class AdvancedRTUControl < OpenStudio::Measure::ModelMeasure
     return is_unitary_system
   end
 
+  # TODO: describe what air_loop_res? does.
+  #
+  # @param air_loop_hvac [OpenStudio::Model::AirLoopHVAC] OpenStudio air loop
+  # @return [TODO] TODO
   def air_loop_res?(air_loop_hvac)
     is_res_system = true
     air_loop_hvac.supplyComponents.each do |component|
@@ -133,6 +142,10 @@ class AdvancedRTUControl < OpenStudio::Measure::ModelMeasure
     return tot_oa_flow_rate
   end
 
+  # TODO: describe what vav_terminals? does.
+  #
+  # @param air_loop_hvac [OpenStudio::Model::AirLoopHVAC] OpenStudio air loop
+  # @return [Boolean] TODO
   def vav_terminals?(air_loop_hvac)
     air_loop_hvac.thermalZones.each do |thermal_zone| # iterate thru thermal zones and modify zone-level terminal units
       thermal_zone.equipment.each do |equip|
@@ -156,6 +169,10 @@ class AdvancedRTUControl < OpenStudio::Measure::ModelMeasure
     return false # if no VAV terminals found on the air loop
   end
 
+  # TODO: describe what no_DCV_zones? does.
+  #
+  # @param air_loop_hvac [OpenStudio::Model::AirLoopHVAC] OpenStudio air loop
+  # @return [Boolean] TODO
   def no_DCV_zones?(air_loop_hvac)
     selected_air_loops = []
     # Space types this measure leaves alone, in the typical (all-level) space type vocabulary.
@@ -238,6 +255,10 @@ class AdvancedRTUControl < OpenStudio::Measure::ModelMeasure
     return false
   end
 
+  # TODO: describe what air_loop_doas? does.
+  #
+  # @param air_loop_hvac [OpenStudio::Model::AirLoopHVAC] OpenStudio air loop
+  # @return [TODO] TODO
   def air_loop_doas?(air_loop_hvac)
     is_doas = false
     sizing_system = air_loop_hvac.sizingSystem

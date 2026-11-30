@@ -40,6 +40,10 @@ require 'openstudio'
 require 'date'
 require 'comstock-typical'
 
+# TODO: describe what get_tstat_profiles_and_stats does.
+#
+# @param tstat_schedule [TODO] TODO
+# @return [TODO] TODO
 def get_tstat_profiles_and_stats(tstat_schedule)
   if tstat_schedule.to_ScheduleRuleset.empty?
     runner.registerWarning("Schedule '#{tstat_schedule.name.get}' is not a ScheduleRuleset, will not be adjusted")
@@ -60,6 +64,11 @@ def get_tstat_profiles_and_stats(tstat_schedule)
   end
 end
 
+# TODO: describe what get_8760_values_from_schedule_ruleset does.
+#
+# @param model [OpenStudio::Model::Model] OpenStudio model
+# @param schedule_ruleset [TODO] TODO
+# @return [TODO] TODO
 def get_8760_values_from_schedule_ruleset(model, schedule_ruleset)
   Standard.build('90.1-2013') # build openstudio standards
   yd = model.getYearDescription
@@ -151,6 +160,14 @@ def get_8760_values_from_schedule_ruleset(model, schedule_ruleset)
   values
 end
 
+# TODO: describe what make_ruleset_sched_from_8760 does.
+#
+# @param model [OpenStudio::Model::Model] OpenStudio model
+# @param _runner [OpenStudio::Measure::OSRunner] OpenStudio measure runner
+# @param values [TODO] TODO
+# @param sch_name [TODO] TODO
+# @param sch_type_limits [TODO] TODO
+# @return [TODO] TODO
 def make_ruleset_sched_from_8760(model, _runner, values, sch_name, sch_type_limits)
   std = Standard.build('90.1-2013') # build openstudio standards
   # Build array of arrays: each top element is a week, each sub element is an hour of week

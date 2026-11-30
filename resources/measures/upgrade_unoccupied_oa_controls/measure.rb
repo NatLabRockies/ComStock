@@ -1,6 +1,7 @@
 # ComStock™, Copyright (c) 2025 Alliance for Sustainable Energy, LLC. All rights reserved.
 # See top level LICENSE.txt file for license terms.
 
+# @todo Describe the UnoccupiedOAControls class.
 class UnoccupiedOAControls < OpenStudio::Measure::ModelMeasure
   require 'comstock-typical'
   # human readable name
@@ -40,6 +41,10 @@ class UnoccupiedOAControls < OpenStudio::Measure::ModelMeasure
     return is_unitary_system
   end
 
+  # TODO: describe what no_change_zones? does.
+  #
+  # @param air_loop_hvac [OpenStudio::Model::AirLoopHVAC] OpenStudio air loop
+  # @return [Boolean] TODO
   def no_change_zones?(air_loop_hvac)
     selected_air_loops = []
     # Space types this measure leaves alone, in the typical (all-level) space type vocabulary:

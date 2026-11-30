@@ -66,6 +66,10 @@ class UpgradeAddThermostatSetback < OpenStudio::Measure::ModelMeasure
     args
   end
 
+  # TODO: describe what air_loop_res? does.
+  #
+  # @param air_loop_hvac [OpenStudio::Model::AirLoopHVAC] OpenStudio air loop
+  # @return [TODO] TODO
   def air_loop_res?(air_loop_hvac)
     is_res_system = true
     air_loop_hvac.supplyComponents.each do |component|
@@ -78,6 +82,14 @@ class UpgradeAddThermostatSetback < OpenStudio::Measure::ModelMeasure
     is_res_system
   end
 
+  # TODO: describe what opt_start? does.
+  #
+  # @param sch_zone_occ_annual_profile [TODO] TODO
+  # @param htg_schedule_annual_profile [TODO] TODO
+  # @param min_value [TODO] TODO
+  # @param max_value [TODO] TODO
+  # @param idx [TODO] TODO
+  # @return [TODO] TODO
   def opt_start?(sch_zone_occ_annual_profile, htg_schedule_annual_profile, min_value, max_value, idx)
     # method to determine if a thermostat schedule contains part of an optimum start sequence at a given index
     if (sch_zone_occ_annual_profile[idx + 1] == 1 || sch_zone_occ_annual_profile[idx + 2] == 1) &&
@@ -86,6 +98,12 @@ class UpgradeAddThermostatSetback < OpenStudio::Measure::ModelMeasure
     end
   end
 
+  # TODO: describe what hours_to_occ does.
+  #
+  # @param _runner [OpenStudio::Measure::OSRunner] OpenStudio measure runner
+  # @param sch_zone_occ_annual_profile [TODO] TODO
+  # @param idx [TODO] TODO
+  # @return [TODO] TODO
   def hours_to_occ(_runner, sch_zone_occ_annual_profile, idx)
     remaining_values = sch_zone_occ_annual_profile.to_a[(idx + 1)..]
     next_occ_index = remaining_values.index(1) # find index of next occupied timestep
@@ -96,6 +114,12 @@ class UpgradeAddThermostatSetback < OpenStudio::Measure::ModelMeasure
     end
   end
 
+  # TODO: describe what valid_tstat_schedule does.
+  #
+  # @param sched [TODO] TODO
+  # @param type [TODO] TODO
+  # @param zone [TODO] TODO
+  # @return [TODO] TODO
   def valid_tstat_schedule(sched, type, zone)
     valid = true
     if sched.empty?
@@ -108,6 +132,19 @@ class UpgradeAddThermostatSetback < OpenStudio::Measure::ModelMeasure
     valid
   end
 
+  # TODO: describe what mod_schedule does.
+  #
+  # @param model [OpenStudio::Model::Model] OpenStudio model
+  # @param runner [OpenStudio::Measure::OSRunner] OpenStudio measure runner
+  # @param tstat_sched [TODO] TODO
+  # @param sched_zone_occ [TODO] TODO
+  # @param type [TODO] TODO
+  # @param setback_val [TODO] TODO
+  # @param lim_value [TODO] TODO
+  # @param opt_start [TODO] TODO
+  # @param opt_start_app_loop [TODO] TODO
+  # @param opt_start_len [TODO] TODO
+  # @return [TODO] TODO
   def mod_schedule(model, runner, tstat_sched, sched_zone_occ, type, setback_val, lim_value, opt_start,
                    opt_start_app_loop, opt_start_len)
     schedule_annual_profile = get_8760_values_from_schedule_ruleset(model, tstat_sched)
@@ -178,6 +215,10 @@ class UpgradeAddThermostatSetback < OpenStudio::Measure::ModelMeasure
     sch_new
   end
 
+  # TODO: describe what has_setback does.
+  #
+  # @param tstat_profiles_stats [TODO] TODO
+  # @return [TODO] TODO
   def has_setback(tstat_profiles_stats)
     has_setback = false
     for profile in tstat_profiles_stats[:profiles]

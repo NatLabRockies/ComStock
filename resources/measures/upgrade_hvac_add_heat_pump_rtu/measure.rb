@@ -837,6 +837,13 @@ class AddHeatPumpRtu < OpenStudio::Measure::ModelMeasure
     result
   end
 
+  # TODO: describe what get_dep_var_from_lookup_table_with_interpolation does.
+  #
+  # @param runner [OpenStudio::Measure::OSRunner] OpenStudio measure runner
+  # @param lookup_table [TODO] TODO
+  # @param input1 [TODO] TODO
+  # @param input2 [TODO] TODO
+  # @return [TODO] TODO
   def self.get_dep_var_from_lookup_table_with_interpolation(runner, lookup_table, input1, input2)
     if lookup_table.independentVariables.size == 2
       # Extract independent variable arrays
@@ -920,6 +927,14 @@ class AddHeatPumpRtu < OpenStudio::Measure::ModelMeasure
     end
   end
 
+  # TODO: describe what opt_start? does.
+  #
+  # @param sch_zone_occ_annual_profile [TODO] TODO
+  # @param htg_schedule_annual_profile [TODO] TODO
+  # @param min_value [TODO] TODO
+  # @param max_value [TODO] TODO
+  # @param idx [TODO] TODO
+  # @return [TODO] TODO
   def opt_start?(sch_zone_occ_annual_profile, htg_schedule_annual_profile, min_value, max_value, idx)
     # method to determine if a thermostat schedule contains part of an optimum start sequence at a given index
     if (sch_zone_occ_annual_profile[idx + 1] == 1 || sch_zone_occ_annual_profile[idx + 2] == 1) &&

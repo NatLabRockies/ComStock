@@ -68,10 +68,16 @@ class AddPackagedGSHP < OpenStudio::Measure::ModelMeasure
     'add_packaged_gshp'
   end
 
+  # human readable description
+  #
+  # @return [String] measure description
   def description
     'This measure replaces packaged single zone systems with a packaged water-to-air ground source heat pump system.'
   end
 
+  # human readable description of modeling approach
+  #
+  # @return [String] measure modeler description
   def modeler_description
     'This measure identifies all packaged single zone systems in the model and replaces them with a packaged water-to-air ground source heat pump system.'
   end

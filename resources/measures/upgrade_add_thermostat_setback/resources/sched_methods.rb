@@ -153,6 +153,14 @@ def get_8760_values_from_schedule_ruleset(model, schedule_ruleset)
   values
 end
 
+# TODO: describe what make_ruleset_sched_from_8760 does.
+#
+# @param model [OpenStudio::Model::Model] OpenStudio model
+# @param _runner [OpenStudio::Measure::OSRunner] OpenStudio measure runner
+# @param values [TODO] TODO
+# @param sch_name [TODO] TODO
+# @param sch_type_limits [TODO] TODO
+# @return [TODO] TODO
 def make_ruleset_sched_from_8760(model, _runner, values, sch_name, sch_type_limits)
   std = Standard.build('90.1-2013') # build openstudio standards
   # Build array of arrays: each top element is a week, each sub element is an hour of week

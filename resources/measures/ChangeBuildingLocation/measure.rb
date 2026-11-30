@@ -44,6 +44,7 @@ require_relative 'resources/epw'
 require_relative 'resources/os_lib_helper_methods'
 require_relative 'resources/stat_file'
 
+# @todo Describe the ChangeBuildingLocation class.
 class ChangeBuildingLocation < OpenStudio::Measure::ModelMeasure
   # resource file modules
   include OsLib_HelperMethods
@@ -54,6 +55,9 @@ class ChangeBuildingLocation < OpenStudio::Measure::ModelMeasure
     'ChangeBuildingLocation'
   end
 
+  # TODO: describe what grid_regions does.
+  #
+  # @return [TODO] TODO
   def grid_regions
     grid_regions = [
       'AZNMc',

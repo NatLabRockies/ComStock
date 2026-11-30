@@ -44,6 +44,9 @@ class LoadsSummary < OpenStudio::Measure::ReportingMeasure
     return outs
   end
 
+  # TODO: describe what components does.
+  #
+  # @return [TODO] TODO
   def components
     [
       'people_gain',
@@ -63,6 +66,9 @@ class LoadsSummary < OpenStudio::Measure::ReportingMeasure
     ]
   end
 
+  # TODO: describe what modes does.
+  #
+  # @return [TODO] TODO
   def modes
     [
       'htg',
@@ -71,6 +77,9 @@ class LoadsSummary < OpenStudio::Measure::ReportingMeasure
     ]
   end
 
+  # TODO: describe what variables_names does.
+  #
+  # @return [TODO] TODO
   def variables_names
     [
       'Zone Air Heat Balance System Air Transfer Rate',
@@ -105,6 +114,12 @@ class LoadsSummary < OpenStudio::Measure::ReportingMeasure
     ]
   end
 
+  # TODO: describe what get_surface_names_areas_by_bc_and_type does.
+  #
+  # @param zone [TODO] TODO
+  # @param boundary_conditions [TODO] TODO
+  # @param type [TODO] TODO
+  # @return [TODO] TODO
   def get_surface_names_areas_by_bc_and_type(zone, boundary_conditions, type)
     surface_info = {}
     zone.spaces.each do |space|
@@ -116,6 +131,11 @@ class LoadsSummary < OpenStudio::Measure::ReportingMeasure
     surface_info
   end
 
+  # TODO: describe what get_subsurface_names_areas_by_type does.
+  #
+  # @param zone [TODO] TODO
+  # @param type [TODO] TODO
+  # @return [TODO] TODO
   def get_subsurface_names_areas_by_type(zone, type)
     subsurface_info = {}
     zone.spaces.each do |space|
@@ -129,6 +149,10 @@ class LoadsSummary < OpenStudio::Measure::ReportingMeasure
     subsurface_info
   end
 
+  # TODO: describe what get_internal_mass_names_areas does.
+  #
+  # @param zone [TODO] TODO
+  # @return [TODO] TODO
   def get_internal_mass_names_areas(zone)
     internal_mass_info = {}
     zone.spaces.each do |space|
@@ -145,6 +169,10 @@ class LoadsSummary < OpenStudio::Measure::ReportingMeasure
     internal_mass_info
   end
 
+  # TODO: describe what get_surface_info does.
+  #
+  # @param model [OpenStudio::Model::Model] OpenStudio model
+  # @return [TODO] TODO
   def get_surface_info(model)
     surf_h = {}
 
@@ -252,6 +280,18 @@ class LoadsSummary < OpenStudio::Measure::ReportingMeasure
     return true
   end
 
+  # TODO: describe what get_timeseries_array does.
+  #
+  # @param runner [OpenStudio::Measure::OSRunner] OpenStudio measure runner
+  # @param sql [TODO] TODO
+  # @param env_period [TODO] TODO
+  # @param timestep [TODO] TODO
+  # @param variable_name [TODO] TODO
+  # @param key_value [TODO] TODO
+  # @param num_timesteps [TODO] TODO
+  # @param expected_units [TODO] TODO
+  # @param desired_units [TODO] TODO
+  # @return [TODO] TODO
   def get_timeseries_array(runner, sql, env_period, timestep, variable_name, key_value, num_timesteps, expected_units = nil, desired_units = nil)
     time_series_array = []
     time_series = sql.timeSeries(env_period, timestep, variable_name, key_value)
@@ -285,6 +325,14 @@ class LoadsSummary < OpenStudio::Measure::ReportingMeasure
     return time_series_array
   end
 
+  # TODO: describe what get_runperiod_variable_value does.
+  #
+  # @param runner [OpenStudio::Measure::OSRunner] OpenStudio measure runner
+  # @param sql [TODO] TODO
+  # @param env_period [TODO] TODO
+  # @param key_value [TODO] TODO
+  # @param desired_units [TODO] TODO
+  # @return [TODO] TODO
   def get_runperiod_variable_value(runner, sql, env_period, key_value, desired_units = nil)
     query = %(
     SELECT rvd.VariableValue

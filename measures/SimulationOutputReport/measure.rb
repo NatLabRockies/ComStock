@@ -11,6 +11,9 @@ class SimulationOutputReport < OpenStudio::Measure::ReportingMeasure
     'Simulation Output Report'
   end
 
+  # human readable description
+  #
+  # @return [String] measure description
   def description
     'Reports simulation outputs of interest.'
   end
@@ -22,6 +25,9 @@ class SimulationOutputReport < OpenStudio::Measure::ReportingMeasure
     return args
   end
 
+  # TODO: describe what outputs does.
+  #
+  # @return [TODO] TODO
   def outputs
     buildstock_outputs = ['total_site_energy_mbtu',
                           'total_site_electricity_kwh',
@@ -82,6 +88,13 @@ class SimulationOutputReport < OpenStudio::Measure::ReportingMeasure
     result
   end
 
+  # TODO: describe what get_value_from_runner_past_results does.
+  #
+  # @param runner [OpenStudio::Measure::OSRunner] OpenStudio measure runner
+  # @param key_lookup [TODO] TODO
+  # @param measure_name [TODO] TODO
+  # @param error_if_missing [TODO] TODO
+  # @return [TODO] TODO
   def get_value_from_runner_past_results(runner, key_lookup, measure_name, error_if_missing = true)
     key_lookup = OpenStudio.toUnderscoreCase(key_lookup)
     success_value = OpenStudio::StepResult.new('Success')
@@ -105,6 +118,10 @@ class SimulationOutputReport < OpenStudio::Measure::ReportingMeasure
     return nil
   end
 
+  # TODO: describe what get_multi_measure_upgrade_applicability_from_runner_past_results does.
+  #
+  # @param runner [OpenStudio::Measure::OSRunner] OpenStudio measure runner
+  # @return [TODO] TODO
   def get_multi_measure_upgrade_applicability_from_runner_past_results(runner)
     applics = []
     success_value = OpenStudio::StepResult.new('Success')
@@ -429,6 +446,15 @@ class SimulationOutputReport < OpenStudio::Measure::ReportingMeasure
   end
   # end the run method
 
+  # TODO: describe what report_sim_output does.
+  #
+  # @param runner [OpenStudio::Measure::OSRunner] OpenStudio measure runner
+  # @param name [TODO] TODO
+  # @param vals [TODO] TODO
+  # @param os_units [TODO] TODO
+  # @param desired_units [TODO] TODO
+  # @param percent_of_val [TODO] TODO
+  # @return [TODO] TODO
   def report_sim_output(runner, name, vals, os_units, desired_units, percent_of_val = 1.0)
     total_val = 0.0
     vals.each do |val|

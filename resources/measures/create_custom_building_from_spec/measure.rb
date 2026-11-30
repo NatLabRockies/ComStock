@@ -33,6 +33,7 @@
 require 'comstock-typical'
 require 'json'
 
+# @todo Describe the CreateCustomBuildingFromSpec class.
 class CreateCustomBuildingFromSpec < OpenStudio::Measure::ModelMeasure
   # Measures whose arguments this one accepts, by directory and class name. Reusing their
   # argument objects keeps the argument definitions in exactly one place; if either measure
@@ -285,6 +286,9 @@ class CreateCustomBuildingFromSpec < OpenStudio::Measure::ModelMeasure
     options
   end
 
+  # TODO: describe what source_measures does.
+  #
+  # @return [TODO] TODO
   def source_measures
     @source_measures ||= SOURCE_MEASURES.map do |dir, class_name|
       unless Object.const_defined?(class_name)
@@ -343,18 +347,31 @@ class CreateCustomBuildingFromSpec < OpenStudio::Measure::ModelMeasure
     'unmet_hours_tolerance' => 'unmet_hours_tolerance_r'
   }.freeze
 
+  # human readable name
+  #
+  # @return [String] measure name
   def name
     'Create Custom Building From Spec'
   end
 
+  # human readable description
+  #
+  # @return [String] measure description
   def description
     'Builds the baseline model through OpenstudioStandards::CreateTypical.create_custom_building_from_spec, replacing create_bar_from_building_type_ratios and create_typical_building_from_model.'
   end
 
+  # human readable description of modeling approach
+  #
+  # @return [String] measure modeler description
   def modeler_description
     'Assembles a custom building specification from the same buildstock-driven arguments the replaced measures received, expanding building type ratios into space type ratios, then calls create_custom_building_from_spec.'
   end
 
+  # define the arguments that the user will input
+  #
+  # @param model [OpenStudio::Model::Model] OpenStudio model
+  # @return [OpenStudio::Measure::OSArgumentVector] measure arguments
   def arguments(model)
     args = OpenStudio::Measure::OSArgumentVector.new
     seen = {}
@@ -670,6 +687,12 @@ class CreateCustomBuildingFromSpec < OpenStudio::Measure::ModelMeasure
     merged
   end
 
+  # define what happens when the measure is run
+  #
+  # @param model [OpenStudio::Model::Model] OpenStudio model
+  # @param runner [OpenStudio::Measure::OSRunner] OpenStudio measure runner
+  # @param user_arguments [OpenStudio::Measure::OSArgumentMap] user argument values
+  # @return [Boolean] true if the measure ran successfully
   def run(model, runner, user_arguments)
     super(model, runner, user_arguments)
     return false unless runner.validateUserArguments(arguments(model), user_arguments)

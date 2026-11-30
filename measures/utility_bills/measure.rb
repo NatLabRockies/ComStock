@@ -8,6 +8,9 @@ require 'open3'
 
 # start the measure
 class UtilityBills < OpenStudio::Measure::ReportingMeasure
+  # TODO: describe what os does.
+  #
+  # @return [TODO] TODO
   def os
     @os ||= begin
       host_os = RbConfig::CONFIG['host_os']

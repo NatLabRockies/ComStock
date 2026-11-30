@@ -40,6 +40,9 @@ require 'openstudio'
 require 'date'
 require 'comstock-typical'
 
+# TODO: describe what cambium_emissions_scenarios does.
+#
+# @return [TODO] TODO
 def cambium_emissions_scenarios
   [
     'AER_95DecarbBy2035',
@@ -66,6 +69,9 @@ def cambium_emissions_scenarios
   ]
 end
 
+# TODO: describe what grid_regions does.
+#
+# @return [TODO] TODO
 def grid_regions
   [
     'AZNMc',
@@ -1016,6 +1022,10 @@ def load_prediction_from_grid_data(model, scenario = 'Load_MidCase_2035')
   grid_load_data
 end
 
+# TODO: describe what round_down does.
+#
+# @param number [TODO] TODO
+# @return [TODO] TODO
 def round_down(number)
   number.floor
 end
@@ -1055,6 +1065,9 @@ def find_daily_peak_window(daily_load, peak_len, num_timesteps_in_hr, peak_windo
   peak_ind
 end
 
+# TODO: describe what seasons does.
+#
+# @return [TODO] TODO
 def seasons
   {
     'winter' => [-1e9, 55],
@@ -1117,6 +1130,9 @@ def peak_schedule_generation(annual_load, oat, peak_len, num_timesteps_in_hr, pe
   peak_schedule
 end
 
+# TODO: describe what peak_window_fix_based_on_climate_zone does.
+#
+# @return [TODO] TODO
 def peak_window_fix_based_on_climate_zone
   {
     '2A' => {
@@ -1234,6 +1250,9 @@ def peak_window_fix_based_on_climate_zone
   }
 end
 
+# TODO: describe what map_cec_to_iecc does.
+#
+# @return [TODO] TODO
 def map_cec_to_iecc
   {
     1 => '4B',

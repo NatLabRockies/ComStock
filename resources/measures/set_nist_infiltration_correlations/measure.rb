@@ -74,6 +74,10 @@ class SetNISTInfiltrationCorrelations < OpenStudio::Measure::ModelMeasure
     return building_types
   end
 
+  # TODO: describe what infer_nist_building_type does.
+  #
+  # @param model [OpenStudio::Model::Model] OpenStudio model
+  # @return [TODO] TODO
   def infer_nist_building_type(model)
     if model.getBuilding.standardsBuildingType.is_initialized
       model_building_type = model.getBuilding.standardsBuildingType.get

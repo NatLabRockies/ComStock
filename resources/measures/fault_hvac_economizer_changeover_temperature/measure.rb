@@ -9,10 +9,16 @@ class FaultHvacEconomizerChangeoverTemperature < OpenStudio::Ruleset::ModelUserS
     return 'fault hvac economizer changeover temperature'
   end
 
+  # human readable description
+  #
+  # @return [String] measure description
   def description
     return 'This is a fault measure that changes normal changeover temperature setpoint of a fixed dry-bulb economizer to lower changeover temperature setpoint (10.88C).'
   end
 
+  # human readable description of modeling approach
+  #
+  # @return [String] measure modeler description
   def modeler_description
     return "Finds Economizer with fixed dry-bulb control and replaces existing changeover temperature setpoint to the user-defined changeover temperature setpoint if the existing economizer's setpoint is higher than the user-defined setpoint."
   end

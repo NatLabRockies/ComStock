@@ -59,6 +59,7 @@ require 'csv'
 # TODO: this should its own gem because this file may be useful in various workflows
 module OpenStudio
   module Weather
+    # @todo Describe the Epw class.
     class Epw
       # access to all the weather data in array of arrays
       attr_accessor :filename, :data_type, :data_period, :weather_data
@@ -82,12 +83,21 @@ module OpenStudio
         process_header
       end
 
+      # TODO: describe what load does.
+      #
+      # @param filename [TODO] TODO
+      # @return [TODO] TODO
       def self.load(filename)
         raise "EPW file does not exist: #{filename}" unless File.file?(filename)
 
         f = OpenStudio::Weather::Epw.new(filename)
       end
 
+      # TODO: describe what to_kml does.
+      #
+      # @param xml_builder_obj [TODO] TODO
+      # @param url [TODO] TODO
+      # @return [TODO] TODO
       def to_kml(xml_builder_obj, url)
         xml_builder_obj.Placemark do
           xml_builder_obj.name @city
@@ -113,10 +123,17 @@ module OpenStudio
         end
       end
 
+      # TODO: describe what valid? does.
+      #
+      # @return [TODO] TODO
       def valid?
         return @valid
       end
 
+      # TODO: describe what save_as does.
+      #
+      # @param filename [TODO] TODO
+      # @return [Boolean] TODO
       def save_as(filename)
         File.delete filename
         FileUtils.mkdir_p(File.dirname(filename))
@@ -147,6 +164,9 @@ module OpenStudio
         prev_length + to_append.weather_data.size == @weather_data.size
       end
 
+      # TODO: describe what metadata_to_hash does.
+      #
+      # @return [TODO] TODO
       def metadata_to_hash
         {
           city: @city,

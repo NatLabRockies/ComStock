@@ -156,6 +156,10 @@ class HVACHydronicGSHP < OpenStudio::Measure::ModelMeasure
     args
   end
 
+  # TODO: describe what vav_terminals? does.
+  #
+  # @param air_loop_hvac [OpenStudio::Model::AirLoopHVAC] OpenStudio air loop
+  # @return [Boolean] TODO
   def vav_terminals?(air_loop_hvac)
     air_loop_hvac.thermalZones.each do |thermal_zone| # iterate thru thermal zones and modify zone-level terminal units
       thermal_zone.equipment.each do |equip|
@@ -177,6 +181,10 @@ class HVACHydronicGSHP < OpenStudio::Measure::ModelMeasure
     false
   end
 
+  # TODO: describe what hhw_reheat? does.
+  #
+  # @param air_loop_hvac [OpenStudio::Model::AirLoopHVAC] OpenStudio air loop
+  # @return [Boolean] TODO
   def hhw_reheat?(air_loop_hvac)
     air_loop_hvac.thermalZones.each do |thermal_zone| # iterate thru thermal zones and modify zone-level terminal units
       thermal_zone.equipment.each do |equip|
@@ -219,6 +227,10 @@ class HVACHydronicGSHP < OpenStudio::Measure::ModelMeasure
     served_by_district_energy
   end
 
+  # TODO: describe what air_loop_hvac_unitary_system? does.
+  #
+  # @param air_loop_hvac [OpenStudio::Model::AirLoopHVAC] OpenStudio air loop
+  # @return [TODO] TODO
   def air_loop_hvac_unitary_system?(air_loop_hvac)
     is_unitary_system = false
     air_loop_hvac.supplyComponents.each do |component|

@@ -156,6 +156,11 @@ class UpgradeAddPvwatts < OpenStudio::Measure::ModelMeasure
     return true
   end
 
+  # TODO: describe what model_find_object does.
+  #
+  # @param hash_of_objects [TODO] TODO
+  # @param search_criteria [TODO] TODO
+  # @return [TODO] TODO
   def model_find_object(hash_of_objects, search_criteria)
     matching_objects = []
     hash_of_objects.each do |object|

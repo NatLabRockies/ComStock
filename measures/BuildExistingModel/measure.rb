@@ -136,6 +136,12 @@ class BuildExistingModel < OpenStudio::Measure::ModelMeasure
     true
   end
 
+  # TODO: describe what get_data_for_sample does.
+  #
+  # @param buildstock_csv [TODO] TODO
+  # @param building_id [TODO] TODO
+  # @param runner [OpenStudio::Measure::OSRunner] OpenStudio measure runner
+  # @return [TODO] TODO
   def get_data_for_sample(buildstock_csv, building_id, runner)
     CSV.foreach(buildstock_csv, headers: true) do |sample|
       next if sample[0].to_i != building_id

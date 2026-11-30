@@ -12,10 +12,16 @@ class FaultHvacEconomizerDamperStuck < OpenStudio::Ruleset::ModelUserScript
     return 'fault hvac economizer damper stuck'
   end
 
+  # human readable description
+  #
+  # @return [String] measure description
   def description
     return 'TBD'
   end
 
+  # human readable description of modeling approach
+  #
+  # @return [String] measure modeler description
   def modeler_description
     return 'TBD'
   end

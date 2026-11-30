@@ -36,6 +36,7 @@
 # OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 # *******************************************************************************
 
+# @todo Describe the OsLib_HelperMethods module.
 module OsLib_HelperMethods
   # populate choice argument from model objects
   def self.populateChoiceArgFromModelObjects(model, modelObject_args_hash, includeBuilding = nil)
@@ -249,6 +250,11 @@ module OsLib_HelperMethods
     @runner.registerInfo("Total Time = #{(Time.new - @start_time).round}sec.")
   end
 
+  # TODO: describe what check_upstream_measure_for_arg does.
+  #
+  # @param runner [OpenStudio::Measure::OSRunner] OpenStudio measure runner
+  # @param arg_name [TODO] TODO
+  # @return [TODO] TODO
   def self.check_upstream_measure_for_arg(runner, arg_name)
     # 2.x methods (currently setup for measure display name but snake_case arg names)
     arg_name_value = {}

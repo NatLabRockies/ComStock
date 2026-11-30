@@ -4,6 +4,7 @@
 require 'csv'
 require "#{File.dirname(__FILE__)}/meta_measure"
 
+# @todo Describe the TsvFile class.
 class TsvFile
   def initialize(full_path, runner)
     @full_path = full_path
@@ -14,6 +15,9 @@ class TsvFile
 
   attr_accessor :dependency_cols, :rows, :option_cols, :header, :filename
 
+  # TODO: describe what get_file_data does.
+  #
+  # @return [TODO] TODO
   def get_file_data
     option_key = 'Option='
     dep_key = 'Dependency='
@@ -60,6 +64,11 @@ class TsvFile
     return rows, option_cols, dependency_cols, full_header, header
   end
 
+  # TODO: describe what get_option_name_from_sample_number does.
+  #
+  # @param sample_value [TODO] TODO
+  # @param dependency_values [TODO] TODO
+  # @return [TODO] TODO
   def get_option_name_from_sample_number(sample_value, dependency_values)
     # Retrieve option name from probability file based on sample value
 
@@ -149,6 +158,11 @@ class TsvFile
   end
 end
 
+# TODO: describe what get_parameters_ordered_from_options_lookup_tsv does.
+#
+# @param resources_dir [TODO] TODO
+# @param characteristics_dir [TODO] TODO
+# @return [TODO] TODO
 def get_parameters_ordered_from_options_lookup_tsv(resources_dir, characteristics_dir = nil)
   # Obtain full list of parameters and their order
   lookup_file = File.join(resources_dir, 'options_lookup.tsv')
@@ -173,6 +187,11 @@ def get_parameters_ordered_from_options_lookup_tsv(resources_dir, characteristic
   return params
 end
 
+# TODO: describe what get_options_for_parameter_from_options_lookup_tsv does.
+#
+# @param resources_dir [TODO] TODO
+# @param parameter_name [TODO] TODO
+# @return [TODO] TODO
 def get_options_for_parameter_from_options_lookup_tsv(resources_dir, parameter_name)
   lookup_file = File.join(resources_dir, 'options_lookup.tsv')
   if !File.exist?(lookup_file)
@@ -192,6 +211,11 @@ def get_options_for_parameter_from_options_lookup_tsv(resources_dir, parameter_n
   return options
 end
 
+# TODO: describe what get_combination_hashes does.
+#
+# @param tsvfiles [TODO] TODO
+# @param dependencies [TODO] TODO
+# @return [TODO] TODO
 def get_combination_hashes(tsvfiles, dependencies)
   # Returns an array with hashes that include each combination of
   # dependency values for the given dependencies.
@@ -226,6 +250,13 @@ def get_combination_hashes(tsvfiles, dependencies)
   return combos_hashes
 end
 
+# TODO: describe what get_value_from_runner_past_results does.
+#
+# @param runner [OpenStudio::Measure::OSRunner] OpenStudio measure runner
+# @param key_lookup [TODO] TODO
+# @param measure_name [TODO] TODO
+# @param error_if_missing [TODO] TODO
+# @return [TODO] TODO
 def get_value_from_runner_past_results(runner, key_lookup, measure_name, error_if_missing = true)
   require 'openstudio'
   key_lookup = OpenStudio.toUnderscoreCase(key_lookup)
@@ -250,6 +281,10 @@ def get_value_from_runner_past_results(runner, key_lookup, measure_name, error_i
   return nil
 end
 
+# TODO: describe what get_multi_measure_upgrade_applicability_from_runner_past_results does.
+#
+# @param runner [OpenStudio::Measure::OSRunner] OpenStudio measure runner
+# @return [TODO] TODO
 def get_multi_measure_upgrade_applicability_from_runner_past_results(runner)
   require 'openstudio'
   applics = []
@@ -272,6 +307,13 @@ def get_multi_measure_upgrade_applicability_from_runner_past_results(runner)
   return applics
 end
 
+# TODO: describe what get_measure_args_from_option_names does.
+#
+# @param lookup_file [TODO] TODO
+# @param option_names [TODO] TODO
+# @param parameter_name [TODO] TODO
+# @param runner [OpenStudio::Measure::OSRunner] OpenStudio measure runner
+# @return [TODO] TODO
 def get_measure_args_from_option_names(lookup_file, option_names, parameter_name, runner = nil)
   found_options = {}
   options_measure_args = {}
@@ -322,14 +364,31 @@ def get_measure_args_from_option_names(lookup_file, option_names, parameter_name
   return options_measure_args
 end
 
+# TODO: describe what print_option_assignment does.
+#
+# @param parameter_name [TODO] TODO
+# @param option_name [TODO] TODO
+# @param runner [OpenStudio::Measure::OSRunner] OpenStudio measure runner
+# @return [TODO] TODO
 def print_option_assignment(parameter_name, option_name, runner)
   runner.registerInfo("Assigning option '#{option_name}' for parameter '#{parameter_name}'.")
 end
 
+# TODO: describe what register_value does.
+#
+# @param runner [OpenStudio::Measure::OSRunner] OpenStudio measure runner
+# @param parameter_name [TODO] TODO
+# @param option_name [TODO] TODO
+# @return [TODO] TODO
 def register_value(runner, parameter_name, option_name)
   runner.registerValue(parameter_name, option_name)
 end
 
+# TODO: describe what evaluate_logic does.
+#
+# @param option_apply_logic [TODO] TODO
+# @param runner [OpenStudio::Measure::OSRunner] OpenStudio measure runner
+# @return [TODO] TODO
 def evaluate_logic(option_apply_logic, runner)
   # Convert to appropriate ruby statement for evaluation
   if option_apply_logic.count('(') != option_apply_logic.count(')')

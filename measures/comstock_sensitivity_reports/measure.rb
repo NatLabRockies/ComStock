@@ -294,6 +294,10 @@ class ComStockSensitivityReports < OpenStudio::Measure::ReportingMeasure
     end
   end
 
+  # TODO: describe what convert_timeseries_to_list does.
+  #
+  # @param timeseries [TODO] TODO
+  # @return [TODO] TODO
   def convert_timeseries_to_list(timeseries)
     if timeseries.is_initialized
       ts_list = []
@@ -305,6 +309,10 @@ class ComStockSensitivityReports < OpenStudio::Measure::ReportingMeasure
     return ts_list
   end
 
+  # TODO: describe what get_average_from_array does.
+  #
+  # @param array [TODO] TODO
+  # @return [TODO] TODO
   def get_average_from_array(array)
     sum = array.sum
     count = array.size
@@ -312,6 +320,11 @@ class ComStockSensitivityReports < OpenStudio::Measure::ReportingMeasure
     return average
   end
 
+  # TODO: describe what get_cooling_coil_curves does.
+  #
+  # @param runner [OpenStudio::Measure::OSRunner] OpenStudio measure runner
+  # @param coil [TODO] TODO
+  # @return [TODO] TODO
   def get_cooling_coil_curves(runner, coil)
     # initialize parameter
     capacity_w = 99999999999.0
@@ -345,6 +358,11 @@ class ComStockSensitivityReports < OpenStudio::Measure::ReportingMeasure
     return curve_plr_to_plf
   end
 
+  # TODO: describe what get_heating_coil_curves does.
+  #
+  # @param runner [OpenStudio::Measure::OSRunner] OpenStudio measure runner
+  # @param coil [TODO] TODO
+  # @return [TODO] TODO
   def get_heating_coil_curves(runner, coil)
     # initialize parameter
     capacity_w = 99999999999.0
@@ -375,6 +393,12 @@ class ComStockSensitivityReports < OpenStudio::Measure::ReportingMeasure
     return curve_plr_to_plf
   end
 
+  # TODO: describe what get_cooling_coil_capacity_and_cop does.
+  #
+  # @param runner [OpenStudio::Measure::OSRunner] OpenStudio measure runner
+  # @param model [OpenStudio::Model::Model] OpenStudio model
+  # @param coil [TODO] TODO
+  # @return [TODO] TODO
   def get_cooling_coil_capacity_and_cop(runner, model, coil)
     capacity_w = 0.0
     coil_design_cop = 0.0
@@ -466,6 +490,12 @@ class ComStockSensitivityReports < OpenStudio::Measure::ReportingMeasure
     return capacity_w, coil_design_cop
   end
 
+  # TODO: describe what get_heating_coil_capacity_and_cop does.
+  #
+  # @param runner [OpenStudio::Measure::OSRunner] OpenStudio measure runner
+  # @param model [OpenStudio::Model::Model] OpenStudio model
+  # @param coil [TODO] TODO
+  # @return [TODO] TODO
   def get_heating_coil_capacity_and_cop(runner, model, coil)
     # get coil rated capacity and cop
     capacity_w = 0.0

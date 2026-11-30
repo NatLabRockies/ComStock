@@ -36,6 +36,7 @@
 # OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 # *******************************************************************************
 
+# @todo Describe the MakePerformanceCurves module.
 module MakePerformanceCurves
   # method to convert csv value to float
   def convert_to_float(value)
@@ -53,6 +54,11 @@ module MakePerformanceCurves
     end
   end
 
+  # TODO: describe what read_performance_curve_data does.
+  #
+  # @param data_path [TODO] TODO
+  # @param runner [OpenStudio::Measure::OSRunner] OpenStudio measure runner
+  # @return [TODO] TODO
   def read_performance_curve_data(data_path, runner)
     if data_path.empty?
       runner.registerError("Invalid path (#{data_path}) for performance curve data")
@@ -184,6 +190,16 @@ module MakePerformanceCurves
     curve_data
   end
 
+  # TODO: describe what create_table_independent_variable does.
+  #
+  # @param model [OpenStudio::Model::Model] OpenStudio model
+  # @param name [TODO] TODO
+  # @param values [TODO] TODO
+  # @param interp_method [TODO] TODO
+  # @param extrap_method [TODO] TODO
+  # @param unit_type [TODO] TODO
+  # @param runner [OpenStudio::Measure::OSRunner] OpenStudio measure runner
+  # @return [TODO] TODO
   def create_table_independent_variable(model, name, values, interp_method, extrap_method, unit_type, runner)
     valid_interp_methods = ['Linear', 'Cubic']
     valid_extrap_methods = ['Linear', 'Constant']
@@ -217,6 +233,18 @@ module MakePerformanceCurves
     table_ind_var
   end
 
+  # TODO: describe what create_table_lookup does.
+  #
+  # @param model [OpenStudio::Model::Model] OpenStudio model
+  # @param name [TODO] TODO
+  # @param hvac_system_type [TODO] TODO
+  # @param curve_type [TODO] TODO
+  # @param divisor [TODO] TODO
+  # @param path [TODO] TODO
+  # @param air_flow_scaling_factor [TODO] TODO
+  # @param water_flow_scaling_factor [TODO] TODO
+  # @param runner [OpenStudio::Measure::OSRunner] OpenStudio measure runner
+  # @return [TODO] TODO
   def create_table_lookup(model, name, hvac_system_type, curve_type, divisor, path, air_flow_scaling_factor,
                           water_flow_scaling_factor, runner)
     # create curve lookup
