@@ -43,6 +43,9 @@ class AddBlindsToSelectedWindows < OpenStudio::Measure::ModelMeasure
     return 'Add Blinds to Selected Windows'
   end
 
+  # human readable description
+  #
+  # @return [String] measure description
   def description
     return 'Add blinds to a fraction of windows in target space types'
   end

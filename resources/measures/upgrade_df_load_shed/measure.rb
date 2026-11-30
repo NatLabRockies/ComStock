@@ -128,28 +128,28 @@ class DFLoadShed < OpenStudio::Measure::ModelMeasure
     peak_window_strategy.setDefaultValue('center with peak')
     args << peak_window_strategy
 
-    choices_scenarios = %w[
-      AER_95DecarbBy2035
-      AER_95DecarbBy2050
-      AER_HighRECost
-      AER_LowRECost
-      AER_MidCase
-      LRMER_95DecarbBy2035_15
-      LRMER_95DecarbBy2035_30
-      LRMER_95DecarbBy2035_15_2025start
-      LRMER_95DecarbBy2035_25_2025start
-      LRMER_95DecarbBy2050_15
-      LRMER_95DecarbBy2050_30
-      LRMER_HighRECost_15
-      LRMER_HighRECost_30
-      LRMER_LowRECost_15
-      LRMER_LowRECost_30
-      LRMER_LowRECost_15_2025start
-      LRMER_LowRECost_25_2025start
-      LRMER_MidCase_15
-      LRMER_MidCase_30
-      LRMER_MidCase_15_2025start
-      LRMER_MidCase_25_2025start
+    choices_scenarios = [
+      'AER_95DecarbBy2035',
+      'AER_95DecarbBy2050',
+      'AER_HighRECost',
+      'AER_LowRECost',
+      'AER_MidCase',
+      'LRMER_95DecarbBy2035_15',
+      'LRMER_95DecarbBy2035_30',
+      'LRMER_95DecarbBy2035_15_2025start',
+      'LRMER_95DecarbBy2035_25_2025start',
+      'LRMER_95DecarbBy2050_15',
+      'LRMER_95DecarbBy2050_30',
+      'LRMER_HighRECost_15',
+      'LRMER_HighRECost_30',
+      'LRMER_LowRECost_15',
+      'LRMER_LowRECost_30',
+      'LRMER_LowRECost_15_2025start',
+      'LRMER_LowRECost_25_2025start',
+      'LRMER_MidCase_15',
+      'LRMER_MidCase_30',
+      'LRMER_MidCase_15_2025start',
+      'LRMER_MidCase_25_2025start'
     ]
     cambium_scenario = OpenStudio::Ruleset::OSArgument.makeChoiceArgument('cambium_scenario', choices_scenarios, true)
     cambium_scenario.setDisplayName('Cambium scenario of emission factor')
@@ -172,14 +172,30 @@ class DFLoadShed < OpenStudio::Measure::ModelMeasure
     args
   end
 
+  # TODO: describe what temp_setp_adjust_hourly_based_on_sch does.
+  #
+  # @param peak_sch [TODO] TODO
+  # @param sp_adjustment [TODO] TODO
+  # @return [TODO] TODO
   def temp_setp_adjust_hourly_based_on_sch(peak_sch, sp_adjustment)
     peak_sch.map { |a| sp_adjustment * a }
   end
 
+  # TODO: describe what light_adj_based_on_sch does.
+  #
+  # @param peak_sch [TODO] TODO
+  # @param light_adjustment [TODO] TODO
+  # @return [TODO] TODO
   def light_adj_based_on_sch(peak_sch, light_adjustment)
     peak_sch.map { |a| light_adjustment / 100.0 * a }
   end
 
+  # TODO: describe what get_interval_schedule_from_schedule_ruleset does.
+  #
+  # @param model [OpenStudio::Model::Model] OpenStudio model
+  # @param schedule_ruleset [TODO] TODO
+  # @param size [TODO] TODO
+  # @return [TODO] TODO
   def get_interval_schedule_from_schedule_ruleset(model, schedule_ruleset, size)
     # https://github.com/NREL/openstudio-standards/blob/9e6bdf751baedfe73567f532007fefe6656f5abf/lib/openstudio-standards/standards/Standards.ScheduleRuleset.rb#L696
     # https://github.com/NREL/openstudio-standards/blob/8f948207d6af73165a2a8232559804b93d8e50c2/lib/openstudio-standards/schedules/information.rb#L338
@@ -256,6 +272,13 @@ class DFLoadShed < OpenStudio::Measure::ModelMeasure
     values
   end
 
+  # TODO: describe what assign_clgsch_to_thermostats does.
+  #
+  # @param model [OpenStudio::Model::Model] OpenStudio model
+  # @param applicable_clg_thermostats [TODO] TODO
+  # @param runner [OpenStudio::Measure::OSRunner] OpenStudio measure runner
+  # @param clgsp_adjustment_values [TODO] TODO
+  # @return [TODO] TODO
   def assign_clgsch_to_thermostats(model, applicable_clg_thermostats, runner, clgsp_adjustment_values)
     yd = model.getYearDescription
     start_date = yd.makeDate(1, 1)
@@ -318,6 +341,13 @@ class DFLoadShed < OpenStudio::Measure::ModelMeasure
     nts
   end
 
+  # TODO: describe what assign_heatsch_to_thermostats does.
+  #
+  # @param model [OpenStudio::Model::Model] OpenStudio model
+  # @param applicable_htg_thermostats [TODO] TODO
+  # @param runner [OpenStudio::Measure::OSRunner] OpenStudio measure runner
+  # @param heatsp_adjustment_values [TODO] TODO
+  # @return [TODO] TODO
   def assign_heatsch_to_thermostats(model, applicable_htg_thermostats, runner, heatsp_adjustment_values)
     yd = model.getYearDescription
     start_date = yd.makeDate(1, 1)
@@ -381,6 +411,13 @@ class DFLoadShed < OpenStudio::Measure::ModelMeasure
     nts
   end
 
+  # TODO: describe what adjust_lighting_sch does.
+  #
+  # @param model [OpenStudio::Model::Model] OpenStudio model
+  # @param runner [OpenStudio::Measure::OSRunner] OpenStudio measure runner
+  # @param light_adjustment_method [TODO] TODO
+  # @param light_adj_values [TODO] TODO
+  # @return [TODO] TODO
   def adjust_lighting_sch(model, runner, light_adjustment_method, light_adj_values)
     yd = model.getYearDescription
     start_date = yd.makeDate(1, 1)
@@ -459,6 +496,12 @@ class DFLoadShed < OpenStudio::Measure::ModelMeasure
     [nl, nla]
   end
 
+  # TODO: describe what isapplicable_buildingtype does.
+  #
+  # @param model [OpenStudio::Model::Model] OpenStudio model
+  # @param runner [OpenStudio::Measure::OSRunner] OpenStudio measure runner
+  # @param applicable_building_types [TODO] TODO
+  # @return [TODO] TODO
   def isapplicable_buildingtype(model, runner, applicable_building_types)
     model_building_type = nil
     if model.getBuilding.additionalProperties.getFeatureAsString('building_type').is_initialized
@@ -479,6 +522,10 @@ class DFLoadShed < OpenStudio::Measure::ModelMeasure
     end
   end
 
+  # TODO: describe what applicable_thermostats does.
+  #
+  # @param model [OpenStudio::Model::Model] OpenStudio model
+  # @return [TODO] TODO
   def applicable_thermostats(model)
     applicable_clg_thermostats = []
     applicable_htg_thermostats = []
@@ -547,7 +594,7 @@ class DFLoadShed < OpenStudio::Measure::ModelMeasure
       raise 'Unable to find grid region in model building additional properties' unless grid_region.is_initialized
 
       grid_region = grid_region.get
-      if %w[AKMS AKGD HIMS HIOA].include? grid_region
+      if ['AKMS', 'AKGD', 'HIMS', 'HIOA'].include? grid_region
         runner.registerAsNotApplicable('applicability not passed for grid load data availability')
         return true
       else

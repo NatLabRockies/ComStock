@@ -40,6 +40,9 @@ require 'csv'
 # string underscore helper
 # from https://stackoverflow.com/questions/1509915/converting-camel-case-to-underscore-case-in-ruby
 class String
+  # TODO: describe what underscore does.
+  #
+  # @return [TODO] TODO
   def underscore
     gsub('::', '/')
       .gsub(/([A-Z]+)([A-Z][a-z])/, '\1_\2')
@@ -67,6 +70,9 @@ class EmissionsReporting < OpenStudio::Measure::ReportingMeasure
     return 'This measure calculates the hourly CO2e emissions for a model given an electricity grid region and emissions scenario.  Hourly emissions data comes from the Cambium dataset.  Grid regions and emissions scenarios are detailed in the Cambium documentation.  The measure also calculates annual CO2e emissions from annual eGrid factors for comparison.'
   end
 
+  # TODO: describe what cambium_emissions_scenarios does.
+  #
+  # @return [TODO] TODO
   def cambium_emissions_scenarios
     emissions_scenarios = [
       'AER_95DecarbBy2035',
@@ -94,6 +100,9 @@ class EmissionsReporting < OpenStudio::Measure::ReportingMeasure
     return emissions_scenarios
   end
 
+  # TODO: describe what grid_regions does.
+  #
+  # @return [TODO] TODO
   def grid_regions
     grid_regions = [
       'AZNMc',
@@ -124,6 +133,9 @@ class EmissionsReporting < OpenStudio::Measure::ReportingMeasure
     return grid_regions
   end
 
+  # TODO: describe what grid_states does.
+  #
+  # @return [TODO] TODO
   def grid_states
     grid_states = [
       'AK',
@@ -182,6 +194,10 @@ class EmissionsReporting < OpenStudio::Measure::ReportingMeasure
     return grid_states
   end
 
+  # TODO: describe what resources does.
+  #
+  # @param model [OpenStudio::Model::Model] OpenStudio model
+  # @return [TODO] TODO
   def resources(model)
     resources = [
       'Electricity',
@@ -203,6 +219,9 @@ class EmissionsReporting < OpenStudio::Measure::ReportingMeasure
     return resources
   end
 
+  # TODO: describe what enduses does.
+  #
+  # @return [TODO] TODO
   def enduses
     enduses = [
       'Cooling',
@@ -221,6 +240,9 @@ class EmissionsReporting < OpenStudio::Measure::ReportingMeasure
     return enduses
   end
 
+  # TODO: describe what hvac_uses does.
+  #
+  # @return [TODO] TODO
   def hvac_uses
     hvac_uses = [
       'Cooling',
@@ -234,6 +256,9 @@ class EmissionsReporting < OpenStudio::Measure::ReportingMeasure
     return hvac_uses
   end
 
+  # TODO: describe what seasons does.
+  #
+  # @return [TODO] TODO
   def seasons
     return {
       'winter' => [-1e9, 55],

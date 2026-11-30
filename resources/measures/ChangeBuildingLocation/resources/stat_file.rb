@@ -58,6 +58,7 @@
 require 'pathname'
 
 module EnergyPlus
+  # @todo Describe the StatFile class.
   class StatFile
     attr_accessor :path, :valid, :lat, :lon, :elevation, :gmt,
                   :monthly_dry_bulb, :hdd18, :cdd18, :hdd10, :cdd10
@@ -78,6 +79,9 @@ module EnergyPlus
       init
     end
 
+    # TODO: describe what valid? does.
+    #
+    # @return [TODO] TODO
     def valid?
       return @valid
     end
