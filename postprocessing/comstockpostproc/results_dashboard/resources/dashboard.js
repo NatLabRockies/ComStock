@@ -1024,9 +1024,13 @@ function profileChart(host, pts, opts={}){
 
 /* ---------- report export: copy a chart as PNG with title + legend ---------- */
 // Always exported on a white background with light-theme ink, whatever the
-// dashboard theme, so the image drops straight into a report.
+// dashboard theme, so the image drops straight into a report. The copied image
+// is a document of its own, so every colour a chart takes from a CSS variable
+// must be here (the light values of dashboard.py's CSS): one missing resolves
+// to nothing, and the red row labels and peak-week markers copied as black.
 const EXPORT_LIGHT = {"--surface":"#ffffff","--panel":"#ffffff","--ink":"#1a1d1f",
-  "--ink-2":"#4a5157","--ink-3":"#767f87","--line":"#e3e6e8","--grid":"#eef1f2"};
+  "--ink-2":"#4a5157","--ink-3":"#767f87","--line":"#e3e6e8","--grid":"#eef1f2",
+  "--good":"#1a7f5a","--bad":"#a8412a"};
 
 // charts: [{svg, label?}] laid out in `cols` columns (1 chart = 1x1, no label row).
 // Widest of a set of labels, in px, via canvas text metrics.
