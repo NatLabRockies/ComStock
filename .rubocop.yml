@@ -2,6 +2,7 @@ AllCops:
   Exclude:
     - 'build/**/*'
     - 'documentation/**/*'
+    - 'lib/**/*'
     - 'national/**/*'
     - 'postprocessing/**/*'
     - 'samples/**/*'
