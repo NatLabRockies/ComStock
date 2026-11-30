@@ -260,7 +260,7 @@ RuboCop::RakeTask.new(:rubocop, [:autocorrect_all]) do |t, args|
 end
 
 desc 'Fail if the last rubocop run found missing documentation comments'
-task 'rubocop:check_docs' do
+task 'rubocop:check_docstrings' do
   report = "#{__dir__}/.rubocop/rubocop-results.xml"
   abort "#{report} not found; run `rake rubocop` first" unless File.exist?(report)
 

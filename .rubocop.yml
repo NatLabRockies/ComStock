@@ -42,6 +42,7 @@ Style/Documentation:
   Include:
     - 'measures/**/*.rb'
     - 'resources/measures/**/*.rb'
+    - 'resources/*.rb'
   Exclude:
     - '**/tests/**/*.rb'
 
@@ -50,5 +51,6 @@ Style/DocumentationMethod:
   Include:
     - 'measures/**/*.rb'
     - 'resources/measures/**/*.rb'
+    - 'resources/*.rb'
   Exclude:
     - '**/tests/**/*.rb'
