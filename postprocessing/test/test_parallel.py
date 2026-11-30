@@ -57,8 +57,33 @@ def test_fixed_workers_run_in_other_processes_and_leave_the_object_alone(monkeyp
     assert out[3][1]['kept'] == 'kept' and out[3][1]['col3'] == 3
 
 
+def test_auto_runs_everything_here_outside_a_kestrel_job(monkeypatch):
+    monkeypatch.delenv('CSPP_WORKERS', raising=False)
+    monkeypatch.setattr(parallel, 'auto_starts_workers', lambda: False)
+    toy = Toy()
+    out = parallel.run_per_upgrade(toy, 'step', [(0, {}), (1, {}), (2, {})])
+    assert toy.calls == [0, 1, 2]                                  # no pilot worker either
+    assert {pid for (_, pid), _ in out.values()} == {os.getpid()}
+
+
+@pytest.mark.parametrize('cluster, host, job, expected', [
+    ('kestrel', 'x1006c0s0b1n0', '20104017', True),     # a batch job or salloc on a compute node
+    ('kestrel', 'x1006c0s0b1n0', '', False),            # a compute node outside a job
+    ('kestrel', 'kl1', '20104017', False),              # a login node
+    ('', 'my-laptop', '20104017', False),               # off Kestrel, even with a Slurm job id
+])
+def test_auto_starts_workers_only_in_a_kestrel_job(monkeypatch, cluster, host, job, expected):
+    from comstockpostproc import kestrel
+    monkeypatch.setenv('NLR_CLUSTER', cluster)
+    monkeypatch.delenv('NREL_CLUSTER', raising=False)
+    monkeypatch.setenv('SLURM_JOB_ID', job)
+    monkeypatch.setattr(kestrel.socket, 'gethostname', lambda: host)
+    assert parallel.auto_starts_workers() is expected
+
+
 def test_auto_runs_a_quick_step_here_after_the_pilot(monkeypatch):
     monkeypatch.delenv('CSPP_WORKERS', raising=False)
+    monkeypatch.setattr(parallel, 'auto_starts_workers', lambda: True)
     toy = Toy()
     out = parallel.run_per_upgrade(toy, 'step', [(0, {}), (1, {}), (2, {})])
     # The pilot is the first non-baseline upgrade, in a worker; the rest ran here
@@ -69,6 +94,7 @@ def test_auto_runs_a_quick_step_here_after_the_pilot(monkeypatch):
 
 def test_auto_sizes_a_pool_for_a_slow_step(monkeypatch):
     monkeypatch.delenv('CSPP_WORKERS', raising=False)
+    monkeypatch.setattr(parallel, 'auto_starts_workers', lambda: True)
     monkeypatch.setattr(parallel, 'MIN_SAVING_SECONDS', float('-inf'))   # pool however small the gain
     monkeypatch.setattr(parallel, 'available_cpus', lambda: 8)
     monkeypatch.setattr(parallel, 'available_memory', lambda: 64 * parallel.GIB)

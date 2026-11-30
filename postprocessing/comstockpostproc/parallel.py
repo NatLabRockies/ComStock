@@ -8,10 +8,13 @@ from the run's cache files. Done one upgrade at a time they used about 8 of a Ke
 104 cores for 73 minutes on the 2026 R1 full run. run_per_upgrade hands them to worker
 processes instead, as many as the CPUs and the memory allow.
 
-HOW MANY WORKERS. CSPP_WORKERS sets it: a number, or 'auto' (the default). 'auto' runs the
-first upgrade alone in one worker, measures how long it took, its peak memory and how long the
+HOW MANY WORKERS. CSPP_WORKERS sets it: a number, or 'auto' (the default). 'auto' starts
+workers only inside a Slurm job on Kestrel (a batch job or an salloc session); anywhere else --
+a laptop, a workstation, a Kestrel login node -- it runs every upgrade in this process, as
+before, and a number in CSPP_WORKERS is the way to use workers there. In a Kestrel job, 'auto'
+runs the first upgrade alone in one worker, measures how long it took, its peak memory and how long the
 worker took to start, then sizes the pool for the rest from the memory still available (the
-Slurm job's limit on Kestrel, the machine's free memory elsewhere) and the CPUs this process
+Slurm job's memory limit) and the CPUs this process
 may use (4 per worker). It then estimates the rest's time both ways -- one after another in
 this process, or in the pool, with the start-up and each upgrade taking CONTENTION times as
 long beside the others -- and starts the pool only when it is expected to save at least
@@ -67,6 +70,23 @@ def configured_workers() -> int | None:
     except ValueError:
         logger.warning(f"CSPP_WORKERS={raw!r} is neither a number nor 'auto'; using 'auto'")
         return None
+
+
+def auto_starts_workers() -> bool:
+    """Whether CSPP_WORKERS=auto may start workers here: only inside a Slurm job on Kestrel."""
+    from .kestrel import where
+    return where() == 'compute' and bool(os.environ.get('SLURM_JOB_ID'))
+
+
+_told_auto_is_off = False
+
+
+def _say_auto_is_off() -> None:
+    global _told_auto_is_off
+    if not _told_auto_is_off:
+        _told_auto_is_off = True
+        logger.info("CSPP_WORKERS=auto: not inside a Kestrel job, so every upgrade runs in this process; "
+                    "set CSPP_WORKERS to a number to use worker processes here")
 
 
 def available_cpus() -> int:
@@ -321,6 +341,10 @@ def run_per_upgrade(obj, method: str, calls, label: str = '', in_process: bool =
 
     requested = configured_workers()
     if in_process or requested == 1 or len(calls) < 2:
+        here(calls)
+        return out
+    if requested is None and not auto_starts_workers():
+        _say_auto_is_off()
         here(calls)
         return out
     if not _main_is_guarded():

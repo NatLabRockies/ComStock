@@ -202,20 +202,22 @@ added: Athena is asked which upgrades the table holds.
 ### Several upgrades at once
 
 Three steps run once per upgrade: building the cached simulation outputs, the bills, and the S3
-export. They run in worker processes, as many at a time as the computer has room for, and the
-dashboard sends its Athena queries several at a time. Nothing in the templates needs to change;
+export. In a Kestrel job they run in worker processes, as many at a time as the job has room
+for; elsewhere they run one upgrade at a time unless asked otherwise. The dashboard sends its
+Athena queries several at a time everywhere. Nothing in the templates needs to change;
 two environment variables set how many.
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `CSPP_WORKERS` | `auto` | Worker processes for the per-upgrade steps. `auto` runs one upgrade alone and measures its time and peak memory. The free memory and the CPUs then set the most workers it may start (4 CPUs each). It starts them only when they are expected to save at least a minute over running the other upgrades one after another. A step that reused its caches, or a run with few upgrades, therefore runs in the driver's own process. A number fixes the count; `1` runs every upgrade in the driver's own process, one at a time. |
+| `CSPP_WORKERS` | `auto` | Worker processes for the per-upgrade steps. Outside a Slurm job on Kestrel (a laptop, a workstation, a login node), `auto` runs every upgrade in the driver's own process, one at a time. Inside one (a batch job or an `salloc` session), `auto` runs one upgrade alone and measures its time and peak memory. The free memory and the CPUs then set the most workers it may start (4 CPUs each). It starts them only when they are expected to save at least a minute over running the other upgrades one after another. A step that reused its caches, or a run with few upgrades, therefore runs in the driver's own process. A number fixes the count; `1` runs every upgrade in the driver's own process, one at a time. |
 | `RESULTS_DASHBOARD_ATHENA_WORKERS` | `8` | Dashboard queries sent to Athena at once. `1` sends them one at a time. The account's Athena query quota is shared with everyone else's work. |
 
 Set them before starting the driver, for example `$env:CSPP_WORKERS = '1'` in PowerShell or
 `export CSPP_WORKERS=1` in a shell. A Kestrel job inherits them from the shell that submits it.
 
-On a laptop `auto` usually starts one or two workers; on a Kestrel node it starts as many as the
-node's memory allows. The worker processes need the driver's work to start under
+In a Kestrel job `auto` starts as many workers as the node's memory allows. To use workers elsewhere, set
+`CSPP_WORKERS` to a number, and allow for each worker needing about as much memory as the
+driver itself (about 21 GiB each for the bills of a 10k run). The worker processes need the driver's work to start under
 `if __name__ == '__main__':`, as in every template. A driver without it runs each step in its own
 process, with a warning. If a worker stops without finishing, which usually means it ran out of
 memory, the driver stops with an error that says so. Set `CSPP_WORKERS` lower, delete the cache
@@ -692,9 +694,9 @@ still needs AWS keys.
 |---|---|---|
 | `account` | required | The HPC project the job is charged to, for example `'eusscom'` |
 | `time` | `'12:00:00'` | Time limit |
-| `partition` | `'standard'` | `'standard'`: a whole node. `'bigmem'`: more memory than a standard node has. `'shared'`: part of a node, for a small job; give `mem` |
-| `mem` | the whole node | Memory, for example `'32G'`; required on the shared partition |
-| `cpus` | the whole node; 1 on shared | Cores |
+| `partition` | `'standard'` | `'standard'`: a whole node, for every pass. `'bigmem'`: more memory than a standard node has |
+| `mem` | the whole node | Memory; leave it unset |
+| `cpus` | the whole node | Cores; leave it unset |
 | `qos` | none | For example `'high'`, for projects that have it |
 | `mail` | none | An address that gets an email when the job ends or fails |
 | `job_name` | `cspp_<driver name>` | The job's name in `squeue` and in its log's file name |
@@ -716,15 +718,15 @@ How much to ask for, from the all-measure test run 10k_6 (8,634 buildings, 70 up
   ("Several upgrades at once" above): 1 h 20 min for the outputs, weights, bills and S3 export, then
   2 h 50 min for the dashboard's 650 Athena queries, sent one at a time.
 - With upgrades several at a time, a first pass of 10k_6 (2026-11-28, standard node, national
-  exports to S3, load shapes for 3 states) took 43 min instead of 1 h 45 min one at a time. The bills
-  took 8 min instead of 25 (4 workers of about 40 GiB each), and the dashboard took 11 min instead of
-  58. The outputs (12 min) and the S3 export (9 min) did not change: each upgrade took under
-  15 seconds, which was then the threshold for starting workers. Memory peaked at 183 GiB instead of 76 GiB,
-  because `auto` uses the memory the job has (the whole node here; only the requested `mem` on the
-  `shared` partition). Set `CSPP_WORKERS` to a number to keep the peak lower.
+  exports to S3, load shapes for 3 states) took 27 min instead of 1 h 45 min one at a time. The
+  outputs took about 1 min instead of 12 (26 workers), the bills 8 min instead of 25 (4 workers of
+  about 40 GiB each), the S3 export 4 min instead of 9 (4 workers) and the dashboard about 13 min
+  instead of 58. Every cached file matched the one-at-a-time run; the exported aggregates differed
+  only in the last digits (under 1e-9 relative), as they also do between two one-at-a-time runs.
+  Memory peaked at 173 GiB instead of 76 GiB, because `auto` uses the memory the job has, the whole
+  node. Set `CSPP_WORKERS` to a number to keep the peak lower.
 - A rerun that reuses its caches and rebuilds the dashboard peaked at 15 GiB and used about one core.
-  `dict(account='eusscom', partition='shared', mem='32G', cpus=4, time='4:00:00')` fits it; Slurm's
-  billing for the shared partition counts that as about 13 % of a whole node.
+  It runs on a standard node like any other pass.
 
 On a compute node (for example after `salloc`) and inside a job, a driver runs where it is started,
 whatever `KESTREL_JOB` says. `CSPP_RUN_ON_LOGIN_NODE=1 python <driver>` runs a small driver on a login
