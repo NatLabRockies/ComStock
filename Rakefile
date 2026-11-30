@@ -251,6 +251,8 @@ RuboCop::RakeTask.new(:rubocop, [:autocorrect_all]) do |t, args|
   # Output both XML (CheckStyle format) and HTML
   t.options = ["--out=#{out_dir}/rubocop-results.xml", '--format=h', "--out=#{out_dir}/rubocop-results.html", '--format=offenses', "--out=#{out_dir}/rubocop-summary.txt"]
   t.options << '--autocorrect-all' if args[:autocorrect_all] == 'true'
+  # Opt in to the formatter's future default (omit files without offenses) to silence its warning
+  ENV['RUBOCOP_CHECKSTYLE_FORMATTER_OUTPUT_EMPTY_RESULT'] ||= 'false'
   t.requires = ['rubocop/formatter/checkstyle_formatter']
   t.formatters = ['RuboCop::Formatter::CheckstyleFormatter']
   # don't abort rake on failure
