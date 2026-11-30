@@ -6,6 +6,7 @@ Pins: off Kestrel, on a compute node and inside a job, run_or_submit runs main()
 on a login node it submits the driver with KESTREL_JOB and stops without it; KESTREL_JOB is checked and
 turned into submit_driver.sh options.
 """
+import ast
 import os
 import sys
 
@@ -143,3 +144,33 @@ def test_login_node_refuses_what_cannot_be_submitted(place, monkeypatch, tmp_pat
     with pytest.raises(SystemExit) as stop:
         kestrel.run_or_submit(_main([]), 'eusscom')
     assert stop.value.code == 3
+
+
+TEMPLATE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+TEMPLATES = sorted(f for f in os.listdir(TEMPLATE_DIR) if f.endswith('.py.template'))
+JOB_TEMPLATES = [f for f in TEMPLATES
+                 if 'run_or_submit' in open(os.path.join(TEMPLATE_DIR, f), encoding='utf-8').read()]
+
+
+@pytest.mark.parametrize('name', TEMPLATES)
+def test_every_template_is_valid_python(name):
+    with open(os.path.join(TEMPLATE_DIR, name), encoding='utf-8') as f:
+        ast.parse(f.read(), filename=name)
+
+
+def test_the_driver_templates_hand_main_to_run_or_submit():
+    assert len(JOB_TEMPLATES) >= 5, JOB_TEMPLATES
+
+
+@pytest.mark.parametrize('name', JOB_TEMPLATES)
+def test_a_driver_template_sets_kestrel_job_to_none(name):
+    # A copy of the template must run where it is started until KESTREL_JOB is filled in, and the
+    # name must be defined: the settings block ends with it, and the last line passes it on.
+    with open(os.path.join(TEMPLATE_DIR, name), encoding='utf-8') as f:
+        tree = ast.parse(f.read(), filename=name)
+    settings = [n for n in tree.body if isinstance(n, ast.Assign)
+                and any(getattr(t, 'id', None) == 'KESTREL_JOB' for t in n.targets)]
+    assert len(settings) == 1, f'{name}: KESTREL_JOB is not assigned once at the top level'
+    assert isinstance(settings[0].value, ast.Constant) and settings[0].value.value is None
+    calls = [n for n in ast.walk(tree) if isinstance(n, ast.Call) and getattr(n.func, 'attr', None) == 'run_or_submit']
+    assert [[getattr(a, 'id', None) for a in c.args] for c in calls] == [['main', 'KESTREL_JOB']]

@@ -717,11 +717,12 @@ How much to ask for, from the all-measure test run 10k_6 (8,634 buildings, 70 up
   4 h 15 min on a standard node and peaked at 86 GiB, before upgrades ran several at a time
   ("Several upgrades at once" above): 1 h 20 min for the outputs, weights, bills and S3 export, then
   2 h 50 min for the dashboard's 650 Athena queries, sent one at a time.
-- With upgrades several at a time, a first pass of 10k_6 (2026-11-28, standard node, national
-  exports to S3, load shapes for 3 states) took 27 min instead of 1 h 45 min one at a time. The
-  outputs took about 1 min instead of 12 (26 workers), the bills 8 min instead of 25 (4 workers of
-  about 40 GiB each), the S3 export 4 min instead of 9 (4 workers) and the dashboard about 13 min
-  instead of 58. Every cached file matched the one-at-a-time run; the exported aggregates differed
+- With upgrades several at a time, a pass of 10k_6 that rebuilt every cache in its folder
+  (2026-11-28, standard node, its Athena tables already built, the national export written to the
+  folder, load shapes for 3 states) took 27 min instead of 1 h 45 min one at a time. The outputs
+  took about 1 min instead of 12 (26 workers), the bills 8 min instead of 25 (4 workers of about
+  40 GiB each), the national export 4 min instead of 9 (4 workers; the S3 export runs the same
+  step) and the dashboard about 13 min instead of 58. Every cached file matched the one-at-a-time run; the exported aggregates differed
   only in the last digits (under 1e-9 relative), as they also do between two one-at-a-time runs.
   Memory peaked at 173 GiB instead of 76 GiB, because `auto` uses the memory the job has, the whole
   node. Set `CSPP_WORKERS` to a number to keep the peak lower.
