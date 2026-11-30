@@ -101,15 +101,15 @@ bundle exec ruby -r /c/openstudio-3.10.0/Ruby/openstudio.rb measures/utility_bil
 
 ## Running Rubocop
 1. Follow the developer installation instructions above
-2. navigate to the `.custom_gems` directory
-3. run `bundle exec rake rubocop:show` in terminal
-4. review results by opening the `rubocop-results.html` in the `.rubocop/` directory
-5. rubcop can automatically fix errors by running `rubocop --autocorrect`. This will fix some, but not all errors, so you still need to check and make manual fixes.
+2. Navigate to the `.custom_gems` directory
+3. Run `bundle exec rake rubocop:show` in terminal. This checks the code without changing it and opens the results in a browser.
+4. Review results in `rubocop-results.html` in the `.rubocop/` directory
+5. Run `bundle exec rake rubocop:check_docs` to list classes, modules, and methods in `measures/` and `resources/measures/` that are missing docstrings. This reads the results of the last rubocop run.
+6. To apply all available automatic corrections, run `bundle exec rake "rubocop[true]"`. This includes unsafe corrections that may change behavior and does not fix every offense, so review the resulting diff, make the remaining fixes manually, and rerun tests.
 
-The Rake task checks without changing code by default. To enable all available
-corrections, run `bundle exec rake "rubocop[true]"`. This includes unsafe
-corrections that may change behavior; review the resulting diff and rerun tests.
-The CI workflow uses this option and fails the lint check if tracked files change.
-Remaining offenses alone do not fail the lint check. It does not commit corrections.
+CI runs `rake "rubocop[true]"` followed by `rake rubocop:check_docs`. The lint check
+fails if corrections change tracked files or if documentation comments are missing;
+other remaining offenses do not fail it. CI does not commit corrections. The results
+are uploaded as the `rubocop-results` workflow artifact.
 
 Ruby files use CRLF line endings on every platform so local RuboCop checks match CI.
