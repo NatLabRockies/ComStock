@@ -23,6 +23,11 @@ const fmt = (v, n=1) => (v===null||v===undefined||Number.isNaN(v)) ? ABSENT.noVa
   : v.toLocaleString(undefined,{minimumFractionDigits:n,maximumFractionDigits:n});
 const pct = v => (v===null||v===undefined||Number.isNaN(v)) ? ABSENT.noValue
   : (v>0?"+":"") + v.toFixed(1) + "%";
+// a payload field that holds a number (absent, null, "" and NaN do not)
+const isNum = v => v!==null && v!==undefined && v!=="" && Number.isFinite(+v);
+// a weighted building count: millions as "2.82M", since the payload keeps six
+// significant figures and a seven-digit count would read as exact
+const fmtCount = v => Math.abs(v)>=1e6 ? fmt(v/1e6,2)+"M" : fmt(v,0);
 const SVGNS = "http://www.w3.org/2000/svg";
 const el = (n,a={}) => { const e=document.createElementNS(SVGNS,n);
   for(const k in a) e.setAttribute(k,a[k]); return e; };
@@ -1019,9 +1024,13 @@ function profileChart(host, pts, opts={}){
 
 /* ---------- report export: copy a chart as PNG with title + legend ---------- */
 // Always exported on a white background with light-theme ink, whatever the
-// dashboard theme, so the image drops straight into a report.
+// dashboard theme, so the image drops straight into a report. The copied image
+// is a document of its own, so every colour a chart takes from a CSS variable
+// must be here (the light values of dashboard.py's CSS): one missing resolves
+// to nothing, and the red row labels and peak-week markers copied as black.
 const EXPORT_LIGHT = {"--surface":"#ffffff","--panel":"#ffffff","--ink":"#1a1d1f",
-  "--ink-2":"#4a5157","--ink-3":"#767f87","--line":"#e3e6e8","--grid":"#eef1f2"};
+  "--ink-2":"#4a5157","--ink-3":"#767f87","--line":"#e3e6e8","--grid":"#eef1f2",
+  "--good":"#1a7f5a","--bad":"#a8412a"};
 
 // charts: [{svg, label?}] laid out in `cols` columns (1 chart = 1x1, no label row).
 // Widest of a set of labels, in px, via canvas text metrics.
@@ -3336,14 +3345,13 @@ function hBoxChart(host, entries, opts={}){
   /* Left pad from the longest ROW LABEL, which now carries its "(n=486)" count,
      and a small right pad since the count no longer sits out there. A fixed 170
      clipped the longer building-type names once the label grew. */
-  /* n is the models with a nonzero value; the label also says how many had an
-     UNDEFINED value (a percent saving over a zero baseline -- for the HP-RTU
-     measures, most applicable buildings on electric heating) or exactly zero,
-     so a chart over the minority cannot read as the measure's typical effect. */
-  const nLabel=st=>{ if(!st) return "";
-    const n=Number(st.n_models||0), u=Number(st.n_undefined||0), z=Number(st.n_zero||0);
-    return ` (n=${n.toLocaleString()}${u?` · ${u.toLocaleString()} undefined`:""}${
-      z?` · ${z.toLocaleString()} zero`:""})`; };
+  /* n is the models with a nonzero value. The models and share of buildings
+     with a zero or UNDEFINED value (a percent saving over a zero baseline --
+     for the HP-RTU measures, most applicable buildings on electric heating)
+     are in the tooltip, against the cell's totals, and the label turns red
+     when the undefined values are many; the counts themselves made the labels
+     too long to read. */
+  const nLabel=st=>st?` (n=${Number(st.n_models||0).toLocaleString()})`:"";
   const rowLabels=entries.map(e=>e.label+(e.series?"":nLabel(e.stats)));
   const padL=Math.min(260, Math.max(120, Math.ceil(
     AX_CHAR_W*1.02*Math.max(...rowLabels.map(t=>t.length))+16)));
@@ -3387,12 +3395,14 @@ function hBoxChart(host, entries, opts={}){
   entries.forEach(e=>{
     const height=rh(e), yMid=yCur+height/2;
     const lab=el("text",{x:padL-8,y:yMid+4,class:"ax","text-anchor":"end"});
-    // "Category (n=486 · 21,679 undefined)", the count the box rests on and
-    // the counts it does not
+    // "Category (n=486)", the models the box rests on
     lab.textContent=e.label+(e.series?"":nLabel(e.stats));
     const u=Number((e.stats||{}).n_undefined||0), nn=Number((e.stats||{}).n_models||0);
-    // red when the undefined values outnumber the values the box rests on
-    if(!e.series&&u&&u>=0.25*(u+nn)) lab.setAttribute("fill","var(--bad)");
+    // red when at least a quarter of the models that are not zero have an
+    // undefined value. A style, not a fill attribute: the .ax class sets the
+    // fill, and a class rule overrides an SVG attribute, so the attribute
+    // never showed.
+    if(!e.series&&u&&u>=0.25*(u+nn)) lab.setAttribute("style","fill:var(--bad)");
     svg.appendChild(lab);
     const series=e.series||[{stats:e.stats,color:e.color||"#4C78B0"}];
     series.forEach((s,j)=>{
@@ -3436,7 +3446,14 @@ function hBoxChart(host, entries, opts={}){
         `<div class="row"><span>min–max</span><span>${fmt(st.vmin)} – ${fmt(st.vmax)}</span></div>`+
         `<div class="row"><span>p25 / median / p75</span><span>${fmt(st.p25)} / ${fmt(st.p50)} / ${fmt(st.p75)}</span></div>`+
         `<div class="row"><span>mean (dashed)</span><span>${fmt(st.mean)}</span></div>`+
-        `<div class="row"><span>models (nonzero)</span><span>${fmt(st.n_models,0)}</span></div>`+
+        `<div class="row"><span>models (nonzero)</span><span>${fmt(st.n_models,0)}${
+          isNum(st.total_models)?` of ${fmt(+st.total_models,0)}`:""}</span></div>`+
+        (isNum(st.n_buildings)?`<div class="row"><span>buildings represented</span><span>${fmtCount(+st.n_buildings)}${
+          isNum(st.total_buildings)&&+st.total_buildings>0?` (${fmt(100*st.n_buildings/st.total_buildings)}%)`:""}</span></div>`:"")+
+        ((+st.n_zero||+st.zero_share_pct)?`<div class="row"><span>zero</span><span>${fmt(+st.n_zero||0,0)} models${
+          isNum(st.zero_share_pct)?` · ${fmt(+st.zero_share_pct)}% of buildings`:""}</span></div>`:"")+
+        ((+st.n_undefined||+st.undefined_share_pct)?`<div class="row"><span>undefined</span><span>${fmt(+st.n_undefined||0,0)} models${
+          isNum(st.undefined_share_pct)?` · ${fmt(+st.undefined_share_pct)}% of buildings`:""}</span></div>`:"")+
         (st.share_negative_pct!==undefined?`<div class="row"><span>share negative</span><span>${fmt(st.share_negative_pct)}%</span></div>`:"")+
         (st.share_trimmed_pct?`<div class="row"><span>share beyond ±150%</span><span>${fmt(st.share_trimmed_pct,2)}%</span></div>`:""),ev));
       g.addEventListener("mouseleave",hideTip);
@@ -3613,10 +3630,10 @@ function measSummaryTable(list){
 const DIST_GROUPS=[["end_use","End use"],["fuel","Fuel"],["building_type","Building type"],
   ["climate_zone","Climate zone"],["hvac_system","HVAC system"]];
 const DIST_KINDS=[
-  ["pct_site","Site energy savings (%)","% savings","unweighted, zeros dropped, trimmed at ±150%"],
-  ["eui_site","Site EUI savings (kBtu/ft²)","kBtu/ft² saved","unweighted, zeros dropped"],
-  ["pct_bill","Utility bill savings (%)","% bill savings","mean elec rate, zeros dropped, trimmed at ±150%"],
-  ["usd_bill","Utility bill savings ($/ft²)","$/ft² saved","mean elec rate, zeros dropped"]];
+  ["pct_site","Site energy savings (%)","% savings","weighted by buildings, zeros dropped, trimmed at ±150%"],
+  ["eui_site","Site EUI savings (kBtu/ft²)","kBtu/ft² saved","weighted by buildings, zeros dropped"],
+  ["pct_bill","Utility bill savings (%)","% bill savings","weighted by buildings, mean elec rate, zeros dropped, trimmed at ±150%"],
+  ["usd_bill","Utility bill savings ($/ft²)","$/ft² saved","weighted by buildings, mean elec rate, zeros dropped"]];
 /* Categories per figure are capped so a 116-way HVAC split stays readable; the
    cap is stated on the chart rather than silently truncating. Comparing N
    measures multiplies the rows by N, so the fine-grained groupings (end use,
@@ -3627,16 +3644,25 @@ const DIST_CAT_CAP_MULTI=10;
 const DIST_GROUPS_MULTI=["fuel","building_type","climate_zone"];
 const distGroupsFor=multi=>multi
   ? DIST_GROUPS.filter(g=>DIST_GROUPS_MULTI.includes(g[0])) : DIST_GROUPS;
+/* A measure's applicable models and buildings, from its pooled distribution
+   rows: every pooled row rests on the same population. */
+function distTotals(up){
+  const r=(MEAS.dist||[]).find(x=>String(x.upgrade)===String(up)
+    &&(x.group==="fuel"||x.group==="end_use")&&isNum(x.total_models));
+  return r?{models:+r.total_models, buildings:+r.total_buildings}:null;
+}
 function measDistPanels(list){
   const multi=list.length>1;
   const groups=distGroupsFor(multi);
   if(!groups.some(g=>g[0]===state.measDistGroup)) state.measDistGroup=groups[0][0];
   const gLab=(groups.find(g=>g[0]===state.measDistGroup)||groups[0])[1].toLowerCase();
+  const tot=multi?null:distTotals(list[0].up);
   return `<div class="panel"><div class="head"><h2 style="margin-top:0">Per-building savings
       distributions by ${gLab} — %, kBtu/ft², $/ft²
       <span class="badge">${multi?`${list.length} measures`:`${esc(list[0].up)} · ${esc(list[0].name)}`}</span>
-      <span class="badge">each measure's own applicable buildings</span>
-      <span class="badge">zeros dropped; % trimmed at ±150%</span></h2>
+      <span class="badge">${tot?`${fmt(tot.models,0)} applicable models · ${fmtCount(tot.buildings)} buildings`
+        :"each measure's own applicable buildings"}</span>
+      <span class="badge">weighted by buildings; zeros dropped; % trimmed at ±150%</span></h2>
       <span class="spacer"></span>
       <label class="note" style="margin:0">group by
       <select id="distGroup">${groups.map(([g,lab])=>
@@ -3645,13 +3671,16 @@ function measDistPanels(list){
     <p class="note">Positive = savings. <b>Box</b> is the interquartile range (p25–p75),
     <b>solid line</b> the median, <b>dashed line</b> the mean, <b>whiskers</b> the full trimmed
     range, <b>dots</b> points beyond 1.5×IQR, and the shaded outline is a kernel density.
-    All of these are <b>unweighted — one row per model</b>, not per building represented, unlike
-    the weighted boxes on the Distributions tab. n counts models with a nonzero value — the
-    conventions of the savings_distributions figures in the measure postprocessing pack — and
-    the label also counts the applicable models the box does NOT rest on: <b>undefined</b> (a
-    percent saving over a zero baseline, e.g. electric heating added where there was none) and
-    <b>zero</b>. A row label in red has more undefined values than values; read its box as a
-    minority, and use the EUI or $/ft² view beside it. Left tails past zero are buildings the
+    All of these are <b>weighted by buildings</b>: each model counts as the buildings it
+    represents, in each state it is apportioned to, so a box describes the building stock like
+    the weighted boxes on the Distributions tab, and the bill views use each state's own tariff.
+    The savings_distributions figures in the measure postprocessing pack plot one point per
+    model, unweighted, so their boxes differ from these. n counts models with a nonzero
+    value${tot?", out of the applicable models in the badge above":""}. Hovering a box gives the
+    models, and the share of buildings, it does NOT rest on: <b>zero</b>, and <b>undefined</b> (a
+    percent saving over a zero baseline, e.g. electric heating added where there was none). A row
+    label in red is one where at least a quarter of the models that are not zero have an undefined
+    value; read its box as a minority, and use the EUI or $/ft² view beside it. Left tails past zero are buildings the
     measure hurts — the QAQC
     signal. Energy and utility-bill versions side by side; bill savings by end use are not
     tracked upstream, so that combination is empty.${multi?` Each category carries one box per
