@@ -19,10 +19,15 @@
 #   --mail ADDRESS         email ADDRESS when the job ends or fails
 #   --env DIR              the env (default: the one named in constraints.txt; see setup_kestrel_env.sh)
 #   --job-name cspp_<driver name>
+#   --array SPEC           a job array, for example 1-4: one job per task, each on its own node. The driver
+#                          reads its task number from SLURM_ARRAY_TASK_ID
+#   --aws-keys KEYS        machine: the buildstock machine keys (CSPP_MACHINE_AWS_KEYS in common.sh), which do
+#                          not expire; or the path of a file that exports keys. Default: your own keys in
+#                          ~/.aws/credentials
 #   --no-aws               no AWS check and no keys, for a driver that needs no AWS access
 #   --dry-run              check, then print the sbatch command instead of submitting it
 #   -- ARGS                everything after -- goes to sbatch as it is
-# The job's log is postprocessing/logs/<job name>_<job id>.out.
+# The job's log is postprocessing/logs/<job name>_<job id>.out; in a job array, <job name>_<job id>_<task>.out.
 set -eo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/common.sh"
 
@@ -34,6 +39,8 @@ CPUS=
 QOS=
 MAIL=
 JOB_NAME=
+ARRAY=
+AWS_KEYS=${CSPP_AWS_KEYS:-}
 USE_AWS=1
 DRY_RUN=0
 DRIVER=
@@ -49,6 +56,8 @@ while [ $# -gt 0 ]; do
         --mail) MAIL=$2; shift 2 ;;
         --env) CSPP_ENV=$(readlink -m "$2"); export CSPP_ENV; shift 2 ;;
         --job-name) JOB_NAME=$2; shift 2 ;;
+        --array) ARRAY=$2; shift 2 ;;
+        --aws-keys) AWS_KEYS=$2; shift 2 ;;
         --no-aws) USE_AWS=0; shift ;;
         --dry-run) DRY_RUN=1; shift ;;
         -h|--help) cspp_usage "$0"; exit 0 ;;
@@ -90,6 +99,11 @@ if [ "$(dirname "$DRIVER")" != "$CSPP_PP_DIR" ]; then
     exit 2
 fi
 JOB_NAME=${JOB_NAME:-cspp_$(basename "$DRIVER" .py)}
+case $AWS_KEYS in
+    ''|profile|machine) ;;
+    *) AWS_KEYS=$(readlink -m "$AWS_KEYS") ;;  # the job may start in another folder
+esac
+export CSPP_AWS_KEYS=$AWS_KEYS
 
 echo "== checks before submitting"
 cspp_activate_env
@@ -99,15 +113,18 @@ if [ "$USE_AWS" = 1 ]; then
     bash "$CSPP_HPC_DIR/check_aws.sh" --quiet
 fi
 
+if [ -n "$ARRAY" ]; then LOG_PATTERN=%x_%A_%a.out; else LOG_PATTERN=%x_%j.out; fi
 SBATCH_ARGS=(--parsable --account="$ACCOUNT" --partition="$PARTITION" --time="$TIME" --nodes=1 --mem="$MEM"
-             --job-name="$JOB_NAME" --output="$CSPP_PP_DIR/logs/%x_%j.out"
-             --export="ALL,CSPP_ENV=$CSPP_ENV,CSPP_NO_AWS=$((1 - USE_AWS))")
+             --job-name="$JOB_NAME" --output="$CSPP_PP_DIR/logs/$LOG_PATTERN"
+             --export="ALL,CSPP_ENV=$CSPP_ENV,CSPP_NO_AWS=$((1 - USE_AWS)),CSPP_AWS_KEYS=$AWS_KEYS")
+if [ -n "$ARRAY" ]; then SBATCH_ARGS+=(--array="$ARRAY"); fi
 if [ -n "$CPUS" ]; then SBATCH_ARGS+=(--cpus-per-task="$CPUS"); fi
 if [ -n "$QOS" ]; then SBATCH_ARGS+=(--qos="$QOS"); fi
 if [ -n "$MAIL" ]; then SBATCH_ARGS+=(--mail-type=END,FAIL --mail-user="$MAIL"); fi
 SBATCH_ARGS+=("${SBATCH_EXTRA[@]}")
 if [ "$MEM" = 0 ]; then MEM_TEXT="the whole node's memory"; else MEM_TEXT="memory $MEM"; fi
 RESOURCES="account $ACCOUNT, partition $PARTITION, time $TIME, $MEM_TEXT${CPUS:+, $CPUS cores}${QOS:+, qos $QOS}"
+RESOURCES+="${ARRAY:+, array $ARRAY (each task its own job)}"
 
 if [ "$DRY_RUN" = 1 ]; then
     echo "== dry run: the checks passed; this would submit ($RESOURCES):"
@@ -123,7 +140,13 @@ if [ -z "$JOB_ID" ]; then
     echo "== sbatch gave no job id, so nothing was queued ($RESOURCES)"
     exit 0
 fi
-LOG=$CSPP_PP_DIR/logs/${JOB_NAME}_$JOB_ID.out
+if [ -n "$ARRAY" ]; then
+    LOG="$CSPP_PP_DIR/logs/${JOB_NAME}_${JOB_ID}_<task>.out   (one per task of $ARRAY)"
+    TAIL=$CSPP_PP_DIR/logs/${JOB_NAME}_${JOB_ID}_${ARRAY%%[-,:%]*}.out  # the first task's
+else
+    LOG=$CSPP_PP_DIR/logs/${JOB_NAME}_$JOB_ID.out
+    TAIL=$LOG
+fi
 
 echo "== submitted job $JOB_ID ($JOB_NAME)"
 echo "driver   $DRIVER"
@@ -132,13 +155,15 @@ echo "env      $CSPP_ENV"
 echo "log      $LOG"
 echo "Follow it:"
 echo "  squeue -j $JOB_ID              (queued or running; squeue --start -j $JOB_ID estimates the start)"
-echo "  tail -f $LOG"
+echo "  tail -f $TAIL"
 echo "  sacct -j $JOB_ID -o JobID,State,Elapsed,MaxRSS    (after it ends)"
 echo "  scancel $JOB_ID                (to stop it)"
 if [ -n "$MAIL" ]; then
     echo "An email goes to $MAIL when the job ends or fails."
 fi
-if [ "$USE_AWS" = 1 ]; then
+if [ "$USE_AWS" = 1 ] && [ -z "$(cspp_aws_keys_file)" ]; then
     echo "The job reads the AWS keys when it starts. If it waits in the queue until they expire, it stops" \
          "at the start; then paste fresh keys and submit again."
+elif [ "$USE_AWS" = 1 ]; then
+    echo "The job uses the AWS keys in $(cspp_aws_keys_file)."
 fi

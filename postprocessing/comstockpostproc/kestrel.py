@@ -35,8 +35,11 @@ JOB_OPTIONS = {
     'qos': '--qos',              # e.g. 'high', for projects that have it
     'mail': '--mail',            # address emailed when the job ends or fails
     'job_name': '--job-name',    # default cspp_<driver name>
+    'array': '--array',          # a Slurm job array, e.g. '1-4': one job per task, each on its own node
 }
-JOB_KEYS = tuple(JOB_OPTIONS) + ('aws', 'sbatch_args')  # aws=False: no AWS keys; sbatch_args: more sbatch options
+# aws: True (default) for your keys in ~/.aws/credentials, False for none, 'machine' for the buildstock machine
+# keys (static keys of the same account), or the path of a file that exports keys. sbatch_args: more sbatch options.
+JOB_KEYS = tuple(JOB_OPTIONS) + ('aws', 'sbatch_args')
 
 
 def where():
@@ -67,12 +70,18 @@ def job_arguments(job):
     if job.get('partition') in SHARED_PARTITIONS and not job.get('mem'):
         raise ValueError(f"KESTREL_JOB: on the {job['partition']} partition the job states its memory, "
                          "for example dict(..., partition='shared', mem='32G', cpus=4)")
+    aws = job.get('aws', True)
+    if not (aws is True or aws is False or (isinstance(aws, str) and aws.strip())):
+        raise ValueError("KESTREL_JOB: aws is True (your keys in ~/.aws/credentials), False (no AWS access), "
+                         f"'machine' (the buildstock machine keys) or the path of a file that exports keys, not {aws!r}")
     options = []
     for key, option in JOB_OPTIONS.items():
         if job.get(key) not in (None, ''):
             options += [option, str(job[key])]
-    if job.get('aws', True) is False:
+    if aws is False:
         options.append('--no-aws')
+    elif aws is not True:
+        options += ['--aws-keys', aws.strip()]
     extra = job.get('sbatch_args') or []
     if isinstance(extra, str):
         extra = extra.split()

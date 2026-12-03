@@ -569,6 +569,87 @@ job from one run list, and can take the not-yet-crawled runs as `process` entrie
     ```
 8. Look in `/my_run/results/simulation_output` directory for outputs, see `/failure_summary`, `/model_files`, and `/eplusout_errors` depending on what parts of the script you included.
 
+### NREL Staff - Uploading a release's building energy models
+
+A release publishes the OpenStudio model of each simulation it reports, gzipped, at
+`building_energy_models/upgrade=NN/bldgNNNNNNN-upNN.osm.gz`. The models are in the
+`simulations_job*.tar.gz` files of each run's Kestrel output folder, so the upload runs on Kestrel, as
+one Slurm job per run of the release, from `transfer_model_files_to_s3.py.template`. Start it once the
+release's metadata is published: the metadata decides which models go up.
+
+Which models go up: the models mirror the published dataset, one model per row of its metadata files
+(`upgrade0_agg_basic.parquet` and the file of each upgrade beside it, rows with weight > 0), each the
+model behind that row's numbers. Sampled buildings without weight, buildings dropped during the
+publication and upgrades without a file get no model.
+- Where the upgrade's simulation succeeded, the row holds that simulation's results, and its model goes
+  up.
+- Where the upgrade did not apply, or its simulation failed, postprocessing gave the row the building's
+  baseline results (`applicability` is False), so with `INCLUDE_NOT_APPLICABLE = True` (the default) the
+  row gets the building's baseline model: the same bytes as its `upgrade=00` file. A failed simulation's
+  own model never goes up. With `False`, these rows get no model.
+- The plan checks each row's published `applicability` against the run's result, so a dataset built from
+  other results than the run's is caught before anything is uploaded.
+
+2025 R3 published these rows differently. A not-applicable simulation got its own model, which is the
+baseline model rebuilt in the upgrade's run: it matched the `-up00` file apart from object ids, the
+names of a few surfaces and rounding. A failed simulation got its own model when it had one, because the
+earlier function uploaded every model it found, whatever the status.
+
+Steps, in your checkout's `postprocessing/` folder on Kestrel:
+
+1. `cp transfer_model_files_to_s3.py.template transfer_model_files_to_s3.py`, and check `RUNS`,
+   `RELEASE`, `DESTINATION` and `RELEASE_METADATA`.
+2. Plan: set `MODE = 'plan'` and
+   `KESTREL_JOB = dict(account='eusscom', aws='machine', array=f'1-{len(RUNS)}', partition='shared', mem='16G', cpus=4, time='1:00:00')`,
+   then run `python transfer_model_files_to_s3.py` on a login node. Each run's `plan.txt` counts the
+   models to upload (the rows' own, and the baseline models) and the simulations left out, by reason,
+   and should end with `problems none`. A problem makes the plan fail: a lost job, a missing tar, a
+   failed baseline of a building in the release, or a row whose published applicability does not match
+   the run.
+3. Test: `MODE = 'transfer'`, `TARS = [1]` and `KESTREL_JOB = dict(account='eusscom', aws='machine', array='1')`.
+   This uploads and verifies the models of one tar of the first run. The first model uploaded is read
+   back, and on the OEDI bucket also read anonymously: if the keys cannot write there, or the models
+   would not be public, the job stops before it reads any more.
+4. Upload: `TARS = None` and `array=f'1-{len(RUNS)}'`. Each job reads its run's tars several at a time (a
+   quarter of the node's cores), each from start to end once, and uploads the models with their MD5,
+   which S3 checks on arrival.
+5. Check each run's `verification.txt` and the release's `release_verification.txt`. PASS means every
+   model of the plan is on S3 with the bytes the upload left there, each baseline model given to a row
+   is the building's `upgrade=00` model, and nothing else is there for the run's buildings; for the
+   release, also that every row of the published dataset is in exactly one run and that the destination
+   holds nothing but the release's models. A model on S3 that no logged pass compared with its tar (its
+   log is gone, or something else put it there) is `unchecked`, which fails too: the next transfer pass
+   reads its tar again and replaces the model if its bytes differ. Their table counts, per upgrade, the
+   models expected (one per row), how many of them are baseline models, and how many are ok, missing,
+   different or unchecked.
+
+Running it again: a tar whose models are all on S3, as a logged pass left them, is not read again, so a
+job that reached its time limit, failed or was stopped carries on where it was. Run it again, for one run
+with `array='3'` for example. `MODE = 'verify'` checks again without uploading, against the logs: keep the
+log folder until the release is out. To stop a job early and keep its logs, create the file `STOP` in the
+run's log folder: the job stops within minutes and verifies what it has.
+
+Keys: `aws='machine'` gives the jobs the buildstock machine keys ("AWS credentials" below), which do not
+expire during a long upload. If they cannot write to the destination, the test upload says so. Then
+upload to a staging prefix they can write to and copy it to OEDI with the publication's tools, or use
+keys that can write there.
+
+The logs are in `output/model_transfer/<release name>/`:
+
+| File | What it holds |
+|---|---|
+| `<run>/plan.txt`, `plan.json`, `plan.parquet` | The counts, and each simulation and row of the dataset with its decision and the simulation its model comes from (`source`, `source_job`) |
+| `<run>/tars/jobN.parquet`, `jobN.json` | Each model read from a tar and what became of it (`uploaded`, `present`, `replaced`, `bad osm`, ...), and the tar's time and rate |
+| `<run>/verification.txt`, `.json`, `missing.csv`, `unexpected.csv` | The run checked against S3 |
+| `<run>/transfer.log`, `status.json` | The run's log, and its result |
+| `release_verification.txt`, `.json`, `release_missing.csv`, `release_unexpected.csv` | The whole release checked against S3 |
+
+The jobs' own logs are `logs/cspp_transfer_model_files_to_s3_<job id>_<task>.out`. How long a run takes
+is not measured yet: a 2026 R1 run is 215 tars (about 24.5 TB) and about 1.6 million of the release's
+6,577,690 models, of which 2,692,376 in all are baseline models given to rows. After each tar, the log
+gives the rate and the time still to go. `cspp.utils.hpc.transfer_model_files_to_s3`, the earlier
+function, still works: it uploads one run with the new code.
+
 ## Running on Kestrel (NREL staff)
 
 On Kestrel, postprocessing works as it does on your own computer: activate the environment, copy a
@@ -656,6 +737,12 @@ The scripts read the keys from the `[402490792549_resbldg-user]` section (set `C
 another) and export them to the job as `AWS_*` variables. They unset `AWS_PROFILE`, because a profile
 in `~/.aws/config`, such as an old SSO profile, fails on Kestrel.
 
+For a job that runs longer than your keys last, such as the model upload, use the buildstock machine
+keys instead: `aws='machine'` in `KESTREL_JOB` (`--aws-keys machine` for `submit_driver.sh`). They are
+the static keys of the same account in `/kfs2/shared-projects/buildstock/aws_credentials.sh`, which
+buildstockbatch's jobs use, and they do not expire. `bash hpc/check_aws.sh --keys=machine` checks them.
+`aws` can also name another file that exports `AWS_*` keys.
+
 ### Run data
 
 `ComStock` reads a run's results from `comstock_data/<run version>/` and downloads only the files
@@ -700,7 +787,8 @@ still needs AWS keys.
 | `qos` | none | For example `'high'`, for projects that have it |
 | `mail` | none | An address that gets an email when the job ends or fails |
 | `job_name` | `cspp_<driver name>` | The job's name in `squeue` and in its log's file name |
-| `aws` | `True` | `False` for a driver that needs no AWS access: no key check and no keys in the job |
+| `array` | none | A job array, for example `'1-4'`: one job per task, each on its own node, with its number in `SLURM_ARRAY_TASK_ID`. Only for a driver that uses it, such as the model upload |
+| `aws` | `True` | `True`: your keys in `~/.aws/credentials`. `'machine'`: the buildstock machine keys, which do not expire ("AWS credentials" above). A path: another file that exports `AWS_*` keys. `False` for a driver that needs no AWS access: no key check and no keys in the job |
 | `sbatch_args` | none | More `sbatch` options, for example `['--constraint=lbw']` |
 
 How much to ask for, from the all-measure test run 10k_6 (8,634 buildings, 70 upgrades) on
@@ -750,7 +838,7 @@ node anyway.
 
 `bash hpc/submit_driver.sh <driver>` submits a driver without `KESTREL_JOB`: the same checks and the
 same job, with options for the same settings (`--account`, `--time`, `--partition`, `--mem`, `--cpus`,
-`--qos`, `--mail`, `--no-aws`; `--help` lists them). With `--dry-run` it runs the checks and prints the
+`--qos`, `--mail`, `--array`, `--aws-keys`, `--no-aws`; `--help` lists them). With `--dry-run` it runs the checks and prints the
 `sbatch` command instead of submitting it. `hpc/run_driver.sbatch` is the job itself;
 `sbatch --account=<project> hpc/run_driver.sbatch <driver>` submits it without the checks.
 
@@ -758,7 +846,8 @@ same job, with options for the same settings (`--account`, `--time`, `--partitio
 
 The driver prints the commands: `squeue -j <job id>` (queued or running),
 `tail -f logs/<job name>_<job id>.out` and, after the job ends,
-`sacct -j <job id> -o JobID,State,Elapsed,MaxRSS`. `scancel <job id>` stops it.
+`sacct -j <job id> -o JobID,State,Elapsed,MaxRSS`. `scancel <job id>` stops it. In a job array, each
+task has its own log, `logs/<job name>_<job id>_<task>.out`, and `scancel <job id>_<task>` stops one task.
 
 ### Outputs
 

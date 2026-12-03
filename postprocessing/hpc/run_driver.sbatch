@@ -12,9 +12,10 @@
 #   sbatch --account=<project> --time=<hh:mm:ss> hpc/run_driver.sbatch compare_upgrades.py
 #
 # The job activates the env (CSPP_ENV; by default the env named in constraints.txt), reads the env's files
-# ahead of the first import (unless CSPP_PREWARM=0), checks and exports the AWS keys from ~/.aws/credentials
-# (unless CSPP_NO_AWS=1), and runs the driver in the checkout's postprocessing/ folder with that folder
-# first on PYTHONPATH, so it uses that checkout's comstockpostproc.
+# ahead of the first import (unless CSPP_PREWARM=0), checks and exports the AWS keys from ~/.aws/credentials,
+# or from the file CSPP_AWS_KEYS names (machine: the buildstock machine keys; common.sh), unless
+# CSPP_NO_AWS=1, and runs the driver in the checkout's postprocessing/ folder with that folder first on
+# PYTHONPATH, so it uses that checkout's comstockpostproc.
 set -eo pipefail
 DRIVER=$(readlink -f "${1:?usage: sbatch run_driver.sbatch <driver.py>}")
 if [ ! -f "$(dirname "$DRIVER")/hpc/common.sh" ]; then
@@ -23,7 +24,8 @@ if [ ! -f "$(dirname "$DRIVER")/hpc/common.sh" ]; then
 fi
 source "$(dirname "$DRIVER")/hpc/common.sh"
 
-echo "job $SLURM_JOB_ID ($SLURM_JOB_NAME) on $(hostname), start $(date '+%F %T')"
+echo "job $SLURM_JOB_ID ($SLURM_JOB_NAME${SLURM_ARRAY_TASK_ID:+, task $SLURM_ARRAY_TASK_ID of array $SLURM_ARRAY_JOB_ID})" \
+     "on $(hostname), start $(date '+%F %T')"
 echo "driver $DRIVER"
 cspp_activate_env
 echo "env $CSPP_ENV, $(python --version)"
@@ -36,7 +38,7 @@ if [ "${CSPP_NO_AWS:-0}" != 1 ]; then
         echo "The AWS keys cannot be used (see above), so the job stops before the driver runs." >&2
         exit 2
     fi
-    source "$CSPP_HPC_DIR/aws_env.sh"
+    cspp_load_aws_keys
 fi
 
 cd "$CSPP_PP_DIR"

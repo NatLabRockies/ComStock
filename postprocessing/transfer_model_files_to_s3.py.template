@@ -1,8 +1,64 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""Uploads a release's building energy models from its runs on Kestrel to S3 and checks that every model of
+the release got there. README, "NREL Staff - Uploading a release's building energy models", has the steps.
+
+The models mirror the published dataset: each row of its metadata gets the model behind its numbers. For
+each run: a plan (the model of each row, the simulation it comes from, and why others have none), the
+upload (each tar read once; a tar whose models are all on S3 already is skipped, so running it again
+carries on where it stopped), and a verification against S3. Once every run is through, the release is
+verified as a whole. The logs are in output/model_transfer/<release name>/ (LOG_DIR).
+"""
+import logging
+import sys
+
 import comstockpostproc as cspp
 
-yml_path = '/lustre/eaglefs/projects/enduse/comstock/ymls/euss_fy23/euss_full_350k_short_3of3-116402.yml'
-s3_output_dir = 's3://oedi-data-lake/nrel-pds-building-stock/end-use-load-profiles-for-us-building-stock/2023/comstock_amy2018_release_1/building_energy_models/'
-oedi_metadata_dir = 's3://oedi-data-lake/nrel-pds-building-stock/end-use-load-profiles-for-us-building-stock/2023/comstock_amy2018_release_1/metadata/'
+# force=True: comstockpostproc.ami calls basicConfig at import, which would otherwise
+# leave this call a no-op and the log without timestamps.
+logging.basicConfig(level='INFO', format='%(asctime)s %(levelname)s %(message)s', force=True)
 
-# Extract model files from run and transfer to S3
-cspp.utils.hpc.transfer_model_files_to_s3(yml_path, s3_output_dir, oedi_metadata_dir)
+# ---- Settings ---------------------------------------------------------------
+# The runs that make up the release: their buildstockbatch output folders (or project .yml files). Each
+# building of the release must be in exactly one of them.
+RUNS = [
+    '/kfs2/projects/eusscom/runs/0_production_runs_2026R1/full/sdr_2026r1_1of4_25902',
+    '/kfs2/projects/eusscom/runs/0_production_runs_2026R1/full/sdr_2026r1_2of4_25902',
+    '/kfs2/projects/eusscom/runs/0_production_runs_2026R1/full/sdr_2026r1_3of4_25902',
+    '/kfs2/projects/eusscom/runs/0_production_runs_2026R1/full/sdr_2026r1_4of4_25902',
+]
+RELEASE = ('s3://oedi-data-lake/nrel-pds-building-stock/end-use-load-profiles-for-us-building-stock/2026/'
+           'comstock_amy2018_release_1')
+DESTINATION = f'{RELEASE}/building_energy_models/'   # upgrade=NN/bldgNNNNNNN-upNN.osm.gz below it
+RELEASE_METADATA = (f'{RELEASE}/metadata_and_annual_results_aggregates/national/basic/parquet/'
+                    'upgrade0_agg_basic.parquet')     # the published metadata, the baseline's file (each
+                                                     # upgrade's file is beside it): one model per row of
+                                                     # these files with weight > 0
+INCLUDE_NOT_APPLICABLE = True  # True: a row the dataset gives the building's baseline results (the upgrade did
+                               # not apply, or its simulation failed) gets the building's baseline model, the
+                               # same bytes as its upgrade=00 file. False: such rows get no model
+MODE = 'transfer'              # 'plan': count and log, upload nothing; 'transfer': upload what is missing from
+                               # S3, then verify; 'verify': hold S3 against the plan, upload nothing
+TARS = None                    # None: every tar. [1]: only simulations_job1.tar.gz of each run, as a first test
+LOG_DIR = None                 # None: output/model_transfer/<release name>/ in this postprocessing folder
+
+# Kestrel (README, "Running on Kestrel")
+# On your own computer or a compute node, leave KESTREL_JOB = None: the file runs where you start it.
+# On Kestrel, put your HPC project (allocation) here and run `python <this file>` on a login node; it then
+# submits itself as a Slurm job. array=f'1-{len(RUNS)}' makes one job per run, each on its own node: task i
+# uploads RUNS[i - 1]. aws='machine' gives the jobs the buildstock machine keys
+# (/kfs2/shared-projects/buildstock/aws_credentials.sh), which do not expire, instead of your own. For example:
+#   KESTREL_JOB = dict(account='eusscom', aws='machine', array=f'1-{len(RUNS)}')   # every run, 12 h each
+#   KESTREL_JOB = dict(account='eusscom', aws='machine', array='3')                # run 3 only, e.g. again
+KESTREL_JOB = None
+
+
+def main():
+    return cspp.transfer_models_to_s3(
+        RUNS, DESTINATION, RELEASE_METADATA, mode=MODE, include_not_applicable=INCLUDE_NOT_APPLICABLE,
+        tars=TARS, log_dir=LOG_DIR)
+
+
+# Code to execute the script
+if __name__ == '__main__':
+    sys.exit(cspp.run_or_submit(main, KESTREL_JOB))  # main() here; on a Kestrel login node, Slurm jobs that run it

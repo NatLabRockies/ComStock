@@ -11,10 +11,7 @@ from .profiling import profilingPerformance
 import tarfile
 import yaml
 import zipfile
-import shutil
-import gzip
 import json
-import boto3
 
 # from dask.distributed import Client
 from joblib import Parallel, delayed, parallel_backend
@@ -790,148 +787,21 @@ def summarize_failures(yml_path, sort_order='upgrade'):
     write_sorted_dict(all_errors_dict, sort_order, os.path.join(fails_dir, f"failure_summary_{sort_order}.log"))
 
 
-def _if_s5cmd_installed():
-    """Check if s5cmd is available in the system."""
-    try:
-        result = subprocess.run(['s5cmd', '--version'],
-                              stdout=subprocess.PIPE,
-                              stderr=subprocess.PIPE)
-        return result.returncode == 0
-    except FileNotFoundError:
-        return False
-
-
-def _check_s3_file_exists(s3_client, bucket: str, key: str) -> bool:
-    """Check if file exists in S3 bucket"""
-    try:
-        s3_client.head_object(Bucket=bucket, Key=key)
-        return True
-    except s3_client.exceptions.ClientError as e:
-        if e.response['Error']['Code'] == '404':
-            return False
-        raise
-
 def transfer_model_files_to_s3(yml_path, s3_output_dir, oedi_metadata_dir):
-    """Copies zipped .osm files from specified ComStock run on Eagle to specified S3 bucket.
+    """Deprecated: use comstockpostproc.transfer_models_to_s3 (comstockpostproc/model_transfer.py), which this
+    calls, and the transfer_model_files_to_s3.py.template driver, which runs every run of a release as Slurm jobs.
 
-    Each upgrade ID will have a folder on S3. The OSM files will be named by building ID and upgrade ID.
-
-    :param yml_path: The path to the YML file used to run buildstockbatch
-
-    :return: None
+    Uploads the models of one run (yml_path: its buildstockbatch project file) to s3_output_dir, for the
+    buildings in oedi_metadata_dir/upgrade0_agg_basic.parquet, and verifies them. Returns 0 when everything
+    checked passed, else 1.
     """
-    # Inputs from project yml file
-    with open(yml_path) as proj_yml:
-        yml = yaml.load(proj_yml, Loader=yaml.FullLoader)
-        output_dir = os.path.normpath(yml['output_directory'])
-        simulation_output_dir = os.path.join(output_dir, 'results', 'simulation_output')
-
-    # define S3 path to baseline postprocessed results file
-    # this will be used to pull models in the final data set
-    df_baseline_results = pd.read_parquet(os.path.join(oedi_metadata_dir, 'upgrade0_agg_basic.parquet'), engine='fastparquet')
-    li_bldg = df_baseline_results['bldg_id'].unique().tolist()
-
-    # Make directory for model extractions
-    # this is temporary and will be deleted after transfer
-    model_files_dir = os.path.join(simulation_output_dir, 'temp_osm_files_for_transfer')
-    if not path.exists(model_files_dir):
-        os.makedirs(model_files_dir)
-
-
-    # define function to extract applicable models and send to new location
-    def untar_file_to_zip(tar_path):
-        s3 = boto3.client("s3")
-        bucket = s3_output_dir.split("/")[2]
-        li_files_to_delete = []
-        job_id = re.search(r'.*simulations_job(\d+).tar.gz', tar_path).group(1)
-        print(f"Extracting model files from job {job_id}...", flush=True)
-        # loop though tar file
-        with tarfile.open(tar_path) as tar:
-            zip_count = 0
-            model_not_found_count = 0
-            for tar_member in tar.getmembers():
-                # get data_point zip file for main run only
-                if not 'data_point.zip' in tar_member.name:
-                    continue
-                if 'BuildExistingModel' in tar_member.name:
-                    continue
-                if 'ApplyUpgrade' in tar_member.name:
-                    continue
-                # get building ID
-                bldg_id = int(re.search(r'.*bldg(\d+).*', tar_member.name).group(1))
-                if not bldg_id in li_bldg:
-                    continue
-                # get upgrade ID
-                upgrade_id = re.search(r'.*up(\d+).*', tar_member.name).group(1)
-                # add count
-                zip_count += 1
-                # names for folder and model file
-                upgrade_folder = os.path.join(model_files_dir, f"upgrade={upgrade_id}")
-                if not path.exists(upgrade_folder):
-                    os.makedirs(upgrade_folder)
-                model_path_out = os.path.join(upgrade_folder,f"bldg{str(bldg_id).zfill(7)}-up{upgrade_id}.osm.gz")
-                # read zip file and try to find osm file
-                datapoint_zip_bytes=tar.extractfile(tar_member).read()
-                with zipfile.ZipFile(io.BytesIO(datapoint_zip_bytes)) as zip:
-                    try:
-                        # unzip model file
-                        osm_file = zip.read("in.osm").decode()
-
-                        # write the zipped file
-                        with gzip.open(model_path_out, 'wt') as f_out:
-                            f_out.write(osm_file)
-
-                        # file will be written, copied to new location, then deleted
-                        s3_upgrade_folder = os.path.join(s3_output_dir, f"upgrade={upgrade_id}")
-                        s3_model_path = os.path.join(s3_upgrade_folder,f"bldg{str(bldg_id).zfill(7)}-up{upgrade_id}.osm.gz")
-                        if not path.exists(s3_upgrade_folder):
-                            os.makedirs(s3_upgrade_folder)
-
-                        # use s5cmd to transfer files to S3
-                        # result = subprocess.run(['s5cmd', "cp", f'{model_path_out}', f'{s3_model_path}'], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True) #"--dry-run",
-                        key = "/".join(s3_output_dir.split("/")[3:]) + f"upgrade={upgrade_id}/bldg{str(bldg_id).zfill(7)}-up{upgrade_id}.osm.gz"
-
-                        if _if_s5cmd_installed():
-                            try:
-                                if _check_s3_file_exists(s3, bucket, key):
-                                    print(f"File already exists in S3: {key}")
-                                else:
-                                    print(f"Transferring {model_path_out} to {s3_model_path} with s5cmd.")
-                                    subprocess.run(["s5cmd", "cp", f"{model_path_out}", f'{s3_model_path}'],  stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, check=True)
-                            except subprocess.CalledProcessError as e:
-                                print(f"Error transferring {model_path_out} to {s3_model_path}: {e.stderr} with s5cmd.")
-
-                        else:
-
-                            print(f"checking the file {model_path_out} exists in S3 bucket={bucket} key={key}")
-                            if _check_s3_file_exists(s3, bucket, key):
-                                print(f"File already exists in S3: {key}")
-                            else:
-                                print(f"Transferring {model_path_out} bucket={bucket} key={key}")
-                                s3.upload_file(model_path_out, bucket, key)
-
-                        # add file to list to be deleted
-                        li_files_to_delete.append(model_path_out)
-
-                    # exception if upgrade not found
-                    except KeyError as osm_file:
-                        model_not_found_count += 1
-            # print number of models for files
-            print(f"{zip_count} models extracted from job {job_id} -- {model_not_found_count} models were not found.", flush=True)
-        tar.close()
-        # delete files
-        for file in li_files_to_delete:
-            if os.path.isfile(file): # this makes the code more robust
-                os.remove(file)
-
-    # list of tar files to unzip
-    tar_paths = glob.glob(f'{simulation_output_dir}/simulations_job*.tar.gz')
-
-    # run parallel processing
-    Parallel(n_jobs=PARALLEL_COUNT, verbose=10) (delayed(untar_file_to_zip)(tar_path) for tar_path in tar_paths)
-
-    # delete temp folder after files moved to S3
-    shutil.rmtree(model_files_dir)
+    import warnings
+    from ..model_transfer import transfer_models_to_s3
+    warnings.warn('transfer_model_files_to_s3 is deprecated: use comstockpostproc.transfer_models_to_s3 and '
+                  'transfer_model_files_to_s3.py.template (README, on uploading building energy models)',
+                  DeprecationWarning, stacklevel=2)
+    return transfer_models_to_s3([yml_path], s3_output_dir,
+                                 oedi_metadata_dir.rstrip('/') + '/upgrade0_agg_basic.parquet')
 
 
 def parse_and_generate_profiling(yml_path, worker_number: int = -1, selecting_upgrade_ids: list = None):
