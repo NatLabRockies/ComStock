@@ -511,6 +511,40 @@ def test_tars_limits_the_transfer_and_the_check(release, job):
     assert not os.path.exists(os.path.join(release['logs'], 'release_verification.json'))
 
 
+def test_a_test_pass_does_not_count_as_its_run_done(release, monkeypatch):
+    """The test step (task 1, tars=[1]) and then the upload array: the run the test touched is to come until the
+    upload's task for it ends, so a task that ends earlier does not verify the release without it."""
+    monkeypatch.setenv('SLURM_ARRAY_JOB_ID', '70')
+    monkeypatch.setenv('SLURM_ARRAY_TASK_ID', '1')
+    assert _transfer(release, tars=[1]) == 0
+    status = _json(release['logs'], 'run_a', 'status.json')
+    assert status['state'] == 'PASS' and status['tars'] == [1]
+    read = []
+    real = mt.process_tar
+    monkeypatch.setattr(mt, 'process_tar',
+                        lambda task, store=None: read.append((task['run'], task['job'])) or real(task, store))
+    monkeypatch.setenv('SLURM_ARRAY_JOB_ID', '71')
+    monkeypatch.setenv('SLURM_ARRAY_TASK_ID', '2')  # run_b's task ends while run_a's is still going
+    assert _transfer(release) == 0
+    assert not os.path.exists(os.path.join(release['logs'], 'release_verification.json'))
+    monkeypatch.setenv('SLURM_ARRAY_TASK_ID', '1')
+    assert _transfer(release) == 0
+    assert read == [('run_b', 1), ('run_a', 2)]  # the test's tar is not read again
+    assert _json(release['logs'], 'run_a', 'status.json')['tars'] is None
+    assert _json(release['logs'], 'release_verification.json')['result'] == 'PASS'
+    # a status written before passes recorded their tars counts as a pass over every tar, as it did
+    path = os.path.join(release['logs'], 'run_a', 'status.json')
+    status = _json(path)
+    del status['tars']
+    with open(path, 'w', encoding='utf-8') as f:
+        json.dump(status, f)
+    os.remove(os.path.join(release['logs'], 'release_verification.json'))
+    monkeypatch.setenv('SLURM_ARRAY_JOB_ID', '72')
+    monkeypatch.setenv('SLURM_ARRAY_TASK_ID', '2')  # run_b's task again, in another array
+    assert _transfer(release) == 0
+    assert _json(release['logs'], 'release_verification.json')['result'] == 'PASS'
+
+
 def test_stopped_tar_keeps_what_an_earlier_pass_did(tmp_path):
     stop = tmp_path / 'STOP'
     stop.write_text('')

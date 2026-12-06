@@ -611,7 +611,8 @@ Steps, in your checkout's `postprocessing/` folder on Kestrel:
    `KESTREL_JOB = dict(account='eusscom', aws='machine', partition='debug', time='2:00:00', array='1')`.
    This uploads and verifies the models of one tar of the first run. The first model uploaded is read
    back, and on the OEDI bucket also read anonymously: if the keys cannot write there, or the models
-   would not be public, the job stops before it reads any more.
+   would not be public, the job stops before it reads any more. The upload then skips that tar, and
+   checks the release only once every run has had a pass over all its tars, not just the test's.
 4. Upload: `TARS = None` and
    `KESTREL_JOB = dict(account='eusscom', aws='machine', array=f'1-{len(RUNS)}')`: one job per run, each
    on a whole standard node. Each job reads its run's tars several at a time (a quarter of the node's

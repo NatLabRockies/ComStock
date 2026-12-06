@@ -1325,10 +1325,12 @@ def _status_path(ctx, run):
 
 
 def _write_status(ctx, run, state, message=''):
+    """The run's result, for _release_ready. tars: None after a pass over every tar, else the tars it read."""
     _write_json(_status_path(ctx, run), dict(
         run=run.name, mode=ctx.mode, state=state, message=message, finished=_now(), host=socket.gethostname(),
         slurm_job_id=os.environ.get('SLURM_JOB_ID'), array_job_id=os.environ.get('SLURM_ARRAY_JOB_ID'),
-        array_task_id=os.environ.get('SLURM_ARRAY_TASK_ID'), destination=ctx.destination))
+        array_task_id=os.environ.get('SLURM_ARRAY_TASK_ID'), destination=ctx.destination,
+        tars=None if ctx.tars is None else sorted(ctx.tars)))
 
 
 def _do_run(ctx, run):
@@ -1391,7 +1393,8 @@ def _release_ready(ctx, runs):
     """Whether every run has been through, so that the release can be verified now, and by this process.
 
     In a job array, each task looks once its own run is done, and the first to find every run done (this
-    array's tasks, or a pass of another job that passed) verifies the release.
+    array's tasks, or a pass of another job that passed) verifies the release. A pass that read only some tars
+    (tars=..., the test step) leaves its run to come: the test before an upload does not count as the run.
     """
     array = os.environ.get('SLURM_ARRAY_JOB_ID')
     waiting = []
@@ -1402,7 +1405,9 @@ def _release_ready(ctx, runs):
         except (OSError, ValueError):
             waiting.append(run.name)
             continue
-        if array is not None and status.get('array_job_id') != array and status.get('state') != 'PASS':
+        if status.get('tars') is not None:  # a status written before passes recorded their tars has none
+            waiting.append(f"{run.name} (so far only a pass over tars {status['tars']})")
+        elif array is not None and status.get('array_job_id') != array and status.get('state') != 'PASS':
             waiting.append(run.name)
     if waiting:
         logger.info("The release is verified once every run has been through; still to come: %s. (Or run again "
