@@ -600,19 +600,23 @@ Steps, in your checkout's `postprocessing/` folder on Kestrel:
 1. `cp transfer_model_files_to_s3.py.template transfer_model_files_to_s3.py`, and check `RUNS`,
    `RELEASE`, `DESTINATION` and `RELEASE_METADATA`.
 2. Plan: set `MODE = 'plan'` and
-   `KESTREL_JOB = dict(account='eusscom', aws='machine', array=f'1-{len(RUNS)}', partition='shared', mem='16G', cpus=4, time='1:00:00')`,
-   then run `python transfer_model_files_to_s3.py` on a login node. Each run's `plan.txt` counts the
-   models to upload (the rows' own, and the baseline models) and the simulations left out, by reason,
-   and should end with `problems none`. A problem makes the plan fail: a lost job, a missing tar, a
-   failed baseline of a building in the release, or a row whose published applicability does not match
-   the run.
-3. Test: `MODE = 'transfer'`, `TARS = [1]` and `KESTREL_JOB = dict(account='eusscom', aws='machine', array='1')`.
+   `KESTREL_JOB = dict(account='eusscom', aws='machine', partition='debug', time='1:00:00')`, then run
+   `python transfer_model_files_to_s3.py` on a login node. One short job plans every run; the debug
+   partition gives whole nodes that start within minutes, for at most 4 h and one job at a time per
+   user. Each run's `plan.txt` counts the models to upload (the rows' own, and the baseline models) and
+   the simulations left out, by reason, and should end with `problems none`. A problem makes the plan
+   fail: a lost job, a missing tar, a failed baseline of a building in the release, or a row whose
+   published applicability does not match the run.
+3. Test: `MODE = 'transfer'`, `TARS = [1]` and
+   `KESTREL_JOB = dict(account='eusscom', aws='machine', partition='debug', time='2:00:00', array='1')`.
    This uploads and verifies the models of one tar of the first run. The first model uploaded is read
    back, and on the OEDI bucket also read anonymously: if the keys cannot write there, or the models
    would not be public, the job stops before it reads any more.
-4. Upload: `TARS = None` and `array=f'1-{len(RUNS)}'`. Each job reads its run's tars several at a time (a
-   quarter of the node's cores), each from start to end once, and uploads the models with their MD5,
-   which S3 checks on arrival.
+4. Upload: `TARS = None` and
+   `KESTREL_JOB = dict(account='eusscom', aws='machine', array=f'1-{len(RUNS)}')`: one job per run, each
+   on a whole standard node. Each job reads its run's tars several at a time (a quarter of the node's
+   cores), each from start to end once, and uploads the models with their MD5, which S3 checks on
+   arrival.
 5. Check each run's `verification.txt` and the release's `release_verification.txt`. PASS means every
    model of the plan is on S3 with the bytes the upload left there, each baseline model given to a row
    is the building's `upgrade=00` model, and nothing else is there for the run's buildings; for the
@@ -625,9 +629,10 @@ Steps, in your checkout's `postprocessing/` folder on Kestrel:
 
 Running it again: a tar whose models are all on S3, as a logged pass left them, is not read again, so a
 job that reached its time limit, failed or was stopped carries on where it was. Run it again, for one run
-with `array='3'` for example. `MODE = 'verify'` checks again without uploading, against the logs: keep the
-log folder until the release is out. To stop a job early and keep its logs, create the file `STOP` in the
-run's log folder: the job stops within minutes and verifies what it has.
+with `array='3'` for example. `MODE = 'verify'` checks again without uploading, against the logs, in one
+short job like the plan's (`time='2:00:00'`): keep the log folder until the release is out. To stop a
+job early and keep its logs, create the file `STOP` in the run's log folder: the job stops within
+minutes and verifies what it has.
 
 Keys: `aws='machine'` gives the jobs the buildstock machine keys ("AWS credentials" below), which do not
 expire during a long upload. If they cannot write to the destination, the test upload says so. Then
@@ -644,11 +649,12 @@ The logs are in `output/model_transfer/<release name>/`:
 | `<run>/transfer.log`, `status.json` | The run's log, and its result |
 | `release_verification.txt`, `.json`, `release_missing.csv`, `release_unexpected.csv` | The whole release checked against S3 |
 
-The jobs' own logs are `logs/cspp_transfer_model_files_to_s3_<job id>_<task>.out`. How long a run takes
-is not measured yet: a 2026 R1 run is 215 tars (about 24.5 TB) and about 1.6 million of the release's
-6,577,690 models, of which 2,692,376 in all are baseline models given to rows. After each tar, the log
-gives the rate and the time still to go. `cspp.utils.hpc.transfer_model_files_to_s3`, the earlier
-function, still works: it uploads one run with the new code.
+The jobs' own logs are `logs/<job name>_<job id>.out`, and `logs/<job name>_<job id>_<task>.out` in a job
+array; the job name is `cspp_transfer_model_files_to_s3` unless `KESTREL_JOB` sets `job_name`. How long
+a run takes is not measured yet: a 2026 R1 run is 215 tars (about 24.5 TB) and about 1.6 million of the
+release's 6,577,690 models, of which 2,692,376 in all are baseline models given to rows. After each tar,
+the log gives the rate and the time still to go. `cspp.utils.hpc.transfer_model_files_to_s3`, the
+earlier function, still works: it uploads one run with the new code.
 
 ## Running on Kestrel (NREL staff)
 
@@ -773,7 +779,9 @@ still needs AWS keys.
    parses, the environment matches your checkout and the AWS keys work, so a job does not wait in the
    queue only to fail when it starts. Then it submits itself and prints the job id, the log path and
    the commands to follow the job. The job runs the same file, with the same environment, on a compute
-   node.
+   node. It reads the file when it starts, not when it is submitted, so leave the driver as it is until
+   the job has started (in a job array, every task): a job whose driver changed in the meantime stops at
+   its start instead of running other settings, and says so in its log. Submit it again then.
 
 `KESTREL_JOB` is a dict with these keys; a string is short for the account (`KESTREL_JOB = 'eusscom'`).
 
@@ -860,6 +868,9 @@ to open it.
 
 - **Expired keys.** A job whose keys have expired stops before the driver runs. Paste fresh keys and
   submit again.
+- **"changed after this job was submitted".** The driver was edited, or replaced, while the job waited
+  in the queue, so the job stopped rather than run the new settings. Submit the driver again, as it is
+  now; in a job array, only the tasks that stopped (for example `array='3,4'` in `KESTREL_JOB`).
 - **Network errors during a build.** A build that stops on a network error (for example "Could not
   resolve host") usually works when run again with `--rebuild`.
 - **`pip install -e .` into the shared environment.** Don't: it would tie the environment to your

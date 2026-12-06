@@ -28,6 +28,8 @@
 #   --dry-run              check, then print the sbatch command instead of submitting it
 #   -- ARGS                everything after -- goes to sbatch as it is
 # The job's log is postprocessing/logs/<job name>_<job id>.out; in a job array, <job name>_<job id>_<task>.out.
+# A job reads the driver only when it starts, so it gets the driver's SHA-256 (CSPP_DRIVER_SHA256) and stops if
+# the file changed in the meantime (run_driver.sbatch): edits for a next submission never reach a queued job.
 set -eo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/common.sh"
 
@@ -114,9 +116,10 @@ if [ "$USE_AWS" = 1 ]; then
 fi
 
 if [ -n "$ARRAY" ]; then LOG_PATTERN=%x_%A_%a.out; else LOG_PATTERN=%x_%j.out; fi
+DRIVER_SHA256=$(sha256sum "$DRIVER" | cut -d ' ' -f 1)  # the driver as submitted; the job checks it when it starts
+EXPORTS="ALL,CSPP_ENV=$CSPP_ENV,CSPP_NO_AWS=$((1 - USE_AWS)),CSPP_AWS_KEYS=$AWS_KEYS,CSPP_DRIVER_SHA256=$DRIVER_SHA256"
 SBATCH_ARGS=(--parsable --account="$ACCOUNT" --partition="$PARTITION" --time="$TIME" --nodes=1 --mem="$MEM"
-             --job-name="$JOB_NAME" --output="$CSPP_PP_DIR/logs/$LOG_PATTERN"
-             --export="ALL,CSPP_ENV=$CSPP_ENV,CSPP_NO_AWS=$((1 - USE_AWS)),CSPP_AWS_KEYS=$AWS_KEYS")
+             --job-name="$JOB_NAME" --output="$CSPP_PP_DIR/logs/$LOG_PATTERN" --export="$EXPORTS")
 if [ -n "$ARRAY" ]; then SBATCH_ARGS+=(--array="$ARRAY"); fi
 if [ -n "$CPUS" ]; then SBATCH_ARGS+=(--cpus-per-task="$CPUS"); fi
 if [ -n "$QOS" ]; then SBATCH_ARGS+=(--qos="$QOS"); fi
@@ -153,6 +156,8 @@ echo "driver   $DRIVER"
 echo "job      $RESOURCES"
 echo "env      $CSPP_ENV"
 echo "log      $LOG"
+if [ -n "$ARRAY" ]; then UNTIL='every task has'; ONE='a task'; else UNTIL='the job has'; ONE='a job'; fi
+echo "note     leave $(basename "$DRIVER") as it is until $UNTIL started: $ONE whose driver changed stops at its start"
 echo "Follow it:"
 echo "  squeue -j $JOB_ID              (queued or running; squeue --start -j $JOB_ID estimates the start)"
 echo "  tail -f $TAIL"
