@@ -13,6 +13,28 @@ Baseline,baseline,Baseline
 "Commercial HVAC Challenge HP RTU, Electric Backup, -10F Lockout",hvac_0021,CCHPC_spec
 "Commercial HVAC Challenge HP RTU, Original Heating Fuel Backup, -10F Lockout",hvac_0033,CCHPC_spec_OF_Backup
 "Commercial HVAC Challenge HP RTU, Typical Performance, Original Heating Fuel Backup, -10F Lockout",hvac_0034,CCHPC_typical_OF_Backup
+"Standard Performance HP RTU, Original Heating Fuel Backup, 47F Fuel and 0F Electric Lockout",hvac_0032,StdPerf47F
+"Standard Performance HP RTU, Original Heating Fuel Backup, 40F Fuel and 0F Electric Lockout",hvac_0032,StdPerf40F
+"Standard Performance HP RTU, Original Heating Fuel Backup, 35F Fuel and 0F Electric Lockout",hvac_0032,StdPerf35F
+"Standard Performance HP RTU, Original Heating Fuel Backup, 25F Fuel and 0F Electric Lockout",hvac_0032,StdPerf25F
+"Standard Performance HP RTU, Original Heating Fuel Backup, 20F Fuel and 0F Electric Lockout",hvac_0032,StdPerf20F
+"Standard Performance HP RTU, Original Heating Fuel Backup, 17F Fuel and 0F Electric Lockout",hvac_0032,StdPerf17F
+"Standard Performance HP RTU, Original Heating Fuel Backup, 10F Fuel and 0F Electric Lockout",hvac_0032,StdPerf10F
+"Standard Performance HP RTU, Original Heating Fuel Backup, 5F Fuel and 0F Electric Lockout",hvac_0032,StdPerf5F
+"Standard Performance HP RTU, Original Heating Fuel Backup, 0F Fuel and 0F Electric Lockout",hvac_0032,StdPerf0F
+"Standard Performance HP RTU, Original Heating Fuel Backup, -5F Fuel and 0F Electric Lockout",hvac_0032,StdPerfNeg5F
+"Standard Performance HP RTU, Original Heating Fuel Backup, -10F Fuel and 0F Electric Lockout",hvac_0032,StdPerfNeg10F
+"Commercial HVAC Challenge HP RTU, Typical Performance, Original Heating Fuel Backup, 47F Lockout",hvac_0034,CCHPCTyp47F
+"Commercial HVAC Challenge HP RTU, Typical Performance, Original Heating Fuel Backup, 40F Lockout",hvac_0034,CCHPCTyp40F
+"Commercial HVAC Challenge HP RTU, Typical Performance, Original Heating Fuel Backup, 35F Lockout",hvac_0034,CCHPCTyp35F
+"Commercial HVAC Challenge HP RTU, Typical Performance, Original Heating Fuel Backup, 30F Lockout",hvac_0034,CCHPCTyp30F
+"Commercial HVAC Challenge HP RTU, Typical Performance, Original Heating Fuel Backup, 25F Lockout",hvac_0034,CCHPCTyp25F
+"Commercial HVAC Challenge HP RTU, Typical Performance, Original Heating Fuel Backup, 20F Lockout",hvac_0034,CCHPCTyp20F
+"Commercial HVAC Challenge HP RTU, Typical Performance, Original Heating Fuel Backup, 17F Lockout",hvac_0034,CCHPCTyp17F
+"Commercial HVAC Challenge HP RTU, Typical Performance, Original Heating Fuel Backup, 10F Lockout",hvac_0034,CCHPCTyp10F
+"Commercial HVAC Challenge HP RTU, Typical Performance, Original Heating Fuel Backup, 5F Lockout",hvac_0034,CCHPCTyp5F
+"Commercial HVAC Challenge HP RTU, Typical Performance, Original Heating Fuel Backup, 0F Lockout",hvac_0034,CCHPCTyp0F
+"Commercial HVAC Challenge HP RTU, Typical Performance, Original Heating Fuel Backup, -5F Lockout",hvac_0034,CCHPCTypNeg5F
 Advanced RTU,hvac_0028,Adv_RTU
 VRF with DOAS,hvac_0006,VRF_with_DOAS
 VRF with 25pct Upsizing Allowance,hvac_0010,VRF_with_25pct_Upsizing_Allowance

@@ -5577,6 +5577,17 @@ class ComStock(NamingMixin, UnitsMixin, GasCorrectionModelMixin, S3UtilitiesMixi
         df_base_ts_agg_weighted = None
         df_up_ts_agg_weighted = None
 
+        # End uses to query: only those the run's timeseries table has. A table has no column for an end use that
+        # none of its models reported (a sample with no cooling towers has no electricity_heat_rejection_kwh), and
+        # asking for one fails the query. Those end uses come back as zeros, which is what the models used.
+        ts_enduses = list(self.END_USES_TIMESERIES_DICT.values()) + ["total_site_electricity_kwh"]
+        ts_table_cols = set(athena_client.ts_table.columns.keys()) if athena_client.ts_table is not None else None
+        absent_enduses = [] if ts_table_cols is None else [c for c in ts_enduses if c not in ts_table_cols]
+        query_enduses = [c for c in ts_enduses if c not in absent_enduses]
+        if absent_enduses:
+            logger.info(f'{self.comstock_run_name}_timeseries has no column for {absent_enduses}; '
+                        'they are set to zero in the timeseries plots.')
+
         # loop through upgrades
         for upgrade_id in df[self.UPGRADE_ID].unique():
 
@@ -5592,7 +5603,7 @@ class ComStock(NamingMixin, UnitsMixin, GasCorrectionModelMixin, S3UtilitiesMixi
 
                 query = builder.get_timeseries_aggregation_query(
                     upgrade_id=upgrade_id,
-                    enduses=(list(self.END_USES_TIMESERIES_DICT.values())+["total_site_electricity_kwh"]),
+                    enduses=query_enduses,
                     restrictions=restrictions,
                     timestamp_grouping='hour',
                     weight_view_table=weight_view_table
@@ -5603,6 +5614,8 @@ class ComStock(NamingMixin, UnitsMixin, GasCorrectionModelMixin, S3UtilitiesMixi
 
                 # Execute query
                 df_base_ts_agg_weighted = athena_client.execute(query)
+                for col in absent_enduses:
+                    df_base_ts_agg_weighted[col] = 0.0
                 df_base_ts_agg_weighted[self.UPGRADE_NAME] = dict_upid_to_upname[0]
 
             else:
@@ -5616,13 +5629,15 @@ class ComStock(NamingMixin, UnitsMixin, GasCorrectionModelMixin, S3UtilitiesMixi
 
                 query = builder.get_timeseries_aggregation_query(
                     upgrade_id=upgrade_id,
-                    enduses=(list(self.END_USES_TIMESERIES_DICT.values())+["total_site_electricity_kwh"]),
+                    enduses=query_enduses,
                     restrictions=restrictions,
                     timestamp_grouping='hour',
                     weight_view_table=weight_view_table
                 )
 
                 df_up_ts_agg_weighted = athena_client.execute(query)
+                for col in absent_enduses:
+                    df_up_ts_agg_weighted[col] = 0.0
                 df_up_ts_agg_weighted[self.UPGRADE_NAME] = dict_upid_to_upname[int(upgrade_num[0])]
 
 
