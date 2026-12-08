@@ -13,7 +13,7 @@ from comstockpostproc.gap.eia861 import EIA861, clean_861_sales, map_861_ba_to_9
 from comstockpostproc.gap.ba_geography import BAGeography
 from comstockpostproc.gap.allocation import fractions, allocate
 from comstockpostproc.gap.cache import load_or_build
-from comstockpostproc.gap.clock import TS, BA, STATE, MWH, KWH, check_hourly
+from comstockpostproc.gap.clock import TS, BA, STATE, MWH, KWH, check_hourly, fix_year_start_wrap, YEAR_START_FIX
 from comstockpostproc.gap.versioning import parse_comstock_version
 
 
@@ -97,7 +97,7 @@ class CommercialProfile(NamingMixin, S3UtilitiesMixin):
         self.s3_client = boto3.client('s3', config=botocore.client.Config(max_pool_connections=50))
 
         self.data = load_or_build(self.processed_dir, f'com_ba_profiles_{self.allocation_method}_{self.comstock_version}',
-                                  {'comstock_version': comstock_version, 'allocation_method': allocation_method},
+                                  {'comstock_version': comstock_version, 'allocation_method': allocation_method, 'year_start_fix': YEAR_START_FIX},
                                   self.com_ba_profiles, reload=reload_from_saved, save=save_processed)
 
     def query(self, metadata_db, query, message):
@@ -150,6 +150,7 @@ class CommercialProfile(NamingMixin, S3UtilitiesMixin):
               .agg(pl.col('total_electricity').sum().alias(KWH))
               .sort(STATE, TS))
         check_hourly(df, 'ComStock', STATE)
+        df = fix_year_start_wrap(df, 'ComStock', KWH)
         return df
 
     def comstock_total_by_tract_and_utility(self):

@@ -18,7 +18,7 @@ from comstockpostproc.gap.degreedays import DegreeDays
 from comstockpostproc.gap.allocation import fractions, allocate
 from comstockpostproc.gap.ba_geography import BAGeography
 from comstockpostproc.gap.cache import load_or_build
-from comstockpostproc.gap.clock import TS, BA, STATE, MWH, KWH, check_hourly, to_hour_beginning
+from comstockpostproc.gap.clock import TS, BA, STATE, MWH, KWH, check_hourly, to_hour_beginning, fix_year_start_wrap, YEAR_START_FIX
 from comstockpostproc.gap.comprofile import ROUNDED_HOUR_SQL, load_state_labels, bageo_state_ba_fractions, is_release_version
 from comstockpostproc.gap.gap_plotting_mixin import GapPlottingMixin
 
@@ -85,7 +85,7 @@ class ResidentialProfile(GapPlottingMixin, S3UtilitiesMixin):
         self.states_to_plot = ['CA', 'CO', 'FL', 'IL', 'MN', 'NY', 'TX', 'WA']
 
         self.data = load_or_build(self.processed_dir, f'res_ba_profiles_{self.allocation_method}_{self.resstock_version}',
-                                  {'resstock_version': resstock_version, 'allocation_method': allocation_method},
+                                  {'resstock_version': resstock_version, 'allocation_method': allocation_method, 'year_start_fix': YEAR_START_FIX},
                                   self.res_ba_profiles, reload=reload_from_saved, save=save_processed)
 
     def resstock_net_elec_hourly(self):
@@ -133,6 +133,7 @@ class ResidentialProfile(GapPlottingMixin, S3UtilitiesMixin):
               .agg(pl.col('total_net_electricity').sum().alias(KWH))
               .sort(STATE, TS))
         check_hourly(df, 'ResStock', STATE)
+        df = fix_year_start_wrap(df, 'ResStock', KWH)
         return df
 
     def adjust_state_residential_profiles(self):
@@ -144,7 +145,7 @@ class ResidentialProfile(GapPlottingMixin, S3UtilitiesMixin):
         Returns the adjusted hourly profiles by state [TS, STATE, KWH] on the gap clock.
         """
         return load_or_build(self.processed_dir, f'res_hourly_by_state_adjusted_{self.resstock_version}',
-                             {'resstock_version': self.resstock_version}, self._adjust_state_residential_profiles,
+                             {'resstock_version': self.resstock_version, 'year_start_fix': YEAR_START_FIX}, self._adjust_state_residential_profiles,
                              reload=self.reload_from_saved, save=self.save_processed)
 
     def _adjust_state_residential_profiles(self):
