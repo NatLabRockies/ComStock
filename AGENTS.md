@@ -66,6 +66,8 @@ first runs `python documentation/reference_doc/scripts/check_refs.py` and `check
 ### Simulation pipeline (Ruby)
 1. **Sampling** (`sampling/tsv_sampling.py`) produces `buildstock.csv`: one row per building, one column per
    parameter (building type, vintage, HVAC system, climate…). Samples live in `samples/`.
+   A CROP custom sample has one more step: `sampling/draw_range_values.py` replaces the range names in
+   `building_area` and `window_wall_ratio` with numbers (`6500`, `0.332`), each with its own lookup row.
 2. **`measures/BuildExistingModel`** reads that building's row and, for each `parameter|option`, looks up the
    measure and arguments in **`options_lookup.tsv`**, then calls the measures in `resources/measures/` (plus
    the openstudio-geb gem's measures) through `resources/meta_measure.rb`. `options_lookup.tsv` is the
