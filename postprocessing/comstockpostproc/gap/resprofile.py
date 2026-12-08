@@ -19,7 +19,7 @@ from comstockpostproc.gap.allocation import fractions, allocate
 from comstockpostproc.gap.ba_geography import BAGeography
 from comstockpostproc.gap.cache import load_or_build
 from comstockpostproc.gap.clock import TS, BA, STATE, MWH, KWH, check_hourly, to_hour_beginning
-from comstockpostproc.gap.comprofile import ROUNDED_HOUR_SQL, load_state_labels, bageo_state_ba_fractions
+from comstockpostproc.gap.comprofile import ROUNDED_HOUR_SQL, load_state_labels, bageo_state_ba_fractions, is_release_version
 from comstockpostproc.gap.gap_plotting_mixin import GapPlottingMixin
 
 logging.basicConfig(level=logging.INFO)
@@ -60,6 +60,17 @@ class ResidentialProfile(GapPlottingMixin, S3UtilitiesMixin):
         self.save_processed = save_processed
         self.resstock_version = resstock_version
         self.resstock_profiles_filename = f'resstock_{self.resstock_version}_load_by_state'
+        if is_release_version(resstock_version):
+            # 'amy2018_r1_2025' and later OEDI releases: partitioned parquet tables, '..kwh' column names
+            self.metadata_table = f'resstock_{resstock_version}_md_by_state_parquet'
+            self.timeseries_table = f'resstock_{resstock_version}_ts_by_state'
+            self.net_elec_col = 'out.electricity.net.energy_consumption..kwh'
+            self.join_on_state = True
+        else:
+            self.metadata_table = f'resstock_{resstock_version}_metadata_state_vu'
+            self.timeseries_table = f'resstock_{resstock_version}_by_state_vu'
+            self.net_elec_col = 'out.electricity.net.energy_consumption'
+            self.join_on_state = False
         self.allocation_method = allocation_method
         if allocation_method not in ('EIA', 'BAGeo'):
             raise ValueError(f'Cannot allocate residential profiles to BA with method {allocation_method} - not supported')
@@ -81,23 +92,21 @@ class ResidentialProfile(GapPlottingMixin, S3UtilitiesMixin):
         """Queries resstock for hour-ending total net electricity by state."""
         run = BuildStockQuery(workgroup=ATHENA_WORKGROUP,
                               db_name='buildstock_sdr',
-                              table_name=(f'resstock_{self.resstock_version}_metadata_state_vu',
-                                          f'resstock_{self.resstock_version}_by_state_vu',
-                                          None),
+                              table_name=(self.metadata_table, self.timeseries_table, None),
                               db_schema='resstock_oedi',
                               buildstock_type='resstock',
                               skip_reports=True)
         query = f"""
         select
             {ROUNDED_HOUR_SQL} as "rounded_hour",
-            sum("t2"."out.electricity.net.energy_consumption" * "t1"."weight") as "total_net_electricity",
+            sum("t2"."{self.net_elec_col}" * "t1"."weight") as "total_net_electricity",
             "t1"."state" as "state"
         from
-            "resstock_{self.resstock_version}_metadata_state_vu" as "t1"
+            "{self.metadata_table}" as "t1"
         inner join
-            "resstock_{self.resstock_version}_by_state_vu" as "t2"
+            "{self.timeseries_table}" as "t2"
         on
-            "t1"."bldg_id" = "t2"."bldg_id"
+            "t1"."bldg_id" = "t2"."bldg_id"{' and "t1"."state" = "t2"."state"' if self.join_on_state else ''}
         where
             "t1"."upgrade" = 0 and
             "t2"."upgrade" = 0
@@ -159,6 +168,16 @@ class ResidentialProfile(GapPlottingMixin, S3UtilitiesMixin):
 
         # days in month (2018 calendar, as the EIA monthly totals are averaged per day of a 2018-length month)
         days_in_month = pl.DataFrame({'month': list(range(1, 13)), 'num_days': [calendar.monthrange(2018, m)[1] for m in range(1, 13)]})
+
+        # The calibration needs daily degree days, which cover CONUS states only (DC uses MD). Other states (AK and HI,
+        # in ResStock amy2018_r1_2025 and later) have no EIA-930 BA in the gap, so they are left out here.
+        dd_states = set(daily_dds[STATE].unique().to_list()) | {'DC'}
+        dropped = sorted(set(daily[STATE].unique().to_list()) - dd_states)
+        if dropped:
+            dropped_kwh = daily.filter(pl.col(STATE).is_in(dropped))[KWH].sum()
+            logger.info(f'ResStock states without daily degree days, not calibrated and left out: {dropped} ({dropped_kwh / 1e9:,.1f} TWh)')
+            daily = daily.filter(~pl.col(STATE).is_in(dropped))
+            hourly = hourly.filter(~pl.col(STATE).is_in(dropped))
 
         corrections = []
         params = []
