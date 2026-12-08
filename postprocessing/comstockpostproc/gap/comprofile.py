@@ -14,6 +14,16 @@ from comstockpostproc.gap.ba_geography import BAGeography
 from comstockpostproc.gap.allocation import fractions, allocate
 from comstockpostproc.gap.cache import load_or_build
 from comstockpostproc.gap.clock import TS, BA, STATE, MWH, KWH, check_hourly
+from comstockpostproc.gap.versioning import parse_comstock_version
+
+
+def is_release_version(comstock_version):
+    """True for ComStock versions named '<weather>_r<release>_<year>' (amy2018_r2_2025 and later)."""
+    try:
+        parse_comstock_version(comstock_version)
+        return True
+    except ValueError:
+        return False
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
@@ -73,7 +83,8 @@ class CommercialProfile(NamingMixin, S3UtilitiesMixin):
             self.metadata_db = f'comstock_{self.comstock_version}_metadata_state_vu'
             self.full_metadata_db = f'comstock_{self.comstock_version}_metadata_state_vu'
             self.timeseries_db = f'comstock_{self.comstock_version}_by_state_vu'
-        elif self.comstock_version in ('amy2018_r2_2025', 'amy2018_r3_2025'):
+        elif is_release_version(self.comstock_version):
+            # 'amy2018_r2_2025' and later releases (checked for r3_2025 and r1_2026) use the same OEDI table names and columns
             self.metadata_db = f'comstock_{self.comstock_version}_md_agg_by_state_parquet'
             self.full_metadata_db = f'comstock_{self.comstock_version}_md_by_state_and_county_parquet'
             self.timeseries_db = f'comstock_{self.comstock_version}_ts_by_state'

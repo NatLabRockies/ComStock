@@ -1,5 +1,8 @@
 import os
+import json
 import logging
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timezone
 
 import boto3
 import botocore
@@ -24,6 +27,9 @@ from comstockpostproc.gap.comprofile import CommercialProfile
 from comstockpostproc.gap.resprofile import ResidentialProfile
 from comstockpostproc.gap.indprofile import IndustrialProfile
 from comstockpostproc.gap.gap_plotting_mixin import GapPlottingMixin
+from comstockpostproc.gap.versioning import (GAP_MODEL_VERSION, MANIFEST_NAME, OEDI_BUCKET, oedi_gap_prefix, oedi_gap_url,
+                                             output_version_tag)
+from comstockpostproc.gap.summary_report import GapSummaryReport, EIA930 as EIA930_COL
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
@@ -156,9 +162,12 @@ class CommercialGap(S3UtilitiesMixin, UnitsMixin, NamingMixin, GapPlottingMixin)
         self.remove_losses = remove_losses
         self.loss_load_squared_fraction = loss_load_squared_fraction
         self.gap_ba_profiles = None
+        self.industrial_version = IndustrialProfile.version_for(basis_lrd_name)
+        self.version_tag = output_version_tag(comstock_version, resstock_version, self.industrial_version)
 
+        # each combination of component versions gets its own output folder; see versioning.py
         current_dir = os.path.dirname(os.path.abspath(__file__))
-        self.output_dir = os.path.join(current_dir, 'output', 'commercial_gap_model')
+        self.output_dir = os.path.join(current_dir, 'output', 'commercial_gap_model', self.version_tag)
         self.plot_dir = os.path.join(self.output_dir, 'comparison_plots')
         self.truth_data_dir = os.path.join(current_dir, '..', '..', 'truth_data', self.truth_data_version)
         self.processed_dir = os.path.join(self.truth_data_dir, 'gap_processed')
@@ -190,6 +199,175 @@ class CommercialGap(S3UtilitiesMixin, UnitsMixin, NamingMixin, GapPlottingMixin)
             df.drop('county').sort('timestamp').write_csv(os.path.join(col_dir, f'up0-{county}-gap.csv'),
                                                           datetime_format='%Y-%m-%d %H:%M:%S')
         logger.info(f'Saved gap profiles for {out["county"].n_unique()} counties to {root}')
+
+    def ba_components_wide(self):
+        """EIA-930 demand, every component and the gap by BA and hour, one column each (MWh)."""
+        parts = {'eia930_mwh': self.total_ba_profiles, 'comstock_mwh': self.com_ba_profiles, 'resstock_mwh': self.res_ba_profiles,
+                 'industrial_mwh': self.ind_ba_profiles}
+        if self.remove_losses:
+            parts |= {'losses_mwh': self.loss_ba_profiles, 'transportation_mwh': self.trn_ba_profiles}
+        parts |= {'gap_unclipped_mwh': self.gap_ba_unclipped, 'gap_mwh': self.gap_ba_profiles}
+        wide = None
+        for col, df in parts.items():
+            part = df.select(TS, BA, pl.col(MWH).alias(col))
+            wide = part if wide is None else wide.join(part, on=[TS, BA], how='left')
+        return wide.sort(BA, TS)
+
+    def save_ba_profiles(self):
+        """Save the BA gap and its components to output_dir/by_ba/gap_components_by_ba.parquet (MWh per hour)."""
+        path = os.path.join(self.output_dir, 'by_ba', 'gap_components_by_ba.parquet')
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        self.ba_components_wide().write_parquet(path)
+        logger.info(f'Saved BA gap components to {path}')
+
+    def manifest(self):
+        """Versions, options and clock of this run. Written next to the outputs and uploaded with them."""
+        try:
+            import subprocess
+            commit = subprocess.run(['git', 'rev-parse', '--short', 'HEAD'], cwd=os.path.dirname(os.path.abspath(__file__)),
+                                    capture_output=True, text=True, timeout=10).stdout.strip() or None
+        except Exception:
+            commit = None
+        return {
+            'gap_model_version': GAP_MODEL_VERSION,
+            'version_tag': self.version_tag,
+            'year': 2018,
+            'versions': {'comstock': self.comstock_version, 'resstock': self.resstock_version,
+                         'industrial': self.industrial_version, 'truth_data': self.truth_data_version},
+            'options': {'res_allocation_method': self.res_allocation_method, 'com_allocation_method': self.com_allocation_method,
+                        'gap_allocation_method': self.gap_allocation_method, 'trim_negative_gap': self.trim_negative_gap,
+                        'remove_losses': self.remove_losses, 'loss_load_squared_fraction': self.loss_load_squared_fraction},
+            'clock': 'Eastern Standard Time (UTC-5, no daylight saving), hour ending; 2018-01-01 01:00 to 2019-01-01 00:00',
+            'units': {'by_county': 'kWh per hour', 'by_ba': 'MWh per hour'},
+            'definition': 'gap = EIA-930 demand - T&D losses - transportation sales - ResStock - ComStock - industrial, by BA, '
+                          'allocated to counties' + (' ; negative hours set to 0' if self.trim_negative_gap else ''),
+            'git_commit': commit,
+            'created_utc': datetime.now(timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ'),
+        }
+
+    def write_manifest(self):
+        """Write gap_model_manifest.json with the run's versions and a file count per output folder."""
+        m = self.manifest()
+        contents = {}
+        for root, _, files in os.walk(self.output_dir):
+            rel = os.path.relpath(root, self.output_dir).replace('\\', '/')
+            top = rel.split('/')[0]
+            n = len([f for f in files if f != MANIFEST_NAME])
+            if n:
+                contents[top] = contents.get(top, 0) + n
+        m['contents'] = {k: f'{v} files' for k, v in sorted(contents.items())}
+        with open(os.path.join(self.output_dir, MANIFEST_NAME), 'w') as f:
+            json.dump(m, f, indent=2)
+        return m
+
+    def summary_report(self):
+        """Write the summary report (metrics, tables, figures, HTML) to output_dir/summary. Returns the metrics."""
+        self.commercial_gap_by_ba()
+        components = {EIA930_COL: self.total_ba_profiles, 'comstock': self.com_ba_profiles, 'resstock': self.res_ba_profiles,
+                      'industrial': self.ind_ba_profiles}
+        if self.remove_losses:
+            components['losses_transportation'] = (pl.concat([self.loss_ba_profiles, self.trn_ba_profiles])
+                                                   .group_by(TS, BA).agg(pl.col(MWH).sum()))
+        sales = (self.eia861_reported_sales().filter(pl.col('BA Code').is_not_null())
+                 .group_by(pl.col('BA Code').alias(BA)).agg(pl.col('COMMERCIAL_Sales_MWh').sum().alias('commercial_sales_mwh')))
+        report = GapSummaryReport(components, self.gap_ba_unclipped, self.gap_ba_profiles, self.data, self.county_fractions,
+                                  sales, self.manifest(), self.output_dir)
+        return report.build()
+
+    def write_outputs(self, file_format='csv', report=True, plot_bas=('PJM', 'ERCO', 'CISO')):
+        """Write every output of the run to output_dir: county and BA profiles, comparison plots, summary report, manifest."""
+        self.save_gap_profiles(file_format=file_format)
+        self.save_ba_profiles()
+        if plot_bas:
+            self.plot_profiles('BA', list(plot_bas))
+        self.annual_comparison_plot()
+        self.monthly_comparison_plot()
+        if report:
+            self.summary_report()
+        return self.write_manifest()
+
+    def upload_to_oedi(self, dry_run=True, aws_profile=None, overwrite=False, max_workers=16):
+        """
+        Upload this run's output folder to the ComStock release on OEDI:
+            s3://oedi-data-lake/nrel-pds-building-stock/end-use-load-profiles-for-us-building-stock/{year}/comstock_{weather}_release_{n}/commercial_gap_model/
+        with {year}, {weather} and {n} from comstock_version (e.g. 'amy2018_r3_2025' -> 2025/comstock_amy2018_release_3).
+
+        The manifest is uploaded last, so an interrupted upload has no manifest. If the folder already holds a manifest,
+        the upload stops unless overwrite=True. Remote files that this run does not write are reported, not deleted.
+
+        Args:
+            dry_run (Bool): list what would be uploaded and check the remote folder, without writing. Default True.
+            aws_profile (String): AWS profile with write access to the OEDI bucket; None uses the default credentials.
+            overwrite (Bool): replace an existing gap model upload in the release folder.
+        Returns:
+            dict with the S3 url, file count and bytes.
+        """
+        if not IndustrialProfile.PUBLISHABLE:
+            raise RuntimeError('The industrial model is not cleared for publication (IndustrialProfile.PUBLISHABLE is False); '
+                               'the gap would let a third party derive it. Do not upload.')
+        local_manifest = os.path.join(self.output_dir, MANIFEST_NAME)
+        if not os.path.exists(local_manifest):
+            raise FileNotFoundError(f'No {MANIFEST_NAME} in {self.output_dir}; run write_outputs() first.')
+        with open(local_manifest) as f:
+            if json.load(f)['version_tag'] != self.version_tag:
+                raise ValueError(f'{local_manifest} is for another run')
+
+        prefix, url = oedi_gap_prefix(self.comstock_version), oedi_gap_url(self.comstock_version)
+        files = []
+        for root, _, names in os.walk(self.output_dir):
+            for n in names:
+                path = os.path.join(root, n)
+                key = prefix + os.path.relpath(path, self.output_dir).replace('\\', '/')
+                files.append((path, key))
+        files.sort(key=lambda pk: pk[1].endswith(MANIFEST_NAME))  # manifest last
+        n_bytes = sum(os.path.getsize(p) for p, _ in files)
+        logger.info(f'{"[dry run] " if dry_run else ""}Uploading {len(files):,} files ({n_bytes / 1e9:.2f} GB) from {self.output_dir} to {url}')
+
+        session = boto3.Session(profile_name=aws_profile)
+        s3 = session.client('s3', config=botocore.client.Config(max_pool_connections=max_workers + 4))
+        try:
+            remote = []
+            for page in s3.get_paginator('list_objects_v2').paginate(Bucket=OEDI_BUCKET, Prefix=prefix):
+                remote += [o['Key'] for o in page.get('Contents', [])]
+        except (botocore.exceptions.BotoCoreError, botocore.exceptions.ClientError) as e:
+            if not dry_run:
+                raise
+            logger.warning(f'[dry run] could not list {url}: {e}')
+            remote = None
+        if remote:
+            existing = [k for k in remote if k == prefix + MANIFEST_NAME]
+            if existing:
+                body = json.loads(s3.get_object(Bucket=OEDI_BUCKET, Key=existing[0])['Body'].read())
+                msg = (f"{url} already holds a gap model upload ({body.get('version_tag')}, gap model {body.get('gap_model_version')}, "
+                       f"created {body.get('created_utc')}).")
+                if not overwrite:
+                    raise FileExistsError(msg + ' Pass overwrite=True to replace it.')
+                logger.warning(msg + ' It will be overwritten.')
+            stale = sorted(set(remote) - {k for _, k in files})
+            if stale:
+                logger.warning(f'{len(stale)} files in {url} are not part of this run and stay there, e.g. {stale[:5]}')
+
+        if dry_run:
+            for p, k in files[:10] + ([] if len(files) <= 10 else files[-1:]):
+                logger.info(f'[dry run] {p} -> s3://{OEDI_BUCKET}/{k}')
+            return {'url': url, 'files': len(files), 'bytes': n_bytes, 'uploaded': False}
+
+        content_types = {'.csv': 'text/csv', '.json': 'application/json', '.html': 'text/html', '.md': 'text/markdown',
+                         '.png': 'image/png', '.parquet': 'application/octet-stream'}
+
+        def put(pk):
+            path, key = pk
+            extra = {'ContentType': content_types.get(os.path.splitext(path)[1], 'application/octet-stream')}
+            s3.upload_file(path, OEDI_BUCKET, key, ExtraArgs=extra)
+
+        body, manifest = files[:-1], files[-1]
+        with ThreadPoolExecutor(max_workers=max_workers) as pool:
+            for i, _ in enumerate(pool.map(put, body), 1):
+                if i % 500 == 0:
+                    logger.info(f'Uploaded {i:,} of {len(files):,} files')
+        put(manifest)
+        logger.info(f'Uploaded {len(files):,} files to {url}')
+        return {'url': url, 'files': len(files), 'bytes': n_bytes, 'uploaded': True}
 
     @staticmethod
     def align_component_to_bas(component, bas, name):
@@ -303,6 +481,7 @@ class CommercialGap(S3UtilitiesMixin, UnitsMixin, NamingMixin, GapPlottingMixin)
         if dropped:
             logger.info(f"Dropping {', '.join(dropped)} from BA county fractions (no gap profile)")
             fracs = fracs.join(gap_bas, on=BA, how='semi')
+        self.county_fractions = fracs
 
         # BAs with a gap but no county fractions would lose their gap energy - report it
         lost = (gap.join(fracs.select(pl.col(BA).unique()), on=BA, how='anti')

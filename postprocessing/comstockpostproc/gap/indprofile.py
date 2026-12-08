@@ -12,6 +12,7 @@ from comstockpostproc.gap.eia861 import EIA861, clean_861_sales
 from comstockpostproc.gap.clock import TS, BA, MWH, hourly_timestamps
 from comstockpostproc.gap.cache import load_or_build
 from comstockpostproc.gap.lrd import LoadResearchData
+from comstockpostproc.gap.versioning import slug
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
@@ -25,6 +26,16 @@ MAJ_HOLIDAYS = [
 ]
 
 class IndustrialProfile():
+    # The industrial profile is subtracted from public EIA-930 demand next to public ComStock and ResStock profiles,
+    # so it can be derived from the published gap. Only set this True for a model whose output may be published
+    # (the current model is built from public utility load research data). See GAP_MODEL_UPDATE_PLAN.md, Phase 3.
+    PUBLISHABLE = True
+
+    @staticmethod
+    def version_for(basis_lrd_name):
+        """Version label of the industrial model, used in gap output folder names and the manifest."""
+        return f'lrd_{slug(basis_lrd_name)}'
+
     def __init__(self, truth_data_version='v01', reload_from_saved=True, save_processed=True, basis_lrd_name='First Energy PA', validation_plots=False):
         """
         A class to produce estimated industrial electrical load profiles by Balancing Authority
