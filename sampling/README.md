@@ -159,3 +159,24 @@ stock_estimate.generate_sampling_input()
 ```
 
 This will write two files to this sampling directory, `sample_input_<timestamp>_<rows>.csv`, one with one sample per bucket and one with 12. Add the new pair and its stock estimate to the table of bucket definition files above.
+
+## CROP custom sample
+The CROP work on the `crop/main` branch trains a surrogate model on ComStock runs. Its sample is the ComStock sample with a small set of changes, made by the scripts in this section. A custom sample has no valid stock weights, so do not apportion it.
+
+### Custom TSV zip
+`tsvs/tsvs-v34crop1.zip` is `tsvs-v34.zip` with one change: story option `0` is removed from `number_stories.json`. One set (sampling region 39, retail, size bin 0) gives 0 stories with a probability of 0.000056. `wall_construction_type.tsv` and `options_lookup.tsv` have no row for 0 stories, so a sample that draws it stops the sampler, in about 0.5% of the 103,608-row samples. The other options of that set are divided by their sum. Every other file is equal to v34.
+
+To sample with it, give `v34crop1` as the `tsv_version`:
+
+```
+$ python tsv_sampling.py v34crop1 2018 8634 1 autosize -r -p sample_input_20260919-1409_8634.csv
+```
+
+`make_crop_tsv_zip.py` builds the zip from `tsvs-v34.zip` and lists its changes. The number at the end of the version increases with each change of the CROP files: add the change to `EDITS` in the script, raise `TARGET_VERSION`, and run the script. It does not overwrite a zip that exists.
+
+### Tests
+The tests of the CROP scripts need only `pytest`, not buildstockbatch or AWS access. From the repository root:
+
+```
+$ pytest sampling/tests
+```
