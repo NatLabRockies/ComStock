@@ -10,8 +10,9 @@ import matplotlib.pyplot as plt
 from better.model import InverseModel
 from buildstock_query import BuildStockQuery
 from comstockpostproc.athena_config import ATHENA_WORKGROUP
-from comstockpostproc.gap.eia861 import EIA861
+from comstockpostproc.gap.eia861 import EIA861, clean_861_sales
 from comstockpostproc.gap.degreedays import DegreeDays
+from comstockpostproc.gap.allocation import state_ba_fractions, allocate_state_profiles_to_ba
 from comstockpostproc.gap.ba_geography import BAGeography
 from comstockpostproc.gap.gap_plotting_mixin import GapPlottingMixin
 
@@ -194,7 +195,7 @@ class ResidentialProfile(GapPlottingMixin,S3UtilitiesMixin):
         Returns a dataframe with DateTime index and column for each state of adjusted electrical demand in kWh.  
         """
 
-        processed_filename = 'res_hourly_by_state_adjusted.parquet'
+        processed_filename = f'res_hourly_by_state_adjusted_{self.resstock_version}.parquet'
         processed_path = os.path.join(self.processed_dir, processed_filename)
         if self.reload_from_saved: 
             if os.path.exists(processed_path):
@@ -378,7 +379,7 @@ class ResidentialProfile(GapPlottingMixin,S3UtilitiesMixin):
         An alternate approach would be to use the count of Residential customers from EIA data in each BA by state, but this wouldn't include utilities that report in the Short EIA 861 data.
         """
 
-        processed_filename = f'res_ba_profiles_{self.allocation_method}.parquet'
+        processed_filename = f'res_ba_profiles_{self.allocation_method}_{self.resstock_version}.parquet'
         processed_path = os.path.join(self.processed_dir, processed_filename)
         if self.reload_from_saved: 
             if os.path.exists(processed_path):
@@ -427,45 +428,23 @@ class ResidentialProfile(GapPlottingMixin,S3UtilitiesMixin):
         
         elif self.allocation_method == 'EIA':
             logger.info('Allocating Residential profiles from state to BA based on EIA 861 reported data.')
-            # load EIA Residential sales
+            # load EIA Residential sales; remove Part C, Behind the Meter, and adjustments, map BA codes onto EIA-930
             eia_861_res_sales = EIA861(type='Annual', segment='Residential', measure='Sales').data
-
-            # remove part C, Behind the Meter, and Adjustments
-            mask = (
-                (eia_861_res_sales['Part'] != 'C') &
-                (eia_861_res_sales['Ownership'] != 'Behind the Meters') &
-                (eia_861_res_sales['Utility Number'] != 99999)
-            )
-            eia_861_res_sales = eia_861_res_sales.loc[mask]
+            eia_861_res_sales = clean_861_sales(eia_861_res_sales)
+            eia_861_res_sales = eia_861_res_sales[~eia_861_res_sales['State'].isin(['AK', 'HI'])]
 
             # TODO: include Short data?
-
-            res_861_state_ba = eia_861_res_sales.groupby(['State', 'BA Code'])['RESIDENTIAL_Sales_MWh'].sum().to_frame()
-
-            res_861_state_totals = eia_861_res_sales.groupby('State')['RESIDENTIAL_Sales_MWh'].sum().to_frame()
-
-            res_ba_fracs = res_861_state_ba.divide(res_861_state_totals, level=0)
-            res_ba_fracs.rename(columns={'RESIDENTIAL_Sales_MWh':'ba_fraction'}, inplace=True)
-            res_ba_fracs.drop(['AK', 'HI'], level='State', inplace=True)
-
-            # return res_ba_fracs
+            res_ba_fracs = state_ba_fractions(eia_861_res_sales.dropna(subset=['BA Code']), 'State', 'RESIDENTIAL_Sales_MWh')
 
         else:
-            logger.error(f'Cannot allocate residential profiles to BA with method {self.allocation_method} - not supported')
-            exit()
+            raise ValueError(f'Cannot allocate residential profiles to BA with method {self.allocation_method} - not supported')
 
-        # multiply State BA fractions by State profiles to get State BA profiles
-        res_ba_state_profiles_data = {}
-        for idx, row in res_ba_fracs.iterrows():
-            res_ba_state_profiles_data[idx] = res_hourly_by_state_corrected[idx[0]].mul(row['ba_fraction'])
+        if self.allocation_method == 'BAGeo':
+            res_ba_fracs = res_ba_fracs['ba_fraction'].unstack('BA Code', fill_value=0.0)
+            res_ba_fracs.index.name = 'State'
 
-        res_ba_state_profiles = pd.DataFrame(res_ba_state_profiles_data)
-
-        # convert from kWh to MWh
-        res_ba_state_profiles = res_ba_state_profiles / 1e3
-
-        # combine by BA
-        res_ba_profiles = res_ba_state_profiles.T.groupby(level=1).sum().T
+        # allocate state profiles to BAs, convert from kWh to MWh
+        res_ba_profiles = allocate_state_profiles_to_ba(res_hourly_by_state_corrected, res_ba_fracs, 'ResStock') / 1e3
 
         if self.save_processed:
             res_ba_profiles.to_parquet(processed_path)
@@ -488,7 +467,7 @@ class ResidentialProfile(GapPlottingMixin,S3UtilitiesMixin):
         resstock_monthly_by_state = resstock_hourly_by_state.resample('ME').sum()
 
         # load monthly historical EIA 861 data
-        eia_monthly_res = EIA861(type='Monthly', year='2018', segment='Residential', measure='Sales').data
+        eia_monthly_res = EIA861(type='Monthly', year=2018, segment='Residential', measure='Sales').data
         eia_state_monthly = eia_monthly_res.pivot_table(index='Month', columns='State', values='RESIDENTIAL_Sales_MWh', aggfunc='sum')
         eia_state_monthly.index = eia_state_monthly.index.astype(int)
         eia_state_monthly = eia_state_monthly.loc[:, state].copy().to_frame()     

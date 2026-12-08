@@ -152,7 +152,9 @@ class DegreeDays(S3UtilitiesMixin):
                 local_dir =  os.path.join(self.truth_data_dir, f'{self.freq} degree days', str(y))
                 if not os.path.exists(local_dir):
                     os.makedirs(local_dir)
-                
+
+                # download if the year folder is missing or empty
+                if not any(os.path.isfile(os.path.join(local_dir, f)) for f in os.listdir(local_dir)):
                     # setup s3 resource
                     s3_resource = boto3.resource('s3')
                     bucket = s3_resource.Bucket('eulp')
@@ -168,8 +170,7 @@ class DegreeDays(S3UtilitiesMixin):
                             try:
                                 bucket.download_file(obj.key, local_file_path)
                             except:
-                                logger.error(f'Could not download file from s3: {obj.key}')
-                                exit()
+                                raise RuntimeError(f'Could not download file from s3: {obj.key}')
 
                 # process downloaded files
                 files = [f for f in os.listdir(local_dir) if os.path.isfile(os.path.join(local_dir, f))]
@@ -205,7 +206,8 @@ class DegreeDays(S3UtilitiesMixin):
 
                     all_data[(y, month)].update(parsed_data)
 
-            df = pd.DataFrame.from_dict(all_data, orient='index')
+            # parsed values are strings; make them numeric so a fresh run matches a reload from the saved csv
+            df = pd.DataFrame.from_dict(all_data, orient='index').apply(pd.to_numeric)
             df.index.set_names(['year', 'month'], inplace=True)
 
             # rename col labels to state abbrevs

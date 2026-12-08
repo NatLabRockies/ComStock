@@ -6,8 +6,9 @@ import pandas as pd
 from buildstock_query import BuildStockQuery
 from comstockpostproc.athena_config import ATHENA_WORKGROUP
 from comstockpostproc.naming_mixin import NamingMixin
-from comstockpostproc.gap.eia861 import EIA861
+from comstockpostproc.gap.eia861 import EIA861, clean_861_sales, map_861_ba_to_930
 from comstockpostproc.gap.ba_geography import BAGeography
+from comstockpostproc.gap.allocation import state_ba_fractions, allocate_state_profiles_to_ba
 
 from comstockpostproc.s3_utilities_mixin import S3UtilitiesMixin
 
@@ -16,7 +17,7 @@ logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
 
 class CommercialProfile(NamingMixin, S3UtilitiesMixin):
-    def __init__(self, truth_data_version='v01', reload_from_saved=True, save_processed=True, comstock_version='amy2018_r1_2025', allocation_method='EIA'):
+    def __init__(self, truth_data_version='v01', reload_from_saved=True, save_processed=True, comstock_version='amy2018_r3_2025', allocation_method='EIA'):
         """
         A class to query commercial hourly electricity demand profiles from ComStock, allocated to Balaancing Authority.
 
@@ -52,6 +53,8 @@ class CommercialProfile(NamingMixin, S3UtilitiesMixin):
             self.metadata_db = f'comstock_{self.comstock_version}_md_agg_by_state_parquet'
             self.full_metadata_db = f'comstock_{self.comstock_version}_md_by_state_and_county_parquet'
             self.timeseries_db = f'comstock_{self.comstock_version}_ts_by_state'
+        else:
+            raise ValueError(f'ComStock version {self.comstock_version} has no Athena table names defined in CommercialProfile.')
 
         # initialize s3 client
         self.s3_client = boto3.client('s3', config=botocore.client.Config(max_pool_connections=50))
@@ -62,8 +65,7 @@ class CommercialProfile(NamingMixin, S3UtilitiesMixin):
         elif self.allocation_method == 'BAGeo':
             self.data = self.com_ba_profiles_from_ba_geography()
         else:
-            logger.error(f'Cannot allocate commercial profiles to BA with allocation method {self.allocation_method} - not supported.')
-            exit()
+            raise ValueError(f'Cannot allocate commercial profiles to BA with allocation method {self.allocation_method} - not supported.')
 
     def comstock_elec_hourly(self):
         """
@@ -253,46 +255,44 @@ class CommercialProfile(NamingMixin, S3UtilitiesMixin):
         tract_to_util_map.rename(columns={'STATE': self.STATE_ABBRV}, inplace=True)
 
         # get complete map of utility_id to ba_code from EIA 861 Sales, Short and Meters
-        cols = ['Utility Number', 'Utility Name', 'State', 'BA Code']
+        cols = ['Utility Number', 'State', 'BA Code', 'customers']
         meters = EIA861(type='Meters').data
         sales = EIA861(measure='Customers').data
         short = EIA861(type='Short', measure='Customers').data
 
-        def filter_sales(df):
-            part_mask = df['Part'] != 'C'
-            owner_mask = df['Ownership'] != 'Behind the Meter'
-            num_mask = df['Utility Number'] != 99999
-
-            df = df.loc[part_mask & owner_mask & num_mask]
-            return df
-
-        def filter_short(df):
-            na_mask = df['Total Customers'].notna()
-            df = df.loc[na_mask]
-            return df
-
-        sales = filter_sales(sales)
+        sales = clean_861_sales(sales)
+        sales['customers'] = sales['TOTAL_Customers_ct']
         sales = sales[cols]
 
-        short = filter_short(short)
+        short = short.loc[short['Total Customers'].notna()].copy()
+        short['BA Code'] = map_861_ba_to_930(short['BA Code'])
+        short['customers'] = short['Total Customers']
         short = short[cols]
 
+        meters = meters.copy()
+        meters['BA Code'] = map_861_ba_to_930(meters['BA Code'])
+        meters['customers'] = 1.0  # only used where a utility/state has no Sales or Short entry; split evenly
         meters = meters[cols]
 
-        util_ba_map = pd.merge(sales, short, how='outer')
-        # drop NBSO
-        util_ba_map = util_ba_map[util_ba_map['BA Code'] != 'NBSO']
-
+        util_ba_map = pd.concat([sales, short], ignore_index=True)
         # only include meters data if the combination of Utility Number and State don't already exist
-        util_ba_map['util_state'] = list(zip(util_ba_map['Utility Number'], util_ba_map['State']))
-        meters['util_state'] = list(zip(meters['Utility Number'], meters['State']))
-        meters_filtered = meters[~meters['util_state'].isin(util_ba_map['util_state'])].drop(columns=['util_state'])
-        util_ba_map = pd.merge(util_ba_map.drop(columns=['util_state']), meters_filtered, how='outer')
+        known = pd.MultiIndex.from_frame(util_ba_map[['Utility Number', 'State']])
+        meters = meters[~pd.MultiIndex.from_frame(meters[['Utility Number', 'State']]).isin(known)]
+        util_ba_map = pd.concat([util_ba_map, meters], ignore_index=True).dropna(subset=['BA Code'])
 
-        util_ba_map = util_ba_map.astype({'Utility Number': str})
+        # A utility can serve customers in more than one BA within a state (8 retail marketers in 2018). Split its tracts by
+        # customer share instead of repeating them in each BA, so each tract's energy is counted once.
+        util_ba_map = util_ba_map.groupby(['Utility Number', 'State', 'BA Code'], as_index=False)['customers'].sum()
+        totals = util_ba_map.groupby(['Utility Number', 'State'])['customers'].transform('sum')
+        util_ba_map['ba_share'] = (util_ba_map['customers'] / totals).where(totals > 0)
+        n_bas = util_ba_map.groupby(['Utility Number', 'State'])['BA Code'].transform('size')
+        util_ba_map['ba_share'] = util_ba_map['ba_share'].fillna(1.0 / n_bas)
+
+        util_ba_map = util_ba_map.astype({'Utility Number': int}).astype({'Utility Number': str})
         util_ba_map.rename(columns={'Utility Number': self.UTIL_ID, 'State': self.STATE_ABBRV}, inplace=True)
 
-        tract_utility_ba_map = pd.merge(tract_to_util_map, util_ba_map[[self.UTIL_ID, self.STATE_ABBRV, 'BA Code']], how='left', on=[self.UTIL_ID, self.STATE_ABBRV])
+        tract_utility_ba_map = pd.merge(tract_to_util_map, util_ba_map[[self.UTIL_ID, self.STATE_ABBRV, 'BA Code', 'ba_share']], how='left', on=[self.UTIL_ID, self.STATE_ABBRV])
+        tract_utility_ba_map['ba_share'] = tract_utility_ba_map['ba_share'].fillna(1.0)
 
         return tract_utility_ba_map
 
@@ -317,33 +317,28 @@ class CommercialProfile(NamingMixin, S3UtilitiesMixin):
 
         tract_utility_ba_map = self.tract_utility_ba_map()
 
-        # merge state_abbrev and BA code into comstock by tract
+        # merge state_abbrev and BA code into comstock by tract; split multi-BA utilities by customer share
         com_by_tract = pd.merge(com_by_tract, tract_utility_ba_map, how='left', on=self.TRACT_ID)
+        com_by_tract['total_electricity'] = com_by_tract['total_electricity'] * com_by_tract['ba_share']
 
-        com_by_state_ba = com_by_tract.groupby([self.STATE_ABBRV,'BA Code'])['total_electricity'].sum().to_frame()
+        # tracts without a BA can't be placed; leave them out of both numerator and denominator so each state's
+        # fractions sum to 1 and its whole ComStock profile is allocated to the BAs it does reach
+        unmatched = com_by_tract['BA Code'].isna()
+        if unmatched.any():
+            share = com_by_tract.loc[unmatched, 'total_electricity'].sum() / com_by_tract['total_electricity'].sum()
+            logger.info(f'{com_by_tract.loc[unmatched, self.TRACT_ID].nunique()} ComStock tracts ({100 * share:.2f}% of ComStock electricity) have no BA; '
+                        'state profiles are allocated using the matched tracts only.')
+        com_by_tract = com_by_tract.loc[~unmatched]
 
-        # calculate state ba fractions
-        com_by_ba = com_by_tract.groupby(self.STATE_ABBRV)['total_electricity'].sum().to_frame()
-        com_state_ba_fracs = com_by_state_ba.divide(com_by_ba, level=0)
-        com_state_ba_fracs.rename(columns={'total_electricity':'total_electricity_fraction'}, inplace=True)
+        com_state_ba_fracs = state_ba_fractions(com_by_tract, self.STATE_ABBRV, 'total_electricity')
 
-        # multiply state BA fractions by state profiles to get state BA profiles
+        # state profiles, one col per state
         com_hourly_by_state = self.comstock_hourly_by_state()
-
-        # pivot to one col per state
         com_hourly_by_state = com_hourly_by_state.pivot_table('total_electricity', index='rounded_hour', columns='state', aggfunc='sum')
-
-        com_ba_state_profiles_data = {}
-        for idx, row in com_state_ba_fracs.iterrows():
-            if idx[0] in com_hourly_by_state.columns:
-                com_ba_state_profiles_data[idx] = com_hourly_by_state[idx[0]].mul(row['total_electricity_fraction'])
-
-        com_ba_state_profiles = pd.DataFrame(com_ba_state_profiles_data)
+        com_hourly_by_state.index.name = None
 
         # convert from kWh to MWh
-        com_ba_state_profiles = com_ba_state_profiles / 1e3
-
-        com_ba_profiles = com_ba_state_profiles.T.groupby(level=1).sum().T
+        com_ba_profiles = allocate_state_profiles_to_ba(com_hourly_by_state, com_state_ba_fracs, 'ComStock') / 1e3
 
         if self.save_processed:
             com_ba_profiles.to_parquet(processed_path)
@@ -356,7 +351,7 @@ class CommercialProfile(NamingMixin, S3UtilitiesMixin):
         Structures dataset. This assumes that commercial-coded structure areas are equally proportional to electricity use nationwide (in each state).
         """
 
-        processed_filename = f'com_ba_profiles_{self.allocation_method}.parquet'
+        processed_filename = f'com_ba_profiles_{self.allocation_method}_{self.comstock_version}.parquet'
         processed_path = os.path.join(self.processed_dir, processed_filename)
         if self.reload_from_saved:
             if os.path.exists(processed_path):

@@ -5,6 +5,7 @@ import logging
 import botocore
 import pandas as pd
 from comstockpostproc.s3_utilities_mixin import S3UtilitiesMixin
+from comstockpostproc.gap.clock import hourly_index
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
@@ -27,9 +28,10 @@ class EIA930(S3UtilitiesMixin):
 
         Attributes:
             referece_data (DataFrame): dataframe of balancing authority code, name, description, reporting timezone etc.
-            data (DataFrame): dataframe with of hourly demand for calendar year 2018 for all BAs. 
-                Index is timezone-naive DateTimeIndex, but set to reporting timezone to align with the calendar year. Does not include DST adjustments.
-                Column headers are BA Code. Values are in MWh.
+            data (DataFrame): dataframe with of hourly demand for calendar year 2018 for all BAs.
+                Index is a timezone-naive hour-ending DateTimeIndex in Eastern Standard Time (UTC-5, no DST) for every BA,
+                the gap model clock (see clock.py). Column headers are BA Code. Values are in MWh.
+                The source is assumed to be hour-ending UTC, as published by EIA (not verified for the processed source files).
         """
         self.truth_data_version = truth_data_version
         self.year = year
@@ -64,7 +66,6 @@ class EIA930(S3UtilitiesMixin):
         return df
 
     def load_demand_data(self):
-        ba_timestamps = self.reference_data
         regional_profiles = {}
 
         local_dir = os.path.join(self.truth_data_dir, 'EIA930_regions')
@@ -83,28 +84,23 @@ class EIA930(S3UtilitiesMixin):
 
             profile = os.path.basename(obj.key).replace('.csv', '')
 
-            # get profile in local time
-            # timezone = ba_timestamps.loc[ba_timestamps['code'] == profile]['report_timezone'].iloc[0]
-            timezone = 'America/New_York'
-            # localize timestamp
-            df['local_time'] = df.index.tz_localize('UTC').tz_convert(timezone)
+            # convert the UTC hour-ending timestamps to the gap clock (EST, UTC-5, no DST) for every BA,
+            # matching the ComStock/ResStock OEDI timeseries (see clock.py)
+            df['est_time'] = df.index.tz_localize('UTC').tz_convert('Etc/GMT+5').tz_localize(None)
 
-            # extract local annual profile
-            mask = (df['local_time'] > f'{self.year}-01-01 00:00:00') & \
-                (df['local_time'] <= f'{self.year + 1}-01-01 00:00:00')
-            
-            try:
-                df = df.loc[mask]
-                assert(len(df.index) == 8760)
-            except:
-                logger.error(f'Full data not available for year {self.year}')
-                exit(code=1)
+            # extract the EST calendar year, hour-ending
+            mask = (df['est_time'] > pd.Timestamp(f'{self.year}-01-01 00:00:00')) & \
+                (df['est_time'] <= pd.Timestamp(f'{self.year + 1}-01-01 00:00:00'))
+            df = df.loc[mask]
+            if len(df.index) != 8760:
+                raise ValueError(f'Full EIA-930 data not available for year {self.year} for {profile} ({len(df.index)} hours)')
+            if df['value'].isna().any():
+                logger.warning(f"EIA-930 {profile}: {int(df['value'].isna().sum())} missing hours")
 
             df.reset_index(inplace=True)
             regional_profiles[profile] = df['value']
 
-        # construct new tz-naive date range for index to avoid DST adjustments
-        new_index = pd.date_range(f'{self.year}-01-01 01:00:00', f'{self.year + 1}-01-01 00:00:00', freq='h')
+        new_index = hourly_index(self.year)
 
         df = pd.DataFrame(regional_profiles)
         df.set_index(new_index, inplace=True)

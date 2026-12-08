@@ -9,8 +9,10 @@ import matplotlib.dates as mdates
 from comstockpostproc.naming_mixin import NamingMixin
 from comstockpostproc.cbecs import CBECS
 from comstockpostproc.units_mixin import UnitsMixin
-from comstockpostproc.gap.eia861 import EIA861
+from comstockpostproc.gap.eia861 import EIA861, clean_861_sales
 from comstockpostproc.gap.eia930 import EIA930
+from comstockpostproc.gap.losses import LossProfile
+from comstockpostproc.gap.clock import hourly_index, check_hourly_index
 from comstockpostproc.gap.ba_geography import BAGeography
 from comstockpostproc.gap.comprofile import CommercialProfile
 from comstockpostproc.gap.resprofile import ResidentialProfile
@@ -27,12 +29,14 @@ class CommercialGap(S3UtilitiesMixin, UnitsMixin, NamingMixin, GapPlottingMixin)
                  truth_data_version='v01',
                  reload_from_saved=True,
                  resstock_version='2024_amy2018_release_2',
-                 comstock_version='2024_amy2018_release_1',
+                 comstock_version='amy2018_r3_2025',
                  basis_lrd_name='First Energy PA',
                  res_allocation_method='EIA',
                  com_allocation_method='EIA',
                  gap_allocation_method='CBECS',
-                 trim_negative_gap=True
+                 trim_negative_gap=True,
+                 remove_losses=True,
+                 loss_load_squared_fraction=0.7,
                  ):
         """
         A class to calculate Commercial Gap Model
@@ -54,6 +58,10 @@ class CommercialGap(S3UtilitiesMixin, UnitsMixin, NamingMixin, GapPlottingMixin)
                     to a BA using the ComStock tract to utility_id map, and matching utility_id to BA from EIA861 Sales, Short, and Advanced Metering forms. The
                     total estimated annual energy can then be summed by county and BA, and the fraction of the total BA consumption determined for each county it serves.
             trim_negative_gap (Bool): whether to allow negative gap values. If True, negative values are set to 0. If False, negative values are kept as is.
+            remove_losses (Bool): subtract T&D losses (EIA-861 Operational Data) and Transportation sales from EIA-930 demand, so the gap holds
+                commercial sales only. If False, losses and transportation stay in the gap (the behaviour before 2026-12).
+            loss_load_squared_fraction (Float): share of each BA's annual losses that scales with load squared; the rest scales with load. See LossProfile.
+        All profiles, including the county output, are hour-ending Eastern Standard Time, the same clock as the ComStock OEDI timeseries (see clock.py).
         """
 
         self.truth_data_version = truth_data_version
@@ -65,6 +73,9 @@ class CommercialGap(S3UtilitiesMixin, UnitsMixin, NamingMixin, GapPlottingMixin)
         self.com_allocation_method = com_allocation_method
         self.gap_allocation_method = gap_allocation_method
         self.trim_negative_gap = trim_negative_gap
+        self.remove_losses = remove_losses
+        self.loss_load_squared_fraction = loss_load_squared_fraction
+        self.gap_ba_profiles = None
 
         current_dir = os.path.dirname(os.path.abspath(__file__))
         self.output_dir = os.path.join(current_dir, 'output', 'commercial_gap_model')
@@ -104,52 +115,81 @@ class CommercialGap(S3UtilitiesMixin, UnitsMixin, NamingMixin, GapPlottingMixin)
             col_data['out.electricity.total.energy_consumption..kwh'] = col_data['out.electricity.total.energy_consumption..kwh'] * 1e3
             col_data.to_csv(os.path.join(col_dir, f'up0-{col}-gap.csv'), index=False)
 
+    @staticmethod
+    def align_component_to_bas(component, bas, name):
+        """
+        Reindex a component's BA columns onto the EIA-930 BA set. BAs the component has no data for count as 0
+        (e.g. a BA with no EIA-861 industrial sales); component BAs with no EIA-930 demand are dropped. Both are logged
+        with their energy so nothing disappears silently.
+        """
+        extra = [ba for ba in component.columns if ba not in bas]
+        if extra:
+            logger.warning(f"{name}: {len(extra)} BAs have no EIA-930 demand and are dropped "
+                           f"({component[extra].sum().sum():,.0f} MWh): {', '.join(sorted(extra))}")
+        missing = [ba for ba in bas if ba not in component.columns]
+        if missing:
+            logger.info(f"{name}: no profile for {len(missing)} EIA-930 BAs, counted as 0: {', '.join(sorted(missing))}")
+        return component.reindex(columns=bas, fill_value=0.0)
+
     def commercial_gap_by_ba(self):
         """
-        EIA930 demand by BA - (ResStock Adjusted by BA + Industrial Estimated by BA + ComStock by BA) = Commercial Gap by BA
+        Commercial Gap by BA = EIA930 demand - T&D losses - (ResStock adjusted + ComStock + Industrial estimate + Transportation sales).
+        Computed once and cached on the instance; all component frames are kept as attributes for plotting.
         """
+        if getattr(self, 'gap_ba_profiles', None) is not None:
+            return self.gap_ba_profiles
 
-        # Load processed hourly BA demand/load profiles
+        # Load processed hourly BA demand/load profiles (all on the gap clock, see clock.py)
         self.total_ba_profiles = EIA930().data
-        com_ba_profiles = CommercialProfile(comstock_version=self.comstock_version, allocation_method=self.com_allocation_method).data
-        res_ba_profiles = ResidentialProfile(resstock_version=self.resstock_version, allocation_method=self.res_allocation_method).data
-        ind_ba_profiles = IndustrialProfile(basis_lrd_name=self.basis_lrd_name).data
+        check_hourly_index(self.total_ba_profiles, 'EIA930 total')
+        bas = list(self.total_ba_profiles.columns)
 
-        # calculate intersection of all BAs in profiles
-        common_bas = set(self.total_ba_profiles.columns).intersection(
-            com_ba_profiles.columns,
-            res_ba_profiles.columns,
-            ind_ba_profiles.columns
-        )
+        components = {
+            'com_ba_profiles': ('ComStock', CommercialProfile(comstock_version=self.comstock_version, allocation_method=self.com_allocation_method,
+                                                              reload_from_saved=self.reload_from_saved).data),
+            'res_ba_profiles': ('ResStock adjusted', ResidentialProfile(resstock_version=self.resstock_version, allocation_method=self.res_allocation_method,
+                                                                        reload_from_saved=self.reload_from_saved).data),
+            'ind_ba_profiles': ('Industrial', IndustrialProfile(basis_lrd_name=self.basis_lrd_name, reload_from_saved=self.reload_from_saved).data),
+        }
+        if self.remove_losses:
+            components['loss_ba_profiles'] = ('T&D losses', LossProfile(total_ba_profiles=self.total_ba_profiles, load_squared_fraction=self.loss_load_squared_fraction).data)
+            components['trn_ba_profiles'] = ('Transportation', self.ba_transportation_profiles())
 
-        # drop cols not in common_bas
-        tot_cols_to_drop = [col for col in self.total_ba_profiles.columns if col not in common_bas]
-        if tot_cols_to_drop:
-            logger.info(f"Dropping {', '.join(tot_cols_to_drop)} colums from Total profiles.")
+        subtracted = pd.DataFrame(0.0, index=self.total_ba_profiles.index, columns=bas)
+        for attr, (name, df) in components.items():
+            check_hourly_index(df, name)
+            df = self.align_component_to_bas(df, bas, name)
+            setattr(self, attr, df)
+            subtracted = subtracted + df
 
-        res_cols_to_drop = [col for col in res_ba_profiles.columns if col not in common_bas]
-        if res_cols_to_drop:
-            logger.info(f"Dropping {', '.join(res_cols_to_drop)} columns from Residential profiles.")
-            self.res_ba_profiles = res_ba_profiles.drop(res_cols_to_drop, axis=1)
+        gap_ba_profiles = self.total_ba_profiles - subtracted
+        self.gap_ba_unclipped = gap_ba_profiles.copy()
 
-        ind_cols_to_drop = [col for col in ind_ba_profiles.columns if col not in common_bas]
-        if ind_cols_to_drop:
-            logger.info(f"Dropping {', '.join(ind_cols_to_drop)} columns from Industrial profiles.")
-            self.ind_ba_profiles = ind_ba_profiles.drop(ind_cols_to_drop, axis=1)
-
-        com_cols_to_drop = [col for col in com_ba_profiles.columns if col not in common_bas]
-        if com_cols_to_drop:
-            logger.info(f"Dropping {', '.join(com_cols_to_drop)} columns from Commercial profiles.")
-            self.com_ba_profiles = com_ba_profiles.drop(com_cols_to_drop, axis=1)
-
-        gap_ba_profiles = self.total_ba_profiles.sub(self.res_ba_profiles + self.com_ba_profiles + self.ind_ba_profiles)
+        negative = gap_ba_profiles.clip(upper=0)
+        neg_hours = (negative < 0).sum()
+        neg_energy = -negative.sum()
+        if neg_energy.sum() > 0:
+            report = ', '.join(f'{ba}: {neg_hours[ba]} h / {neg_energy[ba]:,.0f} MWh'
+                               for ba in neg_energy[neg_energy > 0].sort_values(ascending=False).index)
+            logger.info(f"Negative gap hours by BA ({neg_energy.sum():,.0f} MWh total): {report}")
 
         if self.trim_negative_gap:
-            gap_ba_profiles.clip(lower=0, axis=1, inplace=True)
-            logger.info(f"Trimming negative gap values to 0.")
+            gap_ba_profiles = gap_ba_profiles.clip(lower=0)
+            logger.info(f"Trimmed negative gap values to 0, adding {neg_energy.sum():,.0f} MWh to the gap.")
 
-
+        self.gap_ba_profiles = gap_ba_profiles
         return gap_ba_profiles
+
+    def ba_transportation_profiles(self):
+        """
+        EIA-861 Transportation sales by BA (rail and transit), spread evenly over the year. Small, but without it
+        transportation load would be counted as commercial gap.
+        """
+        sales = EIA861(segment='Transportation', measure='Sales').data
+        sales = clean_861_sales(sales)
+        by_ba = sales.groupby('BA Code')['TRANSPORTATION_Sales_MWh'].sum()
+        index = hourly_index()
+        return pd.DataFrame({ba: np.full(len(index), mwh / len(index)) for ba, mwh in by_ba.items()}, index=index)
 
     def commercial_electric_gap_by_county(self):
         """
@@ -193,22 +233,28 @@ class CommercialGap(S3UtilitiesMixin, UnitsMixin, NamingMixin, GapPlottingMixin)
             ba_county_fracs = self.ba_county_fractions_from_cbecs()
 
         else:
-            logger.error(f'Cannot allocate gap profiles to counties with method {self.gap_allocation_method} - not supported.')
-            exit()
-
+            raise ValueError(f'Cannot allocate gap profiles to counties with method {self.gap_allocation_method} - not supported.')
 
         bas_to_drop = [ba for ba in ba_county_fracs.index.get_level_values('BA Code').unique() if ba not in gap_ba_profiles.columns]
-        logger.info(f"Dropping {', '.join(bas_to_drop)} from BA county areas")
-        ba_county_fracs.drop(bas_to_drop, level='BA Code', inplace=True)
+        if bas_to_drop:
+            logger.info(f"Dropping {', '.join(bas_to_drop)} from BA county fractions (no gap profile)")
+            ba_county_fracs = ba_county_fracs.drop(bas_to_drop, level='BA Code')
 
-        ba_county_gap_profiles_data = {}
-        for idx, row in ba_county_fracs.iterrows():
-            ba_county_gap_profiles_data[idx] = gap_ba_profiles[idx[0]].mul(row['fraction'])
+        # BAs with a gap but no county fractions would lose their gap energy - report it
+        bas_without_counties = [ba for ba in gap_ba_profiles.columns if ba not in ba_county_fracs.index.get_level_values('BA Code')]
+        if bas_without_counties:
+            lost = gap_ba_profiles[bas_without_counties].sum()
+            logger.warning(f"{len(bas_without_counties)} BAs have no county fractions; their gap ({lost.sum():,.0f} MWh) is not allocated: "
+                           + ', '.join(f'{ba} ({mwh:,.0f} MWh)' for ba, mwh in lost.items()))
 
-        ba_county_gap_profiles = pd.DataFrame(ba_county_gap_profiles_data)
-        # print(ba_county_gap_profiles)
-
-        county_gap_profiles = ba_county_gap_profiles.T.groupby(level=1).sum().T
+        # (hours x BA) @ (BA x county) allocation matrix
+        fractions = ba_county_fracs['fraction'].unstack(self.COUNTY_ID, fill_value=0.0)
+        frac_sums = fractions.sum(axis=1)
+        if not np.allclose(frac_sums, 1.0):
+            bad = frac_sums[~np.isclose(frac_sums, 1.0)]
+            raise ValueError(f'County fractions do not sum to 1 for BAs: {bad.to_dict()}')
+        allocated_bas = list(fractions.index)
+        county_gap_profiles = gap_ba_profiles[allocated_bas].dot(fractions)
 
         return county_gap_profiles
 
@@ -219,22 +265,6 @@ class CommercialGap(S3UtilitiesMixin, UnitsMixin, NamingMixin, GapPlottingMixin)
 
         # TODO
         return None
-
-    def plot_profiles_for_single_ba(self, ba_code):
-        # extract specified ba from component dfs
-
-        gap_ba_profiles = self.commercial_gap_by_ba()
-
-        total = self.total_ba_profiles[[ba_code]].rename(columns={ba_code: f'{ba_code} Total Reported BA Demand'})
-        ind = self.ind_ba_profiles[[ba_code]].rename(columns={ba_code: f'{ba_code} Industrial Profile (estimated)'})
-        res = self.res_ba_profiles[[ba_code]].rename(columns={ba_code: f'{ba_code} Residential (ResStock adjusted)'})
-        com = self.com_ba_profiles[[ba_code]].rename(columns={ba_code: f'{ba_code} ComStock Modeled'})
-        gap = gap_ba_profiles[[ba_code]].rename(columns={ba_code: f'{ba_code} Commercial Gap'})
-
-        df = pd.concat([total, ind, res, com, gap], axis=1)
-
-        self.plot_profiles(df, df.columns, f'{ba_code} Annual Hourly Profiles', self.output_dir)
-
 
     def load_all_com_bldgs(self):
         all_bldgs_path = f'truth_data/{self.truth_data_version}/StockE/all_bldgs_with_tracts_for_gap.parquet'
@@ -253,50 +283,56 @@ class CommercialGap(S3UtilitiesMixin, UnitsMixin, NamingMixin, GapPlottingMixin)
         logger.info("Adjusting 'general' building EUI based on state distribution of known-type buildings")
 
         EUI = self.col_name_to_eui(self.ANN_TOT_ELEC_KBTU)
-        cbecs_eui_by_type = cbecs_eui_by_type_and_div.groupby(self.CBECS_BLDG_TYPE)[EUI].sum().to_frame()
 
-        for state in df['state'].unique():
-            state_bldgs = df.loc[df['state'] == state]
-            by_type = state_bldgs.groupby(self.CBECS_BLDG_TYPE)['sqft'].sum().to_frame()
-            division = state_bldgs[self.CEN_DIV].unique()[0]
+        # buildings already carry division EUIs with national fills (see ba_county_fractions_from_cbecs),
+        # so the state average of known types is the floor-area-weighted mean of those EUIs
+        known = df[df[self.CBECS_BLDG_TYPE] != 'Other']
+        state_known = known.groupby('state').apply(lambda g: (g['sqft'] * g[EUI]).sum() / g['sqft'].sum())
 
-            # get all CBECS euis by type for census division
-            cbecs_euis_by_type_for_state = cbecs_eui_by_type_and_div.loc[cbecs_eui_by_type_and_div[self.CEN_DIV] == division]
-
-            # get all buildings not categorized 'Other'/'general'
-            by_type_filtered = by_type[by_type.index != 'Other']
-
-            # merge in CBECS EUIs for known types
-            by_type_filtered.reset_index(inplace=True)
-            by_type_filtered = pd.merge(by_type_filtered, cbecs_euis_by_type_for_state, how='left', on=self.CBECS_BLDG_TYPE)
-
-            # types in the buildings data might not be represented in the CBECS census division - in this case fill with national averages
-            national_fills = cbecs_eui_by_type.rename(columns={EUI: 'National EUI'}).reset_index()
-            by_type_filtered = pd.merge(by_type_filtered, national_fills, how='left', on=self.CBECS_BLDG_TYPE)
-            by_type_filtered[EUI] = by_type_filtered[EUI].fillna(by_type_filtered['National EUI'])
-            by_type_filtered.drop('National EUI', axis=1, inplace=True)
-
-            # calculate know building total energy and eui
-            by_type_filtered['total_electricity'] = by_type_filtered['sqft'].mul(by_type_filtered[EUI])
-
-            state_avg_known_eui = by_type_filtered['total_electricity'].sum() / by_type_filtered['sqft'].sum()
-            # print(f"{state_bldgs[self.STATE_NAME].unique()[0]} - old other EUI: {round(state_bldgs[state_bldgs[self.CBECS_BLDG_TYPE] == 'Other'][EUI].unique()[0], 3)} - new other EUI: {round(state_avg_known_eui,3)}")
-
-            # assign this to all buildings eui
-            filter = (df['state'] == state) & (df[self.CBECS_BLDG_TYPE] == 'Other')
-            df.loc[filter, EUI] = state_avg_known_eui
-
-            # update total electricity
-            df.loc[filter, self.ANN_TOT_ELEC_KBTU] = df.loc[filter, 'sqft'].mul(state_avg_known_eui)
+        is_other = df[self.CBECS_BLDG_TYPE] == 'Other'
+        df.loc[is_other, EUI] = df.loc[is_other, 'state'].map(state_known)
+        df.loc[is_other, self.ANN_TOT_ELEC_KBTU] = df.loc[is_other, 'sqft'] * df.loc[is_other, EUI]
 
         return df
+
+    def cbecs_electric_euis(self, min_respondents=5):
+        """
+        Weighted CBECS 2018 electricity EUI (kWh/ft2) by CBECS building type and census division, as the ratio of weighted sums
+        sum(w * kWh) / sum(w * ft2). Cells with fewer than `min_respondents` buildings use the type's national value.
+
+        Returns:
+            DataFrame with columns [CBECS_BLDG_TYPE, CEN_DIV, EUI], one row for every type x division combination.
+        """
+        EUI = self.col_name_to_eui(self.ANN_TOT_ELEC_KBTU)
+        cbecs_obj = CBECS(cbecs_year=2018, truth_data_version=self.truth_data_version, reload_from_csv=False)
+        cbecs = cbecs_obj.data.collect().to_pandas()
+        cbecs = cbecs[[self.CBECS_BLDG_TYPE, self.CEN_DIV, self.BLDG_WEIGHT, self.FLR_AREA, self.ANN_TOT_ELEC_KBTU]].copy()
+        cbecs[self.ANN_TOT_ELEC_KBTU] = cbecs[self.ANN_TOT_ELEC_KBTU].fillna(0.0)
+        cbecs['w_kwh'] = cbecs[self.BLDG_WEIGHT] * cbecs[self.ANN_TOT_ELEC_KBTU]
+        cbecs['w_sqft'] = cbecs[self.BLDG_WEIGHT] * cbecs[self.FLR_AREA]
+
+        national = cbecs.groupby(self.CBECS_BLDG_TYPE)[['w_kwh', 'w_sqft']].sum()
+        national = (national['w_kwh'] / national['w_sqft']).rename('national_eui')
+
+        cells = cbecs.groupby([self.CBECS_BLDG_TYPE, self.CEN_DIV]).agg(
+            w_kwh=('w_kwh', 'sum'), w_sqft=('w_sqft', 'sum'), n=('w_kwh', 'size'))
+        cells['cell_eui'] = cells['w_kwh'] / cells['w_sqft']
+
+        full = pd.MultiIndex.from_product([national.index, sorted(cbecs[self.CEN_DIV].dropna().unique())],
+                                          names=[self.CBECS_BLDG_TYPE, self.CEN_DIV])
+        euis = cells.reindex(full).join(national, on=self.CBECS_BLDG_TYPE)
+        use_cell = euis['n'].fillna(0) >= min_respondents
+        euis[EUI] = euis['cell_eui'].where(use_cell, euis['national_eui'])
+        logger.info(f'CBECS electric EUIs: {int((~use_cell).sum())} of {len(euis)} type/division cells use the national value '
+                    f'(fewer than {min_respondents} respondents).')
+        return euis[[EUI]].reset_index()
 
     def ba_county_fractions_from_cbecs(self):
         """
         Estimates the total annual commercial building electricity energy by county by using StockE total buildings by tract and type, and the mean electric energy intenstiy by building type from CBECS.
         """
 
-        processed_filename = 'gap_county_fractions_from_CBECS.parquet'
+        processed_filename = f'gap_county_fractions_from_CBECS_{self.comstock_version}.parquet'
         processed_path = os.path.join(self.processed_dir, processed_filename)
         if self.reload_from_saved:
             if os.path.exists(processed_path):
@@ -360,13 +396,6 @@ class CommercialGap(S3UtilitiesMixin, UnitsMixin, NamingMixin, GapPlottingMixin)
         state_table = state_table.rename(columns={'State': self.STATE_NAME, 'State Code': self.STATE_ABBRV})
         state_table['FIPS Code'] = state_table['FIPS Code'].astype(str).str.zfill(2)
 
-        # get EIA commercial sales by state and division - only need this for comparison chart
-        eia_data = EIA861(type='Annual', segment='Commercial', measure='Sales').data
-        eia_data = eia_data[eia_data['Part'] != 'C']
-        eia_data = eia_data.rename(columns={'State': self.STATE_ABBRV})
-        eia_data = pd.merge(eia_data, state_table, how='left', on=self.STATE_ABBRV)
-        eia_data = eia_data.groupby([self.STATE_ABBRV, 'Division', 'FIPS Code'])['COMMERCIAL_Sales_MWh'].sum()
-
         # load all buildings
         all_bldgs = self.load_all_com_bldgs()
         all_bldgs['FIPS Code'] = all_bldgs['state'].str[1:3]
@@ -377,19 +406,25 @@ class CommercialGap(S3UtilitiesMixin, UnitsMixin, NamingMixin, GapPlottingMixin)
             'county': self.COUNTY_ID
             }, inplace=True)
         all_bldgs[self.CBECS_BLDG_TYPE] = all_bldgs['building_type'].map(type_map)
+        unmapped = all_bldgs[all_bldgs[self.CBECS_BLDG_TYPE].isna()]
+        if len(unmapped):
+            logger.warning(f"StockE building types with no CBECS mapping (excluded, {unmapped['sqft'].sum():,.0f} ft2): "
+                           f"{sorted(unmapped['building_type'].astype(str).unique())}")
+        missing_div = all_bldgs[all_bldgs[self.CEN_DIV].isna()]
+        if len(missing_div):
+            logger.warning(f"{len(missing_div)} StockE buildings have no census division (state FIPS not in the state table) and are excluded.")
 
-        # load CBECS
-        cbecs_obj = CBECS(cbecs_year=2018, truth_data_version=self.truth_data_version, reload_from_csv=False)
-        cbecs = cbecs_obj.data.collect().to_pandas()
-
-        # calculate energy intensities from CBECS
+        # weighted CBECS electric EUIs by type and division, national value where a cell is thin or empty
         EUI = self.col_name_to_eui(self.ANN_TOT_ELEC_KBTU)
-        cbecs_eui_by_type_and_div = cbecs.groupby([self.CBECS_BLDG_TYPE, self.CEN_DIV])[EUI].agg('mean').to_frame()
-        cbecs_eui_by_type_and_div.reset_index(inplace=True)
+        cbecs_eui_by_type_and_div = self.cbecs_electric_euis()
 
         # merge cbecs EUIs by type and division into all buildings
         all_bldgs = pd.merge(all_bldgs, cbecs_eui_by_type_and_div, how='left', on=[self.CBECS_BLDG_TYPE, self.CEN_DIV])
         all_bldgs[self.ANN_TOT_ELEC_KBTU] = all_bldgs[EUI].mul(all_bldgs['sqft'])
+        no_eui = all_bldgs[self.CBECS_BLDG_TYPE].notna() & all_bldgs[self.CEN_DIV].notna() & all_bldgs[EUI].isna()
+        if no_eui.any():
+            raise ValueError(f'{int(no_eui.sum())} mapped StockE buildings have no CBECS EUI; types: '
+                             f"{sorted(all_bldgs.loc[no_eui, self.CBECS_BLDG_TYPE].unique())}")
 
         # correct EUI of 'general' type buildings
         all_bldgs = self.correct_cbecs_other_eui(all_bldgs, cbecs_eui_by_type_and_div)
@@ -400,9 +435,12 @@ class CommercialGap(S3UtilitiesMixin, UnitsMixin, NamingMixin, GapPlottingMixin)
         # TODO: compare state estimated totals against EIA 861 reported totals in log-log plot
 
         # merge BAs, Utility IDs onto buildings data
-        tract_utility_ba_map = CommercialProfile(comstock_version=self.comstock_version, allocation_method=self.com_allocation_method).tract_utility_ba_map()
+        tract_utility_ba_map = CommercialProfile(comstock_version=self.comstock_version, allocation_method=self.com_allocation_method,
+                                                 reload_from_saved=True).tract_utility_ba_map()
 
         all_bldgs = pd.merge(all_bldgs, tract_utility_ba_map, how='left', on=self.TRACT_ID)
+        # utilities serving more than one BA in a state: split the building's energy by customer share
+        all_bldgs[self.ANN_TOT_ELEC_KBTU] = all_bldgs[self.ANN_TOT_ELEC_KBTU] * all_bldgs['ba_share'].fillna(1.0)
 
         # some of the tracts don't map to a utility and/or a BA code - report out how much this is
         na_bas = all_bldgs[all_bldgs['BA Code'].isna()]
@@ -418,31 +456,33 @@ class CommercialGap(S3UtilitiesMixin, UnitsMixin, NamingMixin, GapPlottingMixin)
         all_bldgs = all_bldgs.dropna(subset='BA Code')
         # determine county ID
 
-        # remove comstock building types to get 'gap' total load
+        # remove StockE types that ComStock samples, to get the 'gap' buildings. Keys are StockE type names (see type_map);
+        # values are the ComStock types they are sampled as. Only office is mapped to all three office sizes.
         comstock_types = {
-            'full_service_restaurant': 'FullServiceRestaurant',
+            'office': 'SmallOffice/MediumOffice/LargeOffice',
             'restaurant': 'FullServiceRestaurant',
-            'office': 'LargeOffice',
-            'distribution': 'Warehouse',
-            'hotel': 'LargeHotel',
-            'model': 'SmallHotel',
             'qsr': 'QuickServiceRestaurant',
-            'small_office': 'SmallOffice',
-            'warehouse': 'Warehouse',
-            'strip_mall': 'RetailStripmall',
-            'small_hotel': 'SmallHotel',
             'retail': 'RetailStandalone',
-            'quick_service_restaurant': 'QuickServiceRestaurant',
-            'outpatient': 'Outpatient',
-            'medium_office': 'MediumOffice',
-            'large_office': 'LargeOffice',
-            'large_hotel': 'LargeHotel',
+            'strip_mall': 'RetailStripmall',
+            'hotel': 'LargeHotel',
+            'motel': 'SmallHotel',
             'hospital': 'Hospital',
+            'outpatient': 'Outpatient',
             'primary_school': 'PrimarySchool',
-            'secondary_school': 'SecondarySchool'
+            'secondary_school': 'SecondarySchool',
+            'warehouse': 'Warehouse',
+            'distribution': 'Warehouse',
+            'grocery': 'Grocery',
         }
+        not_stocke = [t for t in comstock_types if t not in type_map]
+        if not_stocke:
+            raise ValueError(f'ComStock type keys that are not StockE types: {not_stocke}')
 
-        gap_bldgs = all_bldgs[~all_bldgs['building_type'].isin(comstock_types.keys())]
+        # ComStock samples only grocery of at least 8,001 sqft (StockE drops smaller ones, mostly convenience stores),
+        # so smaller grocery stays in the gap
+        modeled = all_bldgs['building_type'].isin(comstock_types.keys())
+        small_grocery = (all_bldgs['building_type'] == 'grocery') & (all_bldgs['sqft'] < 8001)
+        gap_bldgs = all_bldgs[~modeled | small_grocery].dropna(subset=[self.ANN_TOT_ELEC_KBTU])
 
 
         # sum by BA
@@ -476,24 +516,29 @@ class CommercialGap(S3UtilitiesMixin, UnitsMixin, NamingMixin, GapPlottingMixin)
         GAP = 'Reported Gap'
 
         # EIA 930 totals
-        ba_profiles = EIA930().data
-        total_930 = ba_profiles.sum().sum()
+        self.commercial_gap_by_ba()
+        total_930 = self.total_ba_profiles.sum().sum()
 
         reported_totals.at[TOTAL, 'value'] = total_930
 
-        # EIA 861 Sales
-        all_861 = EIA861(segment=['Industrial', 'Commercial', 'Residential'], measure='Sales').data
-        all_861 = all_861[all_861['Part'] != 'C']
-        # remove Alaska and Hawaii - don't have BAs to compare in gap
+        # EIA 861 Sales, same filters as the modeled components; remove Alaska and Hawaii - no BAs to compare in gap
+        all_861 = clean_861_sales(EIA861(segment=['Industrial', 'Commercial', 'Residential', 'Transportation'], measure='Sales').data)
         all_861 = all_861[(all_861['State'] != 'AK') & (all_861['State'] != 'HI')]
 
-        all_861_total = all_861[['INDUSTRIAL_Sales_MWh', 'COMMERCIAL_Sales_MWh', 'RESIDENTIAL_Sales_MWh']].sum(axis=0).to_frame()
+        all_861_total = all_861[['INDUSTRIAL_Sales_MWh', 'COMMERCIAL_Sales_MWh', 'RESIDENTIAL_Sales_MWh', 'TRANSPORTATION_Sales_MWh']].sum(axis=0)
 
-        reported_totals.at[IND, 'value'] = all_861_total.loc['INDUSTRIAL_Sales_MWh'][0]
-        reported_totals.at[COM, 'value'] = all_861_total.loc['COMMERCIAL_Sales_MWh'][0]
-        reported_totals.at[RES, 'value'] = all_861_total.loc['RESIDENTIAL_Sales_MWh'][0]
+        TRN = 'EIA861 Transportation'
+        LOSS = 'T&D Losses (EIA861)'
+        reported_totals.at[IND, 'value'] = all_861_total['INDUSTRIAL_Sales_MWh']
+        reported_totals.at[COM, 'value'] = all_861_total['COMMERCIAL_Sales_MWh']
+        reported_totals.at[RES, 'value'] = all_861_total['RESIDENTIAL_Sales_MWh']
+        reported_totals.at[TRN, 'value'] = all_861_total['TRANSPORTATION_Sales_MWh']
 
-        reported_totals.at[GAP, 'value'] = reported_totals.loc[TOTAL, 'value'] - (reported_totals.loc[IND, 'value'] + reported_totals.loc[COM, 'value'] + reported_totals.loc[RES, 'value'])
+        gap = self.commercial_gap_by_ba()
+        loss_total = self.loss_ba_profiles.sum().sum() if self.remove_losses else 0.0
+        reported_totals.at[LOSS, 'value'] = loss_total
+
+        reported_totals.at[GAP, 'value'] = reported_totals.loc[TOTAL, 'value'] - reported_totals.loc[[IND, COM, RES, TRN, LOSS], 'value'].sum()
 
         # modeled totals
         modeled_totals = pd.DataFrame()
@@ -501,30 +546,27 @@ class CommercialGap(S3UtilitiesMixin, UnitsMixin, NamingMixin, GapPlottingMixin)
         COM_M = 'ComStock Total'
         RES_M = 'ResStock Adjusted Total'
         IND_M = 'Industrial Estimated Total'
+        TRN_M = 'Transportation'
+        LOSS_M = 'T&D Losses'
         GAP_M = 'Commercial Gap'
         UGAP_M = 'Uncategorized Gap'
 
-        gap = self.commercial_gap_by_ba()
         gap_total = gap.sum().sum()
 
-        com_total = self.com_ba_profiles.sum().sum()
-        res_total = self.res_ba_profiles.sum().sum()
-        ind_total = self.ind_ba_profiles.sum().sum()
-
-        modeled_totals.at[COM_M, 'value'] = com_total
-        modeled_totals.at[RES_M, 'value'] = res_total
-        modeled_totals.at[IND_M, 'value'] = ind_total
+        modeled_totals.at[COM_M, 'value'] = self.com_ba_profiles.sum().sum()
+        modeled_totals.at[RES_M, 'value'] = self.res_ba_profiles.sum().sum()
+        modeled_totals.at[IND_M, 'value'] = self.ind_ba_profiles.sum().sum()
+        modeled_totals.at[TRN_M, 'value'] = self.trn_ba_profiles.sum().sum() if self.remove_losses else 0.0
+        modeled_totals.at[LOSS_M, 'value'] = loss_total
 
         modeled_totals.at[GAP_M, 'value'] = reported_totals.loc[COM, 'value'] - modeled_totals.loc[COM_M, 'value']
         modeled_totals.at[UGAP_M, 'value'] = gap_total - modeled_totals.loc[GAP_M, 'value']
 
-        reported_categories = [IND, RES, COM, GAP]
-        modeled_categories = [IND_M, RES_M, COM_M, GAP_M, UGAP_M]
+        reported_categories = [IND, RES, COM, TRN, LOSS, GAP]
+        modeled_categories = [IND_M, RES_M, COM_M, TRN_M, LOSS_M, GAP_M, UGAP_M]
 
-        # reported_values = reported_totals.loc[reported_categories, 'value']
-        # modeled_values = modeled_totals.loc[modeled_categories, 'value']
-        print(modeled_totals)
-        print(reported_totals)
+        self.annual_comparison = pd.concat([reported_totals, modeled_totals])
+        logger.info('Annual comparison (MWh):\n' + self.annual_comparison.round(0).to_string())
 
         # value: [bar color, text color]
         colors = {
@@ -534,6 +576,10 @@ class CommercialGap(S3UtilitiesMixin, UnitsMixin, NamingMixin, GapPlottingMixin)
             RES_M: ['purple','white'],
             COM: ['green','white'],
             COM_M: ['green','white'],
+            TRN: ['steelblue', 'white'],
+            TRN_M: ['steelblue', 'white'],
+            LOSS: ['saddlebrown', 'white'],
+            LOSS_M: ['saddlebrown', 'white'],
             GAP_M: ['lightgreen','black'],
             GAP: ['grey','black'],
             UGAP_M: ['grey','black']
@@ -579,11 +625,20 @@ class CommercialGap(S3UtilitiesMixin, UnitsMixin, NamingMixin, GapPlottingMixin)
         GAP = 'Reported Gap'
         REPORTED = [IND, RES, COM, GAP]
 
-        ba_profiles = EIA930().data
-        ba_profiles['month'] = ba_profiles.index.month
-        monthly_930_totals = ba_profiles.groupby('month').sum().sum(axis=1).to_frame().rename(columns={0: 'EIA930 Total MWh'})
+        gap = self.commercial_gap_by_ba()
+
+        def profiles_to_monthly_totals(df, name):
+            # hour-ending to hour-beginning so the midnight hour counts in the month it belongs to
+            df = df.shift(-1, freq='h').sum(axis=1).to_frame()
+            df['month'] = df.index.month
+            df_monthly = df.groupby('month').sum()
+            df_monthly.rename(columns={0: name}, inplace=True)
+            return df_monthly
+
+        monthly_930_totals = profiles_to_monthly_totals(self.total_ba_profiles, 'EIA930 Total MWh')
 
         all_861_monthly = EIA861(type='Monthly', segment=['Industrial', 'Commercial', 'Residential'], measure='Sales').data
+        all_861_monthly = all_861_monthly[~all_861_monthly['State'].isin(['AK', 'HI'])]
         all_861_monthly_total = all_861_monthly.groupby('Month')[['RESIDENTIAL_Sales_MWh', 'INDUSTRIAL_Sales_MWh', 'COMMERCIAL_Sales_MWh']].sum()
         all_861_monthly_total.index = all_861_monthly_total.index.astype(int)
 
@@ -595,34 +650,35 @@ class CommercialGap(S3UtilitiesMixin, UnitsMixin, NamingMixin, GapPlottingMixin)
             'EIA930 Total MWh': TOTAL
             }, inplace=True)
 
-        monthly_reported[GAP] = monthly_reported[TOTAL] - (monthly_reported[IND] + monthly_reported[COM] + monthly_reported[RES])
-        monthly_reported.fillna(0.0, inplace=True)
-
         # monthly modeled
         COM_M = 'ComStock Total'
         RES_M = 'ResStock Adjusted Total'
         IND_M = 'Industrial Estimated Total'
+        TRN_M = 'Transportation'
+        LOSS_M = 'T&D Losses'
         GAP_M = 'Commercial Gap'
         UGAP_M = 'Uncategorized Gap'
-        MODELED = [IND_M, RES_M, COM_M, GAP_M, UGAP_M]
+        MODELED = [IND_M, RES_M, COM_M, TRN_M, LOSS_M, GAP_M, UGAP_M]
 
-        def profiles_to_monthly_totals(df, name):
-            df = df.shift(-1, freq='h').sum(axis=1).to_frame()
-            df['month'] = df.index.month
-            df_monthly = df.groupby('month').sum()
-            df_monthly.rename(columns={0: name}, inplace=True)
-            return df_monthly
-
+        zero = pd.DataFrame(0.0, index=self.total_ba_profiles.index, columns=['none'])
         modeled_monthly = pd.concat([
             profiles_to_monthly_totals(self.com_ba_profiles, COM_M),
             profiles_to_monthly_totals(self.res_ba_profiles, RES_M),
             profiles_to_monthly_totals(self.ind_ba_profiles, IND_M),
+            profiles_to_monthly_totals(self.trn_ba_profiles if self.remove_losses else zero, TRN_M),
+            profiles_to_monthly_totals(self.loss_ba_profiles if self.remove_losses else zero, LOSS_M),
         ], axis=1)
+
+        # reported: the remainder after the sector sales also takes out the transportation and loss estimates
+        monthly_reported[GAP] = monthly_reported[TOTAL] - (monthly_reported[IND] + monthly_reported[COM] + monthly_reported[RES]
+                                                           + modeled_monthly[TRN_M] + modeled_monthly[LOSS_M])
+        monthly_reported.fillna(0.0, inplace=True)
 
         modeled_monthly.reset_index(names='Month', inplace=True)
         modeled_monthly = modeled_monthly.merge(monthly_reported[[TOTAL, COM]], left_on='Month', right_index=True)
         modeled_monthly[GAP_M] = modeled_monthly[COM] - modeled_monthly[COM_M]
-        modeled_monthly[UGAP_M] = modeled_monthly[TOTAL] - (modeled_monthly[COM_M] + modeled_monthly[RES_M] + modeled_monthly[IND_M] + modeled_monthly[GAP_M])
+        modeled_monthly[UGAP_M] = modeled_monthly[TOTAL] - modeled_monthly[[COM_M, RES_M, IND_M, TRN_M, LOSS_M, GAP_M]].sum(axis=1)
+        self.monthly_comparison = modeled_monthly
         modeled_monthly['Month Name'] = modeled_monthly['Month'].apply(lambda x: pd.to_datetime(str(x), format='%m').strftime('%b'))
 
 
@@ -631,7 +687,7 @@ class CommercialGap(S3UtilitiesMixin, UnitsMixin, NamingMixin, GapPlottingMixin)
         x = np.arange(len(monthly_reported.index))
 
         colors = dict(zip(REPORTED, ['orange', 'purple', 'green', 'grey']))
-        colors.update(dict(zip(MODELED, ['orange', 'purple', 'green', 'lightgreen', 'grey'])))
+        colors.update(dict(zip(MODELED, ['orange', 'purple', 'green', 'steelblue', 'saddlebrown', 'lightgreen', 'grey'])))
 
         btm_rep = np.zeros(len(monthly_reported.index))
         for col in REPORTED:
@@ -725,13 +781,12 @@ class CommercialGap(S3UtilitiesMixin, UnitsMixin, NamingMixin, GapPlottingMixin)
             fig, ax = plt.subplots(2, 2, figsize=(14, 10))
             ax = ax.flatten()
 
-            stacks = ['Industrial', 'ResStock', 'ComStock', 'Other Commercial + Uncategorized']
+            stacks = ['T&D Losses + Transportation', 'Industrial', 'ResStock', 'ComStock', 'Other Commercial + Uncategorized']
             color_list = [colors[x] for x in stacks]
             data_to_stack = df[stacks]
             data_to_line = df[['EIA 930 Total']]
 
             max_val = data_to_line.loc[data_to_line.index.floor('D').isin([pd.to_datetime(v) for v in dates.values()])].values.max()
-            print(max_val)
 
             for i, (season, date) in enumerate(dates.items()):
                 day_data = data_to_stack.loc[date].copy()
@@ -756,8 +811,8 @@ class CommercialGap(S3UtilitiesMixin, UnitsMixin, NamingMixin, GapPlottingMixin)
 
         if aggregation_type == 'BA':
 
-            total_profiles = EIA930().data
             gap_profile = self.commercial_gap_by_ba()
+            total_profiles = self.total_ba_profiles
             com_profile = self.com_ba_profiles
             res_profile = self.res_ba_profiles
             ind_profile = self.ind_ba_profiles
@@ -780,6 +835,10 @@ class CommercialGap(S3UtilitiesMixin, UnitsMixin, NamingMixin, GapPlottingMixin)
                 com_data = com_profile[[key]].copy()
                 res_data = res_profile[[key]].copy()
                 ind_data = ind_profile[[key]].copy()
+                if self.remove_losses:
+                    other_data = self.loss_ba_profiles[[key]] + self.trn_ba_profiles[[key]]
+                else:
+                    other_data = pd.DataFrame(0.0, index=total_data.index, columns=[key])
 
                 # combine into single dataframe
                 df = pd.concat([
@@ -787,7 +846,8 @@ class CommercialGap(S3UtilitiesMixin, UnitsMixin, NamingMixin, GapPlottingMixin)
                     gap_data,
                     com_data,
                     res_data,
-                    ind_data
+                    ind_data,
+                    other_data,
                 ], axis=1)
 
                 df.columns = [
@@ -795,7 +855,8 @@ class CommercialGap(S3UtilitiesMixin, UnitsMixin, NamingMixin, GapPlottingMixin)
                     'Other Commercial + Uncategorized',
                     'ComStock',
                     'ResStock',
-                    'Industrial'
+                    'Industrial',
+                    'T&D Losses + Transportation',
                 ]
 
                 # plot for each season
@@ -804,7 +865,8 @@ class CommercialGap(S3UtilitiesMixin, UnitsMixin, NamingMixin, GapPlottingMixin)
                     'Other Commercial + Uncategorized': 'grey',
                     'ComStock': 'green',
                     'ResStock': 'purple',
-                    'Industrial': 'orange'
+                    'Industrial': 'orange',
+                    'T&D Losses + Transportation': 'saddlebrown',
                 }
 
                 fig_name = f'{key} {aggregation_type} Profiles.png'

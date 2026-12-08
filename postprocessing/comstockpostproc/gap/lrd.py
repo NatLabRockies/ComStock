@@ -45,8 +45,7 @@ class LoadResearchData(S3UtilitiesMixin):
         if isinstance(utility_name, str) and (utility_name in UTIL_NAMES):
             self.utility_name = utility_name
         else:
-            logger.error(f"{utility_name} not a recognized utility name. Options are: {','.join(UTIL_NAMES)}.")
-            exit()
+            raise ValueError(f"{utility_name} not a recognized utility name. Options are: {','.join(UTIL_NAMES)}.")
         
         current_dir = os.path.dirname(os.path.abspath(__file__))
         self.truth_data_dir = os.path.join(current_dir, '..', '..', 'truth_data', self.truth_data_version)

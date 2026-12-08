@@ -14,10 +14,8 @@ def test_eia930_data():
     print(data)
     
 def test_bad_year():
-    with pytest.raises(SystemExit) as e:
-        data = comstockpostproc.gap.eia930.EIA930(year=2023)
-    assert e.type == SystemExit
-    assert e.value.code == 1
+    with pytest.raises(ValueError, match='Full EIA-930 data not available'):
+        comstockpostproc.gap.eia930.EIA930(year=2023)
 
 # def test_reload(caplog):
 #     caplog.set_level(logging.INFO)

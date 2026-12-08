@@ -25,7 +25,45 @@ FILE_DICT = {
     2023: 'sales_ult_cust_2023.xlsx'
 }
 
-TYPES = ['Annual', 'Monthly', 'Short']
+TYPES = ['Annual', 'Monthly', 'Short', 'Meters', 'Operational']
+
+# EIA-861 BA codes that the EIA-930 profiles (as processed in eia930.py) report under a different code.
+# 861 codes with no 930 profile and no mapping are dropped by the gap calculation (logged there):
+#   SEC  - active BA, but not in the processed 930 regions, so its demand isn't in any 930 total either
+#   OVEC - separate BA until its Dec 2018 retirement into PJM; 2018 demand is not in the PJM profile
+#   NBSO, AMPL, CEA, HECO - outside the lower-48 930 BAs
+BA_861_TO_930 = {
+    'CPLW': 'CPLE',  # eia930.py combines CPLW into CPLE
+    'SEPA': 'SOCO',  # generation-only BA; its two retail utilities (GA) are inside Southern Company's area
+}
+
+
+def map_861_ba_to_930(ba_codes):
+    """Map a Series of EIA-861 BA codes onto the BA codes used for the EIA-930 demand profiles."""
+    return ba_codes.replace(BA_861_TO_930)
+
+
+def clean_861_sales(df):
+    """
+    Filter EIA-861 Sales to Ultimate Customers rows so each kWh of sales is counted once. Used for every
+    component so they all describe the same population:
+        - Part C rows are dropped. In retail-choice states the same kWh is reported twice: once by the
+          energy supplier (Part B, energy-only) and once by the delivery utility (Part C, delivery-only).
+        - 'Behind the Meter' rows are third-party on-site generation sales, not grid load.
+    Utility Number 99999 rows are kept: they are EIA's state adjustments and carry a BA code. The Part B
+    adjustments reconcile marketer sales to the delivery utilities' customer classes (in 2018, Part B
+    including 99999 equals Part C for every state, BA and sector; PJM industrial has 80 TWh of them).
+    BA codes are mapped onto the EIA-930 codes.
+    """
+    mask = pd.Series(True, index=df.index)
+    if 'Part' in df.columns:
+        mask &= df['Part'] != 'C'
+    if 'Ownership' in df.columns:
+        mask &= df['Ownership'] != 'Behind the Meter'
+    df = df.loc[mask].copy()
+    if 'BA Code' in df.columns:
+        df['BA Code'] = map_861_ba_to_930(df['BA Code'])
+    return df
 SEGMENTS = ['Commercial', 'Residential', 'Industrial', 'Transportation', 'Total']
 MEASURES = ['Revenues', 'Sales', 'Customers']
 
@@ -62,8 +100,7 @@ class EIA861(NamingMixin, S3UtilitiesMixin):
             self.segment = segment
             segment_str = '_'.join(segment)
         else:
-            logger.error(f"Segment input should be 'All' or one of {SEGMENTS}. Received: {segment}.")
-            exit()
+            raise ValueError(f"Segment input should be 'All' or one of {SEGMENTS}. Received: {segment}.")
 
         measure_str = measure
         if measure == 'All':
@@ -74,8 +111,7 @@ class EIA861(NamingMixin, S3UtilitiesMixin):
             self.measure = measure
             measure_str = '_'.join(measure)
         else:
-            logger.error(f"Measure input should be 'All' or any of {MEASURES}. Received: {measure}.")
-            exit()
+            raise ValueError(f"Measure input should be 'All' or any of {MEASURES}. Received: {measure}.")
 
         self.processed_filename = f'eia861_{self.type}_{self.year}_{segment_str}_{measure_str}.csv'
 
@@ -128,8 +164,7 @@ class EIA861(NamingMixin, S3UtilitiesMixin):
             self.download_truth_data_file(s3_file_path)
             self.data = self.process_meters_data(os.path.join(self.truth_data_dir, truth_data_filename))
         else:
-            logger.error(f'Type argument value {self.type} not supported')
-            exit()
+            raise ValueError(f'Type argument value {self.type} not supported')
         
     def rename_columns(self, df):
         new_cols = []
@@ -222,8 +257,10 @@ class EIA861(NamingMixin, S3UtilitiesMixin):
             if self.measure != 'All':
                 data_cols = [col for col in data_cols if any(part in col for part in self.measure)]
             
-            totals = totals[['Year', 'Month', 'State'] + data_cols]
+            totals = totals[['Year', 'Month', 'State'] + data_cols].copy()
             totals[data_cols] = totals[data_cols].fillna(0.0)
+            totals['Year'] = pd.to_numeric(totals['Year']).astype(int)
+            totals['Month'] = pd.to_numeric(totals['Month']).astype(int)
 
             totals.reset_index(drop=True, inplace=True)
 

@@ -87,8 +87,7 @@ class BAGeography(S3UtilitiesMixin):
                 for obj in bucket.objects.filter(Prefix=s3_files_path):
                     bucket.download_file(obj.key, os.path.join(local_path, os.path.basename(obj.key)))
             except:
-                logger.error(f'Error downloading files at {shapefile_name}')
-                exit(code=1)
+                raise RuntimeError(f'Error downloading files at {shapefile_name}')
 
     def load_shapefile_df(self, shapefile_name):
         local_path = os.path.join(self.truth_data_dir, shapefile_name, shapefile_name + '.shp')
@@ -109,8 +108,7 @@ class BAGeography(S3UtilitiesMixin):
             bucket_name = 'eulp'
             self.s3_client.download_file(bucket_name, s3_file_path, local_path)
         except:
-            logger.error(f'Error downloading structures file {file_name}')
-            exit(code=1)
+            raise RuntimeError(f'Error downloading structures file {file_name}')
 
     def load_structures_parquet(self, dir_name, file_name):
         local_path = os.path.join(self.truth_data_dir, 'structures', file_name)

@@ -7,8 +7,8 @@ import matplotlib.dates as mdates
 from sklearn.metrics import mean_absolute_error, mean_squared_error, r2_score
 from sklearn.linear_model import LinearRegression
 from sklearn.ensemble import HistGradientBoostingRegressor
-from sklearn.model_selection import train_test_split
-from comstockpostproc.gap.eia861 import EIA861
+from comstockpostproc.gap.eia861 import EIA861, clean_861_sales
+from comstockpostproc.gap.clock import hourly_index
 from comstockpostproc.gap.lrd import LoadResearchData
 
 logging.basicConfig(level=logging.INFO)
@@ -23,22 +23,23 @@ MAJ_HOLIDAYS = [
 ]
 
 class IndustrialProfile():
-    def __init__(self, truth_data_version='v01', reload_from_saved=True, save_processed=True, basis_lrd_name='First Energy PA'):
+    def __init__(self, truth_data_version='v01', reload_from_saved=True, save_processed=True, basis_lrd_name='First Energy PA', validation_plots=False):
         """
         A class to produce estimated industrial electrical load profiles by Balancing Authority
             Parameters:
-                project_filename (String): filename to save or load profiles from
-                lrd_name (String): name of LRD source to generate Industrial Profiles from 
+                basis_lrd_name (String): name of LRD source to generate Industrial Profiles from
+                validation_plots (Bool): plot the model against the source, AES Ohio and PG&E LRD when profiles are generated
         """
 
         self.truth_data_version = truth_data_version
         self.basis_lrd_name = basis_lrd_name
         self.reload_from_saved = reload_from_saved
         self.save_processed = save_processed
+        self.validation_plots = validation_plots
         current_dir = os.path.dirname(os.path.abspath(__file__))
         self.truth_data_dir = os.path.join(current_dir, '..','..','truth_data', self.truth_data_version)
         self.processed_dir = os.path.join(self.truth_data_dir, 'gap_processed')
-        self.processed_filename = 'ba_ind_profiles.csv'
+        self.processed_filename = f"ba_ind_profiles_lrd_{self.basis_lrd_name.replace(' ', '_').replace('&', 'and')}.csv"
         self.processed_path = os.path.join(self.processed_dir, self.processed_filename)
         self.output_dir = os.path.join(current_dir, 'output')
 
@@ -61,18 +62,21 @@ class IndustrialProfile():
             Returns:
                 df (DataFrame) Dataframe with 'hour', 'cos_hour' and 'wknd_or_maj_hol' columns added.
         """
+        # calendar features from the hour-beginning time, so the hour ending at midnight belongs to the day it ends
+        hb = df.index - pd.Timedelta(hours=1)
+
         # hour of day
-        df['hour'] = df.index.hour
+        df['hour'] = hb.hour
 
         # day of week
-        df['dow'] = df.index.weekday
+        df['dow'] = hb.weekday
 
         # cos of hour
         df['cos_hour'] = np.cos(2 * np.pi * df['hour'] / 24)
 
         # weekend or major holiday
-        wknd = df.index.weekday.isin([5,6]).astype(int)
-        hol = df.index.to_series().apply(lambda x: 1 if x.strftime('%Y-%m-%d') in MAJ_HOLIDAYS else 0).to_numpy()
+        wknd = hb.weekday.isin([5, 6]).astype(int)
+        hol = hb.strftime('%Y-%m-%d').isin(MAJ_HOLIDAYS).astype(int)
         df['wknd_or_maj_hol'] = wknd | hol
 
         self.model_parameters = ['hour', 'dow', 'wknd_or_maj_hol', 'cos_hour']
@@ -108,13 +112,12 @@ class IndustrialProfile():
                 model (HIstGradiantBoostingRegressor): Regression model
         """
 
+        # trained on the whole year: there is no hold-out, so fit statistics from apply_regression on this data are in-sample
         X = df[self.model_parameters]
         Y = df['target']
 
-        X_train, X_test, y_train, y_test = train_test_split(X, Y, test_size=1, random_state=42)
-
-        model = HistGradientBoostingRegressor(max_iter=500)
-        model.fit(X_train, y_train)
+        model = HistGradientBoostingRegressor(max_iter=500, random_state=42)
+        model.fit(X, Y)
 
         return model
     
@@ -163,20 +166,39 @@ class IndustrialProfile():
         ind_lrd_unit = self.add_model_parameters(ind_lrd_unit)
         model = self.create_hgbr_model(ind_lrd_unit)
 
-        # test model
-        ind_lrd_unit_out = self.apply_regression(ind_lrd_unit, model)
+        # in-sample fit on the source LRD
+        self.apply_regression(ind_lrd_unit, model)
+        logger.info(f'Industrial model in-sample fit on {self.basis_lrd_name}: R2 {self.r_sq:.3f}')
+
+        if self.validation_plots:
+            self.plot_validation(ind_lrd_unit, model)
+
+        # load total industrial sales by BA from EIA 861 (same filters and BA crosswalk as the other components)
+        ind_sales = clean_861_sales(EIA861(segment='Industrial', measure='Sales').data)
+        ind_ba_sales = ind_sales.groupby('BA Code')['INDUSTRIAL_Sales_MWh'].sum()
+
+        # unitized profile for the gap year, renormalized so each BA's annual total equals its EIA-861 sales
+        features = self.add_model_parameters(pd.DataFrame(index=hourly_index()))
+        unitized = model.predict(features[self.model_parameters])
+        unitized = unitized / unitized.sum()
+
+        ba_ind_profiles = pd.DataFrame(np.outer(unitized, ind_ba_sales.to_numpy()),
+                                       index=features.index, columns=ind_ba_sales.index)
+        ba_ind_profiles.columns.name = None
+
+        if self.save_processed:
+            ba_ind_profiles.to_csv(self.processed_path)
         
-        # TODO: run regression and plot days
-        # TODO: compare to other LRD - AES Ohio, PG&E
+        return ba_ind_profiles
 
-        # plot regression against source LRD
-        self.run_regression_and_plot_sample_weeks(ind_lrd_unit_out, model, 'First Energy PA Industrial Load')
+    def plot_validation(self, ind_lrd_unit, model):
+        """Plot the model against the source LRD and the AES Ohio and PG&E LRD (also loads those datasets)."""
+        self.run_regression_and_plot_sample_weeks(self.apply_regression(ind_lrd_unit, model), model, f'{self.basis_lrd_name} Industrial Load')
 
-        # compare to other LRD
         aes_ohio_lrd = LoadResearchData(utility_name='AES Ohio').data
         aes_ohio_ind = aes_ohio_lrd['Industrial'].to_frame()
         aes_ohio_ind_unit = aes_ohio_ind.div(aes_ohio_ind.sum(axis=0), axis=1)
-        aes_ohio_ind_unit.rename(columns={'Industrial':'target'}, inplace=True)
+        aes_ohio_ind_unit.rename(columns={'Industrial': 'target'}, inplace=True)
         aes_ohio_ind_unit_out = self.apply_regression(aes_ohio_ind_unit, model)
         self.run_regression_and_plot_sample_weeks(aes_ohio_ind_unit_out, model, 'AES Ohio Industrial Load')
 
@@ -185,28 +207,6 @@ class IndustrialProfile():
         pge_unit['target'] = pge_unit.mean(axis=1)
         pge_unit_out = self.apply_regression(pge_unit, model)
         self.run_regression_and_plot_sample_weeks(pge_unit_out, model, 'PG&E Industrial Load')
-
-        # load total industrial sales by BA from EIA 861
-        ind_sales = EIA861(segment='Industrial', measure='Sales').data
-        ind_sales = ind_sales[ind_sales['Part'] != 'C']
-        ind_ba_sales = ind_sales.groupby('BA Code')['INDUSTRIAL_Sales_MWh'].sum()
-
-        # create dataframe of BA profiles
-        dt_index = pd.date_range(start='2018-01-01 01:00:00', end='2019-01-01 00:00:00', freq='h')
-        ba_ind_profiles = pd.DataFrame(index=dt_index)
-        ba_ind_profiles = self.add_model_parameters(ba_ind_profiles)
-        ba_ind_profiles['unitized_load'] = model.predict(ba_ind_profiles[self.model_parameters])
-
-        # apply unitized profile to total BA Sales
-        for idx, val in ind_ba_sales.items():
-            ba_ind_profiles[idx] = ba_ind_profiles['unitized_load'] * val
-        
-        ba_ind_profiles.drop(self.model_parameters + ['unitized_load'], axis=1, inplace=True)
-
-        if self.save_processed:
-            ba_ind_profiles.to_csv(self.processed_path)
-        
-        return ba_ind_profiles
 
     def run_regression_and_plot_sample_weeks(self, lrd_df, model, name):
         """
