@@ -217,6 +217,13 @@ def test_unknown_option_in_the_lookup_file_is_an_error(present_lookup):
         drv.add_lookup_rows(present_lookup, 5)
 
 
+def test_repository_lookup_file_has_the_rows_of_the_default_n():
+    # A sample drawn with the default N must run with the lookup file of the same commit.
+    assert drv.missing_lookup_rows(LOOKUP_FILE, drv.DEFAULT_N) == {'building_area': [], 'window_wall_ratio': []}
+    for parameter in drv.PARAMETERS:
+        assert drv.read_lookup_options(LOOKUP_FILE, parameter)[:len(present_options(parameter))] == present_options(parameter)
+
+
 # ---------------------------------------------------------------------------------------------
 # The draw
 # ---------------------------------------------------------------------------------------------
