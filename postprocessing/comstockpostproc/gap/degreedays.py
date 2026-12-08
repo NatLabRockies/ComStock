@@ -1,22 +1,25 @@
 import os
 import re
-import csv
-import boto3
 import logging
-import botocore
-import pandas as pd
 from datetime import datetime
-from collections import defaultdict
+
+import boto3
+import botocore
+import polars as pl
+
 from comstockpostproc.s3_utilities_mixin import S3UtilitiesMixin
+from comstockpostproc.gap.cache import load_or_build
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
 
 YEARS = list(range(2013, 2024))
 FREQS = ['Daily', 'Monthly']
+STATE_LINE = re.compile(r"^(\s[A-Z]+(?:\s?[A-Z]+)*)(?:\s{1,})(.*)$")
+
 
 class DegreeDays(S3UtilitiesMixin):
-    def __init__(self, truth_data_version='v01', freq='Daily', year='All', reload_from_csv=True):
+    def __init__(self, truth_data_version='v01', freq='Daily', year='All', reload_from_saved=True):
         """
         A class to process state population-weighted degree-day information.
 
@@ -26,198 +29,111 @@ class DegreeDays(S3UtilitiesMixin):
                 Daily population-weighted degree-days from https://ftp.cpc.ncep.noaa.gov/htdocs/degree_days/weighted/daily_data/
                 Monthly population-weighted degree-days from https://ftp.cpc.ncep.noaa.gov/htdocs/products/analysis_monitoring/cdus/degree_days/archives/Heating%20degree%20Days/monthly%20states/
             year (Int, List, String): year of data to return, from 2013 - 2023, or list of years in that range, or 'All' for all years
-        
+
         Attributes:
-            data (DataFrame): processed dataframe. 
-                Freq of 'Daily' will produce a dataframe with DateTime index at frequency 'day', with column headers as tuples of (state abbrev, 'cdd/hdd'). Only includes CONUS states and DC.
-                e.g.:
-
-                |                     |   ('AL', 'cdd') |   ('AR', 'cdd') |   ('AZ', 'cdd') |
-                |:--------------------|----------------:|----------------:|----------------:|
-                | 2013-01-01 00:00:00 |               0 |               0 |               0 |
-                | 2013-01-02 00:00:00 |               0 |               0 |               0 |
-                | 2013-01-03 00:00:00 |               0 |               0 |               0 |
-
-                
-                Freq of 'Monthly' will produce a dataframe with tuple of ('year', 'month') as index and cols of tuples of (state abbrev, 'cdd/hdd'). Includes all states and DC.
-                e.g.:
-
-                |            |     ('AL', 'cdd')    |     ('AK', 'cdd')   |    ('AZ', 'cdd')     |
-                |:-----------|---------------------:|--------------------:|---------------------:|
-                | (2013, 4)  |                  166 |                1122 |                   82 |
-                | (2013, 8)  |                    0 |                 216 |                    0 |
-                | (2013, 12) |                  541 |                1569 |                  495 |
+            data (polars.DataFrame): long frame, one row per state and period.
+                'Daily': columns ['date', 'state', 'cdd', 'hdd']; CONUS states and DC.
+                'Monthly': columns ['year', 'month', 'state', 'cdd', 'hdd'] ('Month Total' values); all states and DC.
         """
-
         self.truth_data_version = truth_data_version
+        if freq not in FREQS:
+            raise ValueError(f'Freq input should be one of {FREQS}. Received: {freq}.')
+        self.freq = freq
 
-        if freq in FREQS:
-            self.freq = freq
-        else:
-            logger.error(f"Freq input should be one of {FREQS}. Received: {freq}.")
-
-        self.reload_from_csv = reload_from_csv
         current_dir = os.path.dirname(os.path.abspath(__file__))
         self.truth_data_dir = os.path.join(current_dir, '..', '..', 'truth_data', self.truth_data_version)
         self.processed_dir = os.path.join(self.truth_data_dir, 'gap_processed')
-        self.output_dir = os.path.join(current_dir, 'output')
+        os.makedirs(self.processed_dir, exist_ok=True)
 
-        # make directories
-        for p in [self.truth_data_dir, self.processed_dir, self.output_dir]:
-            if not os.path.exists(p):
-                os.makedirs(p)
-
-        # initialize s3 client
         self.s3_client = boto3.client('s3', config=botocore.client.Config(max_pool_connections=50))
 
-        # process year input
-        year_str = year
         if year == 'All':
             self.year = YEARS
-        elif isinstance(year, int) & (year in YEARS):
+        elif isinstance(year, int) and year in YEARS:
             self.year = [year]
-        elif isinstance(year, list) & all(y in YEARS for y in year):
+        elif isinstance(year, list) and all(y in YEARS for y in year):
             self.year = year
-            year = [str(i) for i in year]
-            year_str = '_'.join(year)
         else:
-            logger.error(f"Year input should be 'All' or one or more of years in {YEARS}. Received: {year}.")
-    
-        self.processed_filename = f'pop-wtd_deg-days_{self.freq}_{year_str}.csv'
+            raise ValueError(f"Year input should be 'All' or one or more of years in {YEARS}. Received: {year}.")
 
-
-        if self.reload_from_csv:
-            processed_path = os.path.join(self.processed_dir, self.processed_filename)
-            if os.path.exists(processed_path):
-                logger.info('Reloading data from csv')
-                if self.freq == 'Daily':
-                    read_args = {'header': [0,1], 'index_col': 0, 'parse_dates':True}
-                else:
-                    read_args = {'header': [0,1], 'index_col': [0,1], 'skipinitialspace':True}
-
-                self.data = pd.read_csv(processed_path, **read_args)
-            else:
-                logger.warning(f'No procesesd data found for {self.processed_filename}. Processing from truth data.')
-                self.load_and_process_truth_data()
-        else:
-            self.load_and_process_truth_data()
-
+        year_str = year if not isinstance(year, list) else '_'.join(str(y) for y in year)
+        self.data = load_or_build(self.processed_dir, f'pop-wtd_deg-days_{self.freq}_{year_str}',
+                                  {'freq': freq, 'year': self.year}, self.load_and_process_truth_data, reload=reload_from_saved)
 
     def load_and_process_truth_data(self):
-        """
-        Loads data from local truth data or downloads from S3. Depending on 'freq' input, will process return daily or monthly population-weighted degree days by state.
-        """
+        """Loads data from local truth data or downloads from S3, then processes daily or monthly degree days by state."""
         if self.freq == 'Daily':
-            degree_days = pd.DataFrame()
+            return self.process_daily()
+        return self.process_monthly()
 
-            for y in self.year:
-                local_dir = os.path.join(self.truth_data_dir, f'{self.freq} degree days', str(y))
-                if not os.path.exists(local_dir):
-                    os.makedirs(local_dir)
-
-                year_data = pd.DataFrame()
-                for k, v in {'cdd':'Cooling', 'hdd':'Heating'}.items():
-                    file_name = f'StatesCONUS.{v}.txt'
-                    local_path = os.path.join(local_dir, file_name)
+    def process_daily(self):
+        frames = []
+        for y in self.year:
+            local_dir = os.path.join(self.truth_data_dir, f'{self.freq} degree days', str(y))
+            os.makedirs(local_dir, exist_ok=True)
+            by_kind = []
+            for k, v in {'cdd': 'Cooling', 'hdd': 'Heating'}.items():
+                file_name = f'StatesCONUS.{v}.txt'
+                local_path = os.path.join(local_dir, file_name)
+                if not os.path.exists(local_path):
+                    logger.info(f'downloading {y} state population-weighted daily degree-days from S3')
                     s3_file_path = f'truth_data/{self.truth_data_version}/degree days/daily population-weighted/{y}/{file_name}'
-                    if not os.path.exists(local_path):
-                        logger.info(f'downloading {y} state population-weighted daily degree-days from S3')
-                        bucket_name = 'eulp'
-                        try:
-                            self.s3_client.download_file(bucket_name, s3_file_path, local_path)
-                        except:
-                            logger.error(f'Could not download file from s3: {s3_file_path}')
+                    try:
+                        self.s3_client.download_file('eulp', s3_file_path, local_path)
+                    except Exception as e:
+                        raise RuntimeError(f'Could not download file from s3: {s3_file_path}') from e
+                df = pl.read_csv(local_path, separator='|', skip_rows=3, infer_schema_length=0)
+                by_kind.append(df.unpivot(index='Region', variable_name='date', value_name=k)
+                               .select(pl.col('date').str.to_date('%Y%m%d'), pl.col('Region').alias('state'),
+                                       pl.col(k).cast(pl.Float64)))
+            frames.append(by_kind[0].join(by_kind[1], on=['date', 'state'], how='full', coalesce=True))
+        return pl.concat(frames).select('date', 'state', 'cdd', 'hdd').sort('date', 'state')
 
-                    df = pd.read_csv(local_path, delimiter='|', skiprows=3, index_col='Region')
-                    df = df.T
-                    df.index = pd.to_datetime(df.index, format='%Y%m%d')
-                    df.columns = pd.MultiIndex.from_product([df.columns, [k]])
-                    year_data = pd.concat([year_data, df], axis=1)
+    def download_monthly(self, y, local_dir):
+        """Download a year's monthly files if the year folder is missing or empty."""
+        if any(os.path.isfile(os.path.join(local_dir, f)) for f in os.listdir(local_dir)):
+            return
+        bucket = boto3.resource('s3').Bucket('eulp')
+        for obj in bucket.objects.filter(Prefix=f'truth_data/{self.truth_data_version}/degree days/monthly population-weighted/{y}'):
+            local_file_path = os.path.join(local_dir, os.path.basename(obj.key))
+            if not os.path.exists(local_file_path):
+                logger.info(f'downloading {os.path.basename(obj.key)} from s3..')
+                try:
+                    bucket.download_file(obj.key, local_file_path)
+                except Exception as e:
+                    raise RuntimeError(f'Could not download file from s3: {obj.key}') from e
 
-                degree_days = pd.concat([degree_days, year_data], axis=0)
+    def process_monthly(self):
+        # these text files are column-formatted, not delimited; parse each state line with a regex and keep the
+        # 'Month Total' value (the first numeric column)
+        rows = []
+        for y in self.year:
+            local_dir = os.path.join(self.truth_data_dir, f'{self.freq} degree days', str(y))
+            os.makedirs(local_dir, exist_ok=True)
+            self.download_monthly(y, local_dir)
+            for f in sorted(os.listdir(local_dir)):
+                path = os.path.join(local_dir, f)
+                if not os.path.isfile(path):
+                    continue
+                month_str, mode = f.replace('.txt', '').split('_')[:2]
+                dd = 'cdd' if mode == 'Cooling' else 'hdd'
+                month = datetime.strptime(month_str, '%b %Y').month
+                with open(path, 'r') as infile:
+                    lines = infile.readlines()
+                for line in lines[15:66]:  # skip header information and regional totals
+                    if line.strip():
+                        match = STATE_LINE.match(line)
+                        if match:
+                            rows.append({'year': y, 'month': month, 'state_name': match.group(1).strip(),
+                                         'dd': dd, 'value': float(match.group(2).split()[0])})
 
-            logger.info(f'Saving processed data to {self.processed_dir}/{self.processed_filename}')
-            degree_days.to_csv(os.path.join(self.processed_dir, self.processed_filename))
+        df = pl.DataFrame(rows).pivot(on='dd', index=['year', 'month', 'state_name'], values='value')
 
-            self.data = degree_days
-
-        elif self.freq == 'Monthly':
-            # these text files are not delimited, but column-formatted, so parse with regex and organize as 
-            # dict of dicts with tuple keys, where {(year, month): {(state, hdd/cdd): value}}
-            # value is 'Month Total', i.e. the first numeric column
-
-            all_data = defaultdict(dict)
-
-            for y in self.year:
-                local_dir =  os.path.join(self.truth_data_dir, f'{self.freq} degree days', str(y))
-                if not os.path.exists(local_dir):
-                    os.makedirs(local_dir)
-
-                # download if the year folder is missing or empty
-                if not any(os.path.isfile(os.path.join(local_dir, f)) for f in os.listdir(local_dir)):
-                    # setup s3 resource
-                    s3_resource = boto3.resource('s3')
-                    bucket = s3_resource.Bucket('eulp')
-                    s3_files_path = f'truth_data/{self.truth_data_version}/degree days/monthly population-weighted/{y}'
-
-                    for obj in bucket.objects.filter(Prefix=s3_files_path):
-                        
-                        file_name = os.path.basename(obj.key)
-                        local_file_path = os.path.join(local_dir, file_name)
-
-                        if not os.path.exists(local_file_path):
-                            logger.info('downloading %s from s3..' % file_name)
-                            try:
-                                bucket.download_file(obj.key, local_file_path)
-                            except:
-                                raise RuntimeError(f'Could not download file from s3: {obj.key}')
-
-                # process downloaded files
-                files = [f for f in os.listdir(local_dir) if os.path.isfile(os.path.join(local_dir, f))]
-                for f in files:
-                    local_file_path = os.path.join(local_dir, f)
-
-                    # parse text file
-                    parsed_data = {}
-                    with open(local_file_path, 'r') as infile:
-                        file_info = f.split('_')
-                        mode = file_info[1].replace('.txt', '')
-                        if mode == 'Cooling':
-                            dd = 'cdd'
-                        else:
-                            dd = 'hdd'
-                        
-                        # read file
-                        lines = infile.readlines()
-
-                        # skip header information and regional totals
-                        data_lines = lines[15:66]
-                        month = datetime.strptime(file_info[0], '%b %Y').month
-
-                        for line in data_lines:
-                            if line.strip():
-                                # state names in all caps, may include one space, e.g. 'NEW YORK'
-                                # names separated by values by at least one space
-                                match = re.match(r"^(\s[A-Z]+(?:\s?[A-Z]+)*)(?:\s{1,})(.*)$", line)
-                                if match:
-                                    state_name = match.group(1).strip()
-                                    values = match.group(2).split() # all values, we only want first
-                                    parsed_data[(state_name, dd)] = values[0]
-
-                    all_data[(y, month)].update(parsed_data)
-
-            # parsed values are strings; make them numeric so a fresh run matches a reload from the saved csv
-            df = pd.DataFrame.from_dict(all_data, orient='index').apply(pd.to_numeric)
-            df.index.set_names(['year', 'month'], inplace=True)
-
-            # rename col labels to state abbrevs
-            state_labels = self.read_delimited_truth_data_file_from_S3(f'truth_data/{self.truth_data_version}/national_state2020.txt', '|')
-            state_labels['name_upper'] = state_labels['STATE_NAME'].str.upper().str.replace('DISTRICT OF', 'DISTRCT')
-            name_abbrev_map = dict(zip(state_labels['name_upper'], state_labels['STATE']))
-
-            df.rename(columns=name_abbrev_map, level=0, inplace=True)
-
-            logger.info(f'Saving processed data to {self.processed_dir}/{self.processed_filename}')
-            df.to_csv(os.path.join(self.processed_dir, self.processed_filename))
-            
-            self.data = df
+        # state names to abbreviations
+        names = pl.read_csv(self.download_truth_data_file(f'truth_data/{self.truth_data_version}/national_state2020.txt'),
+                            separator='|', infer_schema_length=0)
+        names = names.select(pl.col('STATE_NAME').str.to_uppercase().str.replace('DISTRICT OF', 'DISTRCT').alias('state_name'),
+                             pl.col('STATE').alias('state'))
+        df = df.join(names, on='state_name', how='left').with_columns(pl.col('state').fill_null(pl.col('state_name')))
+        return (df.select(pl.col('year', 'month').cast(pl.Int64), 'state', pl.col('cdd', 'hdd').cast(pl.Float64))
+                .sort('year', 'month', 'state'))

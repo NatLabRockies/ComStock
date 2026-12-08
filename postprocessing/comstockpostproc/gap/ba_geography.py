@@ -175,7 +175,7 @@ class BAGeography(S3UtilitiesMixin):
         eia_by_state = eia_by_state.astype({'ID': int})
 
         # load EIA 861 sales
-        sales = EIA861(type='Annual', segment=['Commercial', 'Residential', 'Industrial'], measure='Customers').data
+        sales = EIA861(type='Annual', segment=['Commercial', 'Residential', 'Industrial'], measure='Customers').data.to_pandas()
         logger.info(f'Loaded annual EIA861 Sales to Ultimate Consumers Com/Res/Ind Customers with {len(sales.index)} rows')
 
         part_mask = sales['Part'] != 'C'
@@ -196,7 +196,7 @@ class BAGeography(S3UtilitiesMixin):
         logger.info(f'{len(sales.index)} Sales to Ultimate Consumers rows remain')
 
         # load EIA 861 short form
-        short = EIA861(type='Short').data
+        short = EIA861(type='Short').data.to_pandas()
         logger.info(f'Loaded EIA 861 Short Form data with {len(short.index)} rows')
       
         na_mask = short['Total Customers'].notna()
@@ -478,6 +478,20 @@ class BAGeography(S3UtilitiesMixin):
         data = self.balancing_authority_territories_data()
         map = data.explore(column='BA Code', cmap='prism')
         map.save(os.path.join(self.output_dir, f'{name}.html'))
+
+    def bldg_areas_long(self, occ_class):
+        """
+        Structures floor area of one occupancy class ('All Commercial', 'Residential', ...) by BA and census tract, as a
+        polars frame ['ba', 'tract_fips', 'state_fips', 'county_fips', 'area']. The geometry work stays in geopandas;
+        this is the tabular hand-off to the polars pipeline.
+        """
+        import polars as pl
+        df = pl.from_pandas(self.balancing_authority_bldg_areas_data()[[occ_class]].reset_index())
+        return df.select(pl.col('BA Code').cast(pl.String).alias('ba'),
+                         pl.col('CENSUSCODE').cast(pl.String).alias('tract_fips'),
+                         pl.col('CENSUSCODE').cast(pl.String).str.slice(0, 2).alias('state_fips'),
+                         pl.col('CENSUSCODE').cast(pl.String).str.slice(0, 5).alias('county_fips'),
+                         pl.col(occ_class).cast(pl.Float64).alias('area'))
 
  
 

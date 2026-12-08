@@ -1,13 +1,14 @@
 import os
-import json
-import boto3
 import logging
+
+import boto3
 import botocore
-import pandas as pd
+import polars as pl
+
 from comstockpostproc.naming_mixin import NamingMixin
 from comstockpostproc.s3_utilities_mixin import S3UtilitiesMixin
+from comstockpostproc.gap.cache import load_or_build
 
-# Create logger for AWS queries
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
 
@@ -26,6 +27,8 @@ FILE_DICT = {
 }
 
 TYPES = ['Annual', 'Monthly', 'Short', 'Meters', 'Operational']
+SEGMENTS = ['Commercial', 'Residential', 'Industrial', 'Transportation', 'Total']
+MEASURES = ['Revenues', 'Sales', 'Customers']
 
 # EIA-861 BA codes that the EIA-930 profiles (as processed in eia930.py) report under a different code.
 # 861 codes with no 930 profile and no mapping are dropped by the gap calculation (logged there):
@@ -37,9 +40,11 @@ BA_861_TO_930 = {
     'SEPA': 'SOCO',  # generation-only BA; its two retail utilities (GA) are inside Southern Company's area
 }
 
+DESC_COLS = ['Data Year', 'Utility Number', 'Utility Name', 'Part', 'Service Type', 'Data Type', 'State', 'Ownership', 'BA Code']
+
 
 def map_861_ba_to_930(ba_codes):
-    """Map a Series of EIA-861 BA codes onto the BA codes used for the EIA-930 demand profiles."""
+    """Map EIA-861 BA codes (a polars Expr or Series) onto the BA codes used for the EIA-930 demand profiles."""
     return ba_codes.replace(BA_861_TO_930)
 
 
@@ -53,50 +58,97 @@ def clean_861_sales(df):
     Utility Number 99999 rows are kept: they are EIA's state adjustments and carry a BA code. The Part B
     adjustments reconcile marketer sales to the delivery utilities' customer classes (in 2018, Part B
     including 99999 equals Part C for every state, BA and sector; PJM industrial has 80 TWh of them).
-    BA codes are mapped onto the EIA-930 codes.
+    BA codes are mapped onto the EIA-930 codes. Rows with a missing Part or Ownership are kept.
+    Works on a polars DataFrame or LazyFrame.
     """
-    mask = pd.Series(True, index=df.index)
-    if 'Part' in df.columns:
-        mask &= df['Part'] != 'C'
-    if 'Ownership' in df.columns:
-        mask &= df['Ownership'] != 'Behind the Meter'
-    df = df.loc[mask].copy()
-    if 'BA Code' in df.columns:
-        df['BA Code'] = map_861_ba_to_930(df['BA Code'])
+    cols = df.collect_schema().names()
+    if 'Part' in cols:
+        df = df.filter(pl.col('Part').ne_missing('C'))
+    if 'Ownership' in cols:
+        df = df.filter(pl.col('Ownership').ne_missing('Behind the Meter'))
+    if 'BA Code' in cols:
+        df = df.with_columns(map_861_ba_to_930(pl.col('BA Code')))
     return df
-SEGMENTS = ['Commercial', 'Residential', 'Industrial', 'Transportation', 'Total']
-MEASURES = ['Revenues', 'Sales', 'Customers']
+
+
+# cell values read as missing, as pandas does by default (e.g. BA Code 'NA' for Alaska utilities is missing, not a BA)
+NA_STRINGS = ['', '#N/A', '#N/A N/A', '#NA', '-1.#IND', '-1.#QNAN', '-NaN', '-nan', '1.#IND', '1.#QNAN', '<NA>',
+              'N/A', 'NA', 'NULL', 'NaN', 'None', 'n/a', 'nan', 'null']
+
+
+def read_excel_raw(path, sheet_name):
+    """Read a sheet with every cell as a string and no header; NA_STRINGS become null."""
+    df = pl.read_excel(path, sheet_name=sheet_name, engine='calamine', has_header=False, infer_schema_length=0)
+    return df.with_columns(pl.all().replace(NA_STRINGS, None))
+
+
+def header_rows(df, n):
+    """The first n rows as lists of header cells, with merged (blank) cells in all but the last row filled from the left."""
+    rows = [list(r) for r in df.head(n).rows()]
+    for r in rows[:-1]:
+        last = None
+        for i, v in enumerate(r):
+            if v is None:
+                r[i] = last
+            else:
+                last = v
+    return rows
+
+
+def auto_cast(df, na_values=('.',)):
+    """
+    Cast string columns to numbers where every non-null value parses, as pandas does on read: Int64 if every value is
+    integral and present, otherwise Float64. `na_values` are treated as missing.
+    """
+    casts = []
+    for c in df.columns:
+        s = df[c]
+        if s.dtype != pl.String:
+            continue
+        s = s.replace(list(na_values), None) if na_values else s
+        f = s.cast(pl.Float64, strict=False)
+        if f.null_count() != s.null_count():
+            casts.append(s)  # not numeric; keep strings (with na_values as null)
+        elif f.null_count() == 0 and f.len() and (f == f.round(0)).all():
+            casts.append(f.cast(pl.Int64))
+        else:
+            casts.append(f)
+    return df.with_columns(casts)
+
 
 class EIA861(NamingMixin, S3UtilitiesMixin):
-    def __init__(self, truth_data_version='v01', type='Annual', year=2018, reload_from_csv=True, segment='All', measure='All'):
+    def __init__(self, truth_data_version='v01', type='Annual', year=2018, reload_from_saved=True, segment='All', measure='All'):
         """
         A class to load and process EIA 861 Annual and Monthly electricity sales data reported from EIA Form 861
         Args:
             truth_data_version (string): The version of EIA truth data. 'v01'
             type (String): one of 'Annual', 'Monthly', 'Short', or 'Meters'. Default 'Annual'
-            year (Int or String): The reporting year. Ignored if freq='Annual' (defaults to 2018).
-                If freq='Monthly', available years are 2013-2023 or 'All' to receive all.
-            reload_from_csv (Bool): reload from processed data if available
+            year (Int or String): The reporting year. If type='Monthly', available years are 2013-2023 or 'All' to receive all.
+            reload_from_saved (Bool): reload from processed data if available
             segment (List, String): any of ['Commercial', 'Residential', 'Industrial', 'Transportation', 'Total'], or 'All'
             measure (List, String): any of ['Revenues', 'Sales', 'Customers'], or 'All'
+
+        Attributes:
+            data (polars.DataFrame): one row per source row. Annual columns: DESC_COLS plus '{SEGMENT}_{Measure}_{unit}' values
+                (MWh, kUSD, ct; missing values are 0). Monthly: 'Year', 'Month', 'State' plus value columns for the state totals.
         """
-        # initialize members
         self.truth_data_version = truth_data_version
         self.type = type
         self.year = year
-        self.reload_from_csv = reload_from_csv
+        self.reload_from_saved = reload_from_saved
         current_dir = os.path.dirname(os.path.abspath(__file__))
         self.truth_data_dir = os.path.join(current_dir, '..', '..', 'truth_data', self.truth_data_version)
         self.processed_dir = os.path.join(self.truth_data_dir, 'gap_processed')
-        self.output_dir = os.path.join(current_dir, 'output')
 
-        # process input choices
+        if type not in TYPES:
+            raise ValueError(f'Type argument value {type} not supported; use one of {TYPES}')
+
         segment_str = segment
         if segment == 'All':
             self.segment = SEGMENTS
-        elif isinstance(segment, str) & (segment in SEGMENTS):
+        elif isinstance(segment, str) and segment in SEGMENTS:
             self.segment = [segment]
-        elif isinstance(segment, list) & all(string in SEGMENTS for string in segment):
+        elif isinstance(segment, list) and all(s in SEGMENTS for s in segment):
             self.segment = segment
             segment_str = '_'.join(segment)
         else:
@@ -105,201 +157,99 @@ class EIA861(NamingMixin, S3UtilitiesMixin):
         measure_str = measure
         if measure == 'All':
             self.measure = MEASURES
-        elif isinstance(measure, str) & (measure in MEASURES):
+        elif isinstance(measure, str) and measure in MEASURES:
             self.measure = [measure]
-        elif isinstance(measure, list) & all(string in MEASURES for string in measure):
+        elif isinstance(measure, list) and all(m in MEASURES for m in measure):
             self.measure = measure
             measure_str = '_'.join(measure)
         else:
             raise ValueError(f"Measure input should be 'All' or any of {MEASURES}. Received: {measure}.")
 
-        self.processed_filename = f'eia861_{self.type}_{self.year}_{segment_str}_{measure_str}.csv'
-
-        # initialize s3 client
         self.s3_client = boto3.client('s3', config=botocore.client.Config(max_pool_connections=50))
+        os.makedirs(self.processed_dir, exist_ok=True)
 
-        # make directories
-        for p in [self.truth_data_dir, self.processed_dir, self.output_dir]:
-            if not os.path.exists(p):
-                os.makedirs(p)
-        
-        # get data, either by loading pre-processed csv or downloading and processing truth data
-        if self.reload_from_csv:
-            logger.info('Reloading data from CSV')
-            processed_path = os.path.join(self.processed_dir, self.processed_filename)
-            if os.path.exists(processed_path):
-                self.data = pd.read_csv(processed_path, index_col=0)
-            else:
-                logger.warning(f'No processed data found for {self.processed_filename}. Processing from truth data.')
-                self.load_truth_data()
-        else:
-            self.load_truth_data()
+        name = f'eia861_{self.type}_{self.year}_{segment_str}_{measure_str}'
+        self.data = load_or_build(self.processed_dir, name,
+                                  {'type': type, 'year': year, 'segment': self.segment, 'measure': self.measure},
+                                  self.load_truth_data, reload=reload_from_saved)
+
+    def truth_file(self, year, filename):
+        return self.download_truth_data_file(f'truth_data/{self.truth_data_version}/EIA/EIA Form 861/{year}/{filename}')
 
     def load_truth_data(self):
         if self.type == 'Annual':
-            truth_data_filename = f'Sales_Ult_Cust_{self.year}.xlsx'
-            s3_file_path =f'truth_data/{self.truth_data_version}/EIA/EIA Form 861/{self.year}/{truth_data_filename}'
-            self.download_truth_data_file(s3_file_path)
-            self.data = self.process_annual_data(os.path.join(self.truth_data_dir, truth_data_filename))
+            return self.process_annual_data(self.truth_file(self.year, f'Sales_Ult_Cust_{self.year}.xlsx'))
+        if self.type == 'Monthly':
+            years = FILE_DICT if self.year == 'All' else {self.year: FILE_DICT[self.year]}
+            return self.process_monthly_data({y: self.truth_file(y, f) for y, f in years.items()})
+        if self.type == 'Short':
+            return self.process_short_data(self.truth_file(self.year, f'Short_Form_{self.year}.xlsx'))
+        if self.type == 'Meters':
+            return self.process_meters_data(self.truth_file(self.year, f'Advanced_Meters_{self.year}.xlsx'))
+        raise ValueError(f'Type argument value {self.type} not supported')
 
-        elif self.type == 'Monthly':
-            if self.year == 'All':
-                for year, truth_data_filename in FILE_DICT.items():
-                    s3_file_path = f'truth_data/{self.truth_data_version}/EIA/EIA Form 861/{year}/{truth_data_filename}'
-                    self.download_truth_data_file(s3_file_path)
+    @staticmethod
+    def sales_column_names(df):
+        """
+        Names for a Sales to Ultimate Customers sheet with a 3-row header (segment / measure / unit). Descriptive
+        columns (no measure) take the first line of the unit row; value columns are '{SEGMENT}_{Measure}_{unit}'.
+        """
+        top, mid, unit = header_rows(df, 3)
+        names = []
+        for t, m, u in zip(top, mid, unit):
+            if m is None:
+                names.append(u.split('\n')[0])
             else:
-                s3_file_path = f'truth_data/{self.truth_data_version}/EIA/EIA Form 861/{self.year}/{FILE_DICT[self.year]}'
-                self.download_truth_data_file(s3_file_path)
-            self.data = self.process_monthly_data()
+                u = u.replace('Megawatthours', 'MWh').replace('Thousand Dollars', 'kUSD').replace('Count', 'ct')
+                names.append(f'{t}_{m}_{u}')
+        return names
 
-        elif self.type == 'Short':
-            truth_data_filename = f'Short_Form_{self.year}.xlsx'  
-            s3_file_path = f'truth_data/{self.truth_data_version}/EIA/EIA Form 861/{self.year}/{truth_data_filename}'
-            self.download_truth_data_file(s3_file_path)
-            self.data = self.process_short_data(os.path.join(self.truth_data_dir, truth_data_filename))
+    def value_columns(self, columns):
+        """Value columns for the selected segments and measures."""
+        cols = [c for c in columns if any(s.upper() in c for s in self.segment)]
+        return [c for c in cols if any(m in c for m in self.measure)]
 
-        elif self.type == 'Meters':
-            truth_data_filename = f'Advanced_Meters_{self.year}.xlsx'
-            s3_file_path = f'truth_data/{self.truth_data_version}/EIA/EIA Form 861/{self.year}/{truth_data_filename}'
-            self.download_truth_data_file(s3_file_path)
-            self.data = self.process_meters_data(os.path.join(self.truth_data_dir, truth_data_filename))
-        else:
-            raise ValueError(f'Type argument value {self.type} not supported')
-        
-    def rename_columns(self, df):
-        new_cols = []
-        for value in df.columns.values:
-            if any('Unnamed' in str for str in value):
-                new_cols.append(value[2].split('\n')[0])
-            else:
-                unit = value[2].replace('Megawatthours', 'MWh').replace('Thousand Dollars', 'kUSD').replace('Count', 'ct')
-                new_cols.append(f'{value[0]}_{value[1]}_{unit}')
-        df.columns = new_cols
-
-
-    def process_annual_data(self, truth_data_path):
+    def process_annual_data(self, path):
         logger.info('Loading EIA 861 Annual Sales to Ultimate Consumers data')
-        df = pd.read_excel(truth_data_path, sheet_name='States', header=[0,1,2], na_values=['.'])
-
-        # rename columns
-        self.rename_columns(df)
-
-        # drop note row
-        df = df[df['Data Year'] == self.year]
-
-        # df.fillna(0, inplace=True)
-
-        desc_cols = [
-            'Data Year',
-            'Utility Number',
-            'Utility Name',
-            'Part',
-            'Service Type',
-            'Data Type',
-            'State',
-            'Ownership',
-            'BA Code'
-        ]
-        
-        # filter according to input parameters
-        data_cols = list(set(df.columns) - set(desc_cols))
-        
-        segment_cols = [col for col in data_cols if any(seg.upper() in col for seg in self.segment)]
-        data_cols = segment_cols
-            
-        measure_cols = [col for col in data_cols if any(part in col for part in self.measure)]
-        data_cols = measure_cols
-
-        df = df[desc_cols + data_cols]
-        df[data_cols] = df[data_cols].fillna(0.0)
-
-        df = df.astype({'Utility Number': int})
-
-        df.to_csv(os.path.join(self.processed_dir, self.processed_filename))
-
+        raw = read_excel_raw(path, 'States')
+        names = self.sales_column_names(raw)
+        df = raw.slice(3).rename(dict(zip(raw.columns, names)))
+        data_cols = self.value_columns([c for c in names if c not in DESC_COLS])
+        df = (df.select(DESC_COLS + data_cols)
+              .with_columns(pl.col(DESC_COLS).replace('.', None),
+                            pl.col(data_cols).replace('.', None).cast(pl.Float64).fill_null(0.0))
+              .filter(pl.col('Data Year') == str(self.year))  # drops the note row
+              .with_columns(pl.col('Data Year', 'Utility Number').cast(pl.Int64)))
         return df
-    
-    def process_monthly_data(self):
+
+    def process_monthly_data(self, paths):
         logger.info('Loading EIA 861 Monthly Sales data')
+        frames = []
+        for year, path in paths.items():
+            sheet = 'Retail Sales - States' if year == 2013 else 'Sales Ultimate Cust. -States'
+            raw = read_excel_raw(path, sheet)
+            names = self.sales_column_names(raw)
+            df = raw.slice(3).rename(dict(zip(raw.columns, names)))
+            tot_name = 'State Total' if year in [2022, 2023] else 'Total EPM'
+            numeric = [c for c in names if any(x in c for x in ['Revenue', 'Sales', 'Customers'])]
+            data_cols = self.value_columns(numeric)
+            frames.append(df.filter(pl.col('Utility Name') == tot_name)
+                          .select(pl.col('Year', 'Month').cast(pl.Float64).cast(pl.Int64), 'State',
+                                  pl.col(data_cols).cast(pl.Float64).fill_null(0.0)))
+        return pl.concat(frames, how='vertical')
 
-        if self.year == 'All':
-            file_dict = FILE_DICT
-        else:
-            file_dict = {self.year: FILE_DICT[self.year]}
-        
-        df = pd.DataFrame()
-
-        for year, filename in file_dict.items():
-            print(filename)
-            if year == 2013:
-                sheet_name = 'Retail Sales - States'
-            else: sheet_name = 'Sales Ultimate Cust. -States'
-
-            monthly_df = pd.read_excel(os.path.join(self.truth_data_dir, filename), sheet_name=sheet_name, header=[0,1,2])
-
-            self.rename_columns(monthly_df)
-
-            if year in [2022, 2023]:
-                tot_name = 'State Total'
-            else: tot_name = 'Total EPM'
-        
-            totals = monthly_df.loc[monthly_df['Utility Name'] == tot_name].copy()
-
-            numeric_cols = [col for col in totals.columns if any(ext in col for ext in ['Revenue', 'Sales', 'Customers'])]
-            for col in numeric_cols:
-                totals[col] = pd.to_numeric(totals[col])
-
-            # filter according to input parameters
-            data_cols = numeric_cols
-            if self.segment != 'All':
-                data_cols = [col for col in numeric_cols if any(seg.upper() in col for seg in self.segment)]
-            
-            if self.measure != 'All':
-                data_cols = [col for col in data_cols if any(part in col for part in self.measure)]
-            
-            totals = totals[['Year', 'Month', 'State'] + data_cols].copy()
-            totals[data_cols] = totals[data_cols].fillna(0.0)
-            totals['Year'] = pd.to_numeric(totals['Year']).astype(int)
-            totals['Month'] = pd.to_numeric(totals['Month']).astype(int)
-
-            totals.reset_index(drop=True, inplace=True)
-
-            df = pd.concat([df, totals], axis=0)
-            
-        df.to_csv(os.path.join(self.processed_dir, self.processed_filename))
-
-        return df
-    
-    def process_short_data(self, truth_data_path):
+    def process_short_data(self, path):
         logger.info('Loading EIA 861 Short Form data')
-        df = pd.read_excel(truth_data_path, sheet_name='861S', na_values=['.'])
-        df.dropna(subset='Utility Number', inplace=True)
+        raw = read_excel_raw(path, '861S')
+        df = raw.slice(1).rename(dict(zip(raw.columns, raw.row(0))))
+        df = df.with_columns(pl.col('Utility Number').replace('.', None)).filter(pl.col('Utility Number').is_not_null())
+        return auto_cast(df)
 
-        df = df.astype({'Utility Number': int})
-
-        df.to_csv(os.path.join(self.processed_dir, self.processed_filename))
-        
-        return df
-
-    def process_meters_data(self, truth_data_path):
+    def process_meters_data(self, path):
         logger.info('Loading EIA 861 Advanced Meters data')
-        df = pd.read_excel(truth_data_path, sheet_name='states', header=[0,1], na_values=['.'])
-
-        def rename_meter_cols(df):
-            new_cols = []
-            for value in df.columns.values:
-                if any('Utility Characteristics' in str for str in value):
-                    new_cols.append(value[1])
-                else:
-                    new_cols.append(f'{value[0]}_{value[1]}')
-            df.columns = new_cols
-        
-        rename_meter_cols(df)
-        df = df.dropna(subset='Utility Number')
-        df = df.astype({'Utility Number': int})
-        
-        return df
-
-        
-
-        
+        raw = read_excel_raw(path, 'states')
+        top, sub = header_rows(raw, 2)
+        names = [s if 'Utility Characteristics' in str(t) else f'{t}_{s}' for t, s in zip(top, sub)]
+        df = raw.slice(2).rename(dict(zip(raw.columns, names)))
+        df = df.with_columns(pl.col('Utility Number').replace('.', None)).filter(pl.col('Utility Number').is_not_null())
+        return auto_cast(df)

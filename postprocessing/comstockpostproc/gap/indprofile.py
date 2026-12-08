@@ -2,13 +2,15 @@ import os
 import logging
 import numpy as np
 import pandas as pd
+import polars as pl
 import matplotlib.pyplot as plt
 import matplotlib.dates as mdates
 from sklearn.metrics import mean_absolute_error, mean_squared_error, r2_score
 from sklearn.linear_model import LinearRegression
 from sklearn.ensemble import HistGradientBoostingRegressor
 from comstockpostproc.gap.eia861 import EIA861, clean_861_sales
-from comstockpostproc.gap.clock import hourly_index
+from comstockpostproc.gap.clock import TS, BA, MWH, hourly_timestamps
+from comstockpostproc.gap.cache import load_or_build
 from comstockpostproc.gap.lrd import LoadResearchData
 
 logging.basicConfig(level=logging.INFO)
@@ -39,20 +41,13 @@ class IndustrialProfile():
         current_dir = os.path.dirname(os.path.abspath(__file__))
         self.truth_data_dir = os.path.join(current_dir, '..','..','truth_data', self.truth_data_version)
         self.processed_dir = os.path.join(self.truth_data_dir, 'gap_processed')
-        self.processed_filename = f"ba_ind_profiles_lrd_{self.basis_lrd_name.replace(' ', '_').replace('&', 'and')}.csv"
-        self.processed_path = os.path.join(self.processed_dir, self.processed_filename)
         self.output_dir = os.path.join(current_dir, 'output')
 
-        if self.reload_from_saved:
-            if os.path.exists(self.processed_path):
-                logger.info('Reloading BA Industrial Profiles from CSV')
-                self.data = pd.read_csv(self.processed_path, index_col=0, parse_dates=True)
-            else:
-                logger.warning(f'No processed data found for {self.processed_filename}. Generating profiles.')
-                self.data = self.ba_ind_profiles()
-        else:
-            self.data = self.ba_ind_profiles()
-        
+        # data (polars.DataFrame): hourly industrial estimate by BA [TS, BA, MWH] on the gap clock
+        name = f"ba_ind_profiles_lrd_{self.basis_lrd_name.replace(' ', '_').replace('&', 'and')}"
+        self.data = load_or_build(self.processed_dir, name, {'basis_lrd_name': basis_lrd_name}, self.ba_ind_profiles,
+                                  reload=reload_from_saved, save=save_processed)
+
     def add_model_parameters(self, df):
         """
         Adds regression parameters to dataframe..
@@ -174,22 +169,19 @@ class IndustrialProfile():
             self.plot_validation(ind_lrd_unit, model)
 
         # load total industrial sales by BA from EIA 861 (same filters and BA crosswalk as the other components)
-        ind_sales = clean_861_sales(EIA861(segment='Industrial', measure='Sales').data)
-        ind_ba_sales = ind_sales.groupby('BA Code')['INDUSTRIAL_Sales_MWh'].sum()
+        ind_ba_sales = (clean_861_sales(EIA861(segment='Industrial', measure='Sales').data)
+                        .filter(pl.col('BA Code').is_not_null())
+                        .group_by(pl.col('BA Code').alias(BA)).agg(pl.col('INDUSTRIAL_Sales_MWh').sum().alias('sales')))
 
         # unitized profile for the gap year, renormalized so each BA's annual total equals its EIA-861 sales
-        features = self.add_model_parameters(pd.DataFrame(index=hourly_index()))
+        timestamps = hourly_timestamps()
+        features = self.add_model_parameters(pd.DataFrame(index=pd.DatetimeIndex(timestamps.to_pandas())))
         unitized = model.predict(features[self.model_parameters])
-        unitized = unitized / unitized.sum()
+        unitized = pl.DataFrame({TS: timestamps, 'share': unitized / unitized.sum()})
 
-        ba_ind_profiles = pd.DataFrame(np.outer(unitized, ind_ba_sales.to_numpy()),
-                                       index=features.index, columns=ind_ba_sales.index)
-        ba_ind_profiles.columns.name = None
-
-        if self.save_processed:
-            ba_ind_profiles.to_csv(self.processed_path)
-        
-        return ba_ind_profiles
+        return (ind_ba_sales.join(unitized, how='cross')
+                .select(TS, BA, (pl.col('share') * pl.col('sales')).alias(MWH))
+                .sort(BA, TS))
 
     def plot_validation(self, ind_lrd_unit, model):
         """Plot the model against the source LRD and the AES Ohio and PG&E LRD (also loads those datasets)."""
