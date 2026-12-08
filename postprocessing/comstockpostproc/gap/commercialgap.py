@@ -26,6 +26,7 @@ from comstockpostproc.gap.ba_geography import BAGeography
 from comstockpostproc.gap.comprofile import CommercialProfile
 from comstockpostproc.gap.resprofile import ResidentialProfile
 from comstockpostproc.gap.indprofile import IndustrialProfile
+from comstockpostproc.gap.industrial_eer import EERIndustrialProfile
 from comstockpostproc.gap.gap_plotting_mixin import GapPlottingMixin
 from comstockpostproc.gap.versioning import (GAP_MODEL_VERSION, MANIFEST_NAME, OEDI_BUCKET, oedi_gap_prefix, oedi_gap_url,
                                              output_version_tag)
@@ -113,6 +114,8 @@ class CommercialGap(S3UtilitiesMixin, UnitsMixin, NamingMixin, GapPlottingMixin)
                  resstock_version='2024_amy2018_release_2',
                  comstock_version='amy2018_r3_2025',
                  basis_lrd_name='First Energy PA',
+                 industrial_model='lrd',
+                 industrial_coefficients_path=None,
                  res_allocation_method='EIA',
                  com_allocation_method='EIA',
                  gap_allocation_method='CBECS',
@@ -128,7 +131,10 @@ class CommercialGap(S3UtilitiesMixin, UnitsMixin, NamingMixin, GapPlottingMixin)
             reload_from_saved (Bool): reload from processed data if available
             resstock_version (String): version of ResStock to query
             comstock_version (String): version of ComStock to query
-            basis_lrd_name (String): name of LRD utility to use as basis for Industrial profile
+            basis_lrd_name (String): name of LRD utility to use as basis for Industrial profile (industrial_model 'lrd')
+            industrial_model (String): 'lrd' (one shape from public utility load research data, applied to every BA) or 'eer'
+                (state model fitted to restricted Evolved Energy Research data, see industrial_eer.py; not publishable until EER signs off)
+            industrial_coefficients_path (String): fitted coefficient JSON for industrial_model 'eer' (kept in the restricted folder)
             res_allocation_method (String): method to allocate residential demand profiles to BA.
             com_allocation_method (String): method to allocate commercial demand profiles to BA.
             gap_allocation_method (String): one of ['CBECS', 'BAGeo']. The method used to allocate BA-level gap profiles to County-level.
@@ -162,7 +168,16 @@ class CommercialGap(S3UtilitiesMixin, UnitsMixin, NamingMixin, GapPlottingMixin)
         self.remove_losses = remove_losses
         self.loss_load_squared_fraction = loss_load_squared_fraction
         self.gap_ba_profiles = None
-        self.industrial_version = IndustrialProfile.version_for(basis_lrd_name)
+        self.industrial_model = industrial_model
+        self.industrial_coefficients_path = industrial_coefficients_path
+        if industrial_model == 'lrd':
+            self.industrial_version = IndustrialProfile.version_for(basis_lrd_name)
+            self.industrial_publishable = IndustrialProfile.PUBLISHABLE
+        elif industrial_model == 'eer':
+            self.industrial_version = EERIndustrialProfile.version_of(industrial_coefficients_path)
+            self.industrial_publishable = EERIndustrialProfile.PUBLISHABLE
+        else:
+            raise ValueError(f"industrial_model must be 'lrd' or 'eer', got {industrial_model}")
         self.version_tag = output_version_tag(comstock_version, resstock_version, self.industrial_version)
 
         # each combination of component versions gets its own output folder; see versioning.py
@@ -234,6 +249,7 @@ class CommercialGap(S3UtilitiesMixin, UnitsMixin, NamingMixin, GapPlottingMixin)
             'year': 2018,
             'versions': {'comstock': self.comstock_version, 'resstock': self.resstock_version,
                          'industrial': self.industrial_version, 'truth_data': self.truth_data_version},
+            'publishable': self.industrial_publishable,
             'options': {'res_allocation_method': self.res_allocation_method, 'com_allocation_method': self.com_allocation_method,
                         'gap_allocation_method': self.gap_allocation_method, 'trim_negative_gap': self.trim_negative_gap,
                         'remove_losses': self.remove_losses, 'loss_load_squared_fraction': self.loss_load_squared_fraction},
@@ -276,6 +292,10 @@ class CommercialGap(S3UtilitiesMixin, UnitsMixin, NamingMixin, GapPlottingMixin)
 
     def write_outputs(self, file_format='csv', report=True, plot_bas=('PJM', 'ERCO', 'CISO')):
         """Write every output of the run to output_dir: county and BA profiles, comparison plots, summary report, manifest."""
+        if not self.industrial_publishable:
+            with open(os.path.join(self.output_dir, 'RESTRICTED_DO_NOT_SHARE.txt'), 'w') as f:
+                f.write(f'This gap run uses the industrial model {self.industrial_version}, derived from restricted Evolved Energy Research '
+                        'data. Do not publish or share these files until EER signs off on the model.\n')
         self.save_gap_profiles(file_format=file_format)
         self.save_ba_profiles()
         if plot_bas:
@@ -302,8 +322,8 @@ class CommercialGap(S3UtilitiesMixin, UnitsMixin, NamingMixin, GapPlottingMixin)
         Returns:
             dict with the S3 url, file count and bytes.
         """
-        if not IndustrialProfile.PUBLISHABLE:
-            raise RuntimeError('The industrial model is not cleared for publication (IndustrialProfile.PUBLISHABLE is False); '
+        if not self.industrial_publishable:
+            raise RuntimeError(f'The industrial model {self.industrial_version} is not cleared for publication (PUBLISHABLE is False); '
                                'the gap would let a third party derive it. Do not upload.')
         local_manifest = os.path.join(self.output_dir, MANIFEST_NAME)
         if not os.path.exists(local_manifest):
@@ -408,7 +428,7 @@ class CommercialGap(S3UtilitiesMixin, UnitsMixin, NamingMixin, GapPlottingMixin)
                                                               reload_from_saved=self.reload_from_saved).data),
             'res_ba_profiles': ('ResStock adjusted', ResidentialProfile(resstock_version=self.resstock_version, allocation_method=self.res_allocation_method,
                                                                         reload_from_saved=self.reload_from_saved).data),
-            'ind_ba_profiles': ('Industrial', IndustrialProfile(basis_lrd_name=self.basis_lrd_name, reload_from_saved=self.reload_from_saved).data),
+            'ind_ba_profiles': ('Industrial', self.industrial_profiles()),
         }
         if self.remove_losses:
             components['loss_ba_profiles'] = ('T&D losses', LossProfile(total_ba_profiles=self.total_ba_profiles,
@@ -442,6 +462,12 @@ class CommercialGap(S3UtilitiesMixin, UnitsMixin, NamingMixin, GapPlottingMixin)
 
         self.gap_ba_profiles = gap
         return gap
+
+    def industrial_profiles(self):
+        """Industrial estimate by BA [TS, BA, MWH] from the selected industrial model."""
+        if self.industrial_model == 'eer':
+            return EERIndustrialProfile(self.industrial_coefficients_path).data
+        return IndustrialProfile(basis_lrd_name=self.basis_lrd_name, reload_from_saved=self.reload_from_saved).data
 
     def ba_transportation_profiles(self):
         """

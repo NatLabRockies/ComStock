@@ -28,7 +28,7 @@ MAJ_HOLIDAYS = [
 class IndustrialProfile():
     # The industrial profile is subtracted from public EIA-930 demand next to public ComStock and ResStock profiles,
     # so it can be derived from the published gap. Only set this True for a model whose output may be published
-    # (the current model is built from public utility load research data). See GAP_MODEL_UPDATE_PLAN.md, Phase 3.
+    # (the current model is built from public utility load research data). See industrial_eer.py for one that is not.
     PUBLISHABLE = True
 
     @staticmethod

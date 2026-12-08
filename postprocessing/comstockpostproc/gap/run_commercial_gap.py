@@ -25,6 +25,9 @@ def parse_args(argv=None):
     p.add_argument('--comstock-version', default='amy2018_r3_2025')
     p.add_argument('--resstock-version', default='2024_amy2018_release_2')
     p.add_argument('--basis-lrd-name', default='First Energy PA', help='load research data the industrial profile is built from')
+    p.add_argument('--industrial-model', choices=['lrd', 'eer'], default='lrd',
+                   help="'eer': state model fitted to restricted EER data (needs --industrial-coefficients; cannot be uploaded)")
+    p.add_argument('--industrial-coefficients', default=None, help='fitted EER coefficient JSON (restricted folder)')
     p.add_argument('--truth-data-version', default='v01')
     p.add_argument('--reload', action='store_true',
                    help='reuse processed inputs in gap_processed when their parameters match (default: rebuild them)')
@@ -48,6 +51,8 @@ def main(argv=None):
         resstock_version=a.resstock_version,
         comstock_version=a.comstock_version,
         basis_lrd_name=a.basis_lrd_name,
+        industrial_model=a.industrial_model,
+        industrial_coefficients_path=a.industrial_coefficients,
         res_allocation_method='EIA',
         com_allocation_method='EIA',
         gap_allocation_method='CBECS',

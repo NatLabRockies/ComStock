@@ -1,5 +1,6 @@
 """
-Compare two Commercial Gap model runs (for example two ComStock releases) from their output folders.
+Compare two Commercial Gap model runs (for example two ComStock releases or two industrial models) from their output folders.
+The report focuses on the component(s) whose hourly values differ between the runs.
 
 Each run folder is one written by CommercialGap.write_outputs(): it needs gap_model_manifest.json,
 by_ba/gap_components_by_ba.parquet and summary/metrics.json. The comparison goes to
@@ -53,12 +54,13 @@ class GapRunComparison:
         """run_a is the reference run, run_b the new one; differences are B - A."""
         self.man_a, self.met_a, self.ba_a = _load(run_a)
         self.man_b, self.met_b, self.ba_b = _load(run_b)
-        self.label_a = label_a or self.man_a['versions']['comstock']
-        self.label_b = label_b or self.man_b['versions']['comstock']
+        va, vb = self.man_a['versions'], self.man_b['versions']
+        differing = [k for k in sorted(set(va) | set(vb)) if va.get(k) != vb.get(k)]
+        self.label_a = label_a or ' / '.join(str(va.get(k)) for k in differing) or 'run A'
+        self.label_b = label_b or ' / '.join(str(vb.get(k)) for k in differing) or 'run B'
         if output_dir is None:
             # name the folder by the versions that differ only: the full tags exceed the Windows path limit
-            va, vb = self.man_a['versions'], self.man_b['versions']
-            diff = [f'{k}_{va.get(k)}_vs_{vb.get(k)}' for k in sorted(set(va) | set(vb)) if va.get(k) != vb.get(k)]
+            diff = [f'{k}_{va.get(k)}_vs_{vb.get(k)}' for k in differing]
             name = '__'.join(diff) or f"{self.man_a['version_tag']}_rerun"
             output_dir = os.path.join(os.path.dirname(os.path.abspath(run_a)), 'comparisons', name)
         self.out_dir = output_dir
@@ -68,6 +70,11 @@ class GapRunComparison:
             os.makedirs(p, exist_ok=True)
         self.nat_a = self.ba_a.group_by(TS, 'hour', 'month', 'weekend').agg(pl.col(COLS).sum()).sort(TS)
         self.nat_b = self.ba_b.group_by(TS, 'hour', 'month', 'weekend').agg(pl.col(COLS).sum()).sort(TS)
+        # components whose national hourly values differ; the figures and BA table show the first one
+        j = self.nat_a.select(TS, *COLS[1:6]).join(self.nat_b.select(TS, *COLS[1:6]), on=TS, suffix='_b')
+        self.changed = [c for c in COLS[1:6] if (j[c] - j[c + '_b']).abs().max() > 1e-6 * max(j[c].abs().mean(), 1.0)]
+        self.comp = self.changed[0] if self.changed else 'comstock_mwh'
+        self.comp_name = NAMES[self.comp]
 
     # ------------------------------------------------------------------ tables
     def run_table(self):
@@ -119,24 +126,29 @@ class GapRunComparison:
                             schema=['metric', self.label_a, self.label_b, 'change'], orient='row')
 
     def _ba_stats(self, ba):
-        prof = ba.group_by(BA, 'hour').agg(pl.col('comstock_mwh').mean())
-        peak = prof.sort('comstock_mwh', descending=True).group_by(BA).first().select(BA, pl.col('hour').alias('comstock_peak_hour'))
-        return (ba.group_by(BA).agg(pl.col('eia930_mwh', 'comstock_mwh', 'gap_unclipped_mwh', 'gap_mwh').sum(),
+        prof = ba.group_by(BA, 'hour').agg(pl.col(self.comp).mean())
+        peak = prof.sort(self.comp, descending=True).group_by(BA).first().select(BA, pl.col('hour').alias('component_peak_hour'))
+        return (ba.group_by(BA).agg(pl.col('eia930_mwh', 'gap_unclipped_mwh', 'gap_mwh').sum(), pl.col(self.comp).sum().alias('component_mwh'),
                                     (100 * (pl.col('gap_unclipped_mwh') < 0).mean()).alias('negative_hours_pct'))
                 .join(peak, on=BA, how='left'))
 
     def ba_table(self):
         a, b = self._ba_stats(self.ba_a), self._ba_stats(self.ba_b)
-        t = a.join(b, on=BA, how='full', coalesce=True, suffix='_b')
+        # hourly gap change: RMS of (B - A) over the hours, relative to the mean gap of A
+        hourly = (self.ba_a.select(TS, BA, 'gap_unclipped_mwh').join(self.ba_b.select(TS, BA, pl.col('gap_unclipped_mwh').alias('g_b')), on=[TS, BA])
+                  .group_by(BA).agg(((pl.col('g_b') - pl.col('gap_unclipped_mwh')) ** 2).mean().sqrt().alias('rms'),
+                                    pl.col('gap_unclipped_mwh').abs().mean().alias('m')))
+        t = (a.join(b, on=BA, how='full', coalesce=True, suffix='_b').join(hourly, on=BA, how='left'))
         return (t.select(BA, (pl.col('eia930_mwh') / 1e6).alias('eia930_TWh'),
-                         (pl.col('comstock_mwh') / 1e6).alias('comstock_TWh_a'), (pl.col('comstock_mwh_b') / 1e6).alias('comstock_TWh_b'),
+                         (pl.col('component_mwh') / 1e6).alias('component_TWh_a'), (pl.col('component_mwh_b') / 1e6).alias('component_TWh_b'),
                          (pl.col('gap_mwh') / 1e6).alias('gap_TWh_a'), (pl.col('gap_mwh_b') / 1e6).alias('gap_TWh_b'),
                          ((pl.col('gap_mwh_b') - pl.col('gap_mwh')) / 1e6).alias('gap_change_TWh'),
                          (100 * pl.col('gap_unclipped_mwh') / pl.col('eia930_mwh')).alias('gap_unclipped_pct_a'),
                          (100 * pl.col('gap_unclipped_mwh_b') / pl.col('eia930_mwh_b')).alias('gap_unclipped_pct_b'),
                          pl.col('negative_hours_pct').alias('negative_hours_pct_a'), pl.col('negative_hours_pct_b'),
-                         pl.col('comstock_peak_hour').alias('comstock_peak_hour_a'), pl.col('comstock_peak_hour_b'))
-                .sort('gap_change_TWh', descending=True))
+                         pl.col('component_peak_hour').alias('component_peak_hour_a'), pl.col('component_peak_hour_b'),
+                         (100 * pl.col('rms') / pl.col('m')).alias('hourly_gap_change_pct'))
+                .sort(pl.col('gap_change_TWh').abs(), descending=True))
 
     # ------------------------------------------------------------------ figures
     def _save(self, fig, name):
@@ -147,8 +159,8 @@ class GapRunComparison:
     def fig_daily(self):
         fig, axes = plt.subplots(1, 3, figsize=(15, 4.4))
         hours = np.arange(24)
-        for ax, col, title, norm in [(axes[0], 'gap_mwh', 'Commercial gap (GW)', False), (axes[1], 'comstock_mwh', 'ComStock (GW)', False),
-                                     (axes[2], 'comstock_mwh', 'ComStock, relative to its daily mean', True)]:
+        for ax, col, title, norm in [(axes[0], 'gap_mwh', 'Commercial gap (GW)', False), (axes[1], self.comp, f'{self.comp_name} (GW)', False),
+                                     (axes[2], self.comp, f'{self.comp_name}, relative to its daily mean', True)]:
             for nat, label, color, ls in [(self.nat_a, self.label_a, REF_COLOR, '-'), (self.nat_b, self.label_b, NEW_COLOR, '-')]:
                 p = nat.group_by('hour').agg(pl.col(col).mean()).sort('hour')[col].to_numpy()
                 y = p / p.mean() if norm else p / 1e3
@@ -167,7 +179,7 @@ class GapRunComparison:
     def fig_monthly(self):
         fig, axes = plt.subplots(1, 2, figsize=(14, 4.2), sharey=True)
         x = np.arange(1, 13)
-        for ax, col, title in [(axes[0], 'gap_mwh', 'Commercial gap'), (axes[1], 'comstock_mwh', 'ComStock')]:
+        for ax, col, title in [(axes[0], 'gap_mwh', 'Commercial gap'), (axes[1], self.comp, self.comp_name)]:
             for nat, label, color, dx in [(self.nat_a, self.label_a, REF_COLOR, -0.2), (self.nat_b, self.label_b, NEW_COLOR, 0.2)]:
                 m = nat.group_by('month').agg(pl.col(col).sum()).sort('month')[col].to_numpy() / 1e6
                 ax.bar(x + dx, m, width=0.38, color=color, label=label)
@@ -245,33 +257,35 @@ class GapRunComparison:
                 'scatter': self.fig_ba_scatter(ba_t), 'bachange': self.fig_ba_change(ba_t)}
 
         nat = {r['quantity']: r for r in national.iter_rows(named=True)}
-        com, gap = nat['ComStock'], nat['Commercial gap (published)']
-        peak_shift = ba_t.filter(pl.col('comstock_peak_hour_a') != pl.col('comstock_peak_hour_b'))
+        gap = nat['Commercial gap (published)']
+        changes = '; '.join(f"{NAMES[c]} {nat[NAMES[c]]['change TWh']:+,.1f} TWh ({nat[NAMES[c]]['change %']:+.1f}%)" for c in self.changed)             or 'no component changes'
+        peak_shift = ba_t.filter(pl.col('component_peak_hour_a') != pl.col('component_peak_hour_b'))
         sections = [
             ('Runs', [('p', f'Reference run A: {self.label_a}. New run B: {self.label_b}. Changes are B - A. '
                             'Rows marked "differs" are the only inputs that changed.'),
                       ('table', runs, None)]),
             ('National annual totals', [
-                ('p', f"ComStock changes by {com['change TWh']:+,.1f} TWh ({com['change %']:+.1f}%). The published gap changes by "
-                      f"{gap['change TWh']:+,.1f} TWh ({gap['change %']:+.1f}%). EIA-930 demand and the other components are the same "
-                      "in both runs unless the table shows otherwise, so the change in the gap before trimming is the negative of the "
-                      "change in ComStock."),
+                ('p', f"Components that differ between the runs: {', '.join(NAMES[c] for c in self.changed) or 'none'}. Annual change: {changes}. "
+                      f"The published gap changes by {gap['change TWh']:+,.1f} TWh ({gap['change %']:+.1f}%). The figures and the BA table "
+                      f"below show the {self.comp_name} component. A component can change shape with no change in its annual total."),
                 ('table', national, None),
                 ('fig', figs['monthly'], None)]),
             ('Headline metrics', [('table', metrics, None)]),
             ('Hourly shape', [
                 ('fig', figs['daily'], 'The right panel divides each profile by its own daily mean, so it compares shape only.'),
                 ('fig', figs['heat'], 'Orange: the gap is larger in run B. Blue: smaller.'),
-                ('p', f'The hour of the mean daily ComStock peak changes in {peak_shift.height} of {ba_t.height} balancing authorities'
-                      + (f": {', '.join(f'{r[BA]} ({r['comstock_peak_hour_a']} to {r['comstock_peak_hour_b']})' for r in peak_shift.iter_rows(named=True))}."
+                ('p', f'The hour of the mean daily {self.comp_name} peak changes in {peak_shift.height} of {ba_t.height} balancing authorities'
+                      + (f": {', '.join(f'{r[BA]} ({r['component_peak_hour_a']} to {r['component_peak_hour_b']})' for r in peak_shift.iter_rows(named=True))}."
                          if peak_shift.height else '. A clock or time zone change in the new data would show here.')),
             ]),
             ('Balancing authorities', [
                 ('fig', figs['scatter'], None),
                 ('fig', figs['bachange'], None),
-                ('table', ba_t.select(BA, 'eia930_TWh', 'comstock_TWh_a', 'comstock_TWh_b', 'gap_TWh_a', 'gap_TWh_b', 'gap_change_TWh',
-                                      'negative_hours_pct_a', 'negative_hours_pct_b').head(15),
-                 'The 15 balancing authorities with the largest gap increase. All BAs are in tables/ba_comparison.csv.')]),
+                ('table', ba_t.select(BA, 'eia930_TWh', 'component_TWh_a', 'component_TWh_b', 'gap_TWh_a', 'gap_TWh_b', 'gap_change_TWh',
+                                      'negative_hours_pct_a', 'negative_hours_pct_b', 'hourly_gap_change_pct').head(15),
+                 f'The 15 balancing authorities with the largest change in the annual published gap. component = {self.comp_name}; '
+                 'hourly_gap_change_pct = RMS of the hourly change in the gap before trimming / mean absolute gap of run A. '
+                 'All BAs are in tables/ba_comparison.csv.')]),
         ]
         title = f'Commercial gap model comparison: {self.label_a} vs {self.label_b}'
         write_report(self.out_dir, self.fig_dir, 'comparison', title, sections)
