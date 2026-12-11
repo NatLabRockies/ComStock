@@ -106,16 +106,29 @@ def fetch_comstock_annual(md_table: str, no_cache: bool = False) -> pd.DataFrame
     return athena.query(sql, no_cache=no_cache, label=f"annual by {len(cols)} dimensions")
 
 
+# Two totals that agree to 9 significant digits are the same number. A real difference between
+# ComStock and CBECS is far larger, and the published totals have 6 significant digits.
+SAME_VALUE_RTOL = 1e-9
+
+
 def _pct_of(value: pd.Series, ref: pd.Series) -> pd.Series:
     """100 * (value - ref) / ref, NaN where ref is zero or missing.
 
     A CBECS total of zero is a real estimate (no sampled building in the group
     uses that fuel), but a percentage of it is undefined, not +/-inf.
+
+    Two values that agree to SAME_VALUE_RTOL give exactly 0. The weights of a
+    run are scaled to the CBECS floor area of each building type, so those
+    floor areas are equal by design. But each side adds its buildings in its
+    own order, so the two sums differ in their last digits, and the difference
+    was written as rounding noise (1.39102e-14 %) where 0 is meant.
     """
+    value = pd.to_numeric(value, errors="coerce")
     ref = pd.to_numeric(ref, errors="coerce")
-    return pd.Series(np.where(ref.notna() & (ref != 0),
-                              100.0 * (pd.to_numeric(value, errors="coerce") - ref) / ref.where(ref != 0),
-                              np.nan), index=value.index)
+    defined = ref.notna() & (ref != 0)
+    diff = value - ref
+    pct = np.where(diff.abs() <= SAME_VALUE_RTOL * ref.abs(), 0.0, 100.0 * diff / ref.where(defined))
+    return pd.Series(np.where(defined, pct, np.nan), index=value.index)
 
 
 def merge_climate_zones(fine: pd.DataFrame) -> pd.DataFrame:

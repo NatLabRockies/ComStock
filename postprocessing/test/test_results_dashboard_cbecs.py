@@ -39,6 +39,29 @@ def test_percent_of_a_zero_cbecs_value_is_missing_not_infinite():
     assert np.isnan(pct[0]) and np.isnan(pct[1]) and pct[2] == 50.0
 
 
+def test_percent_of_the_same_total_added_in_another_order_is_zero_not_rounding_noise():
+    """The weights are scaled to the CBECS floor area, but each side adds its buildings in its own order."""
+    one_order, other_order = (0.1 + 0.2) + 0.3, (0.3 + 0.2) + 0.1     # 0.6000000000000001 and 0.6
+    assert one_order != other_order
+    comstock = pd.Series([one_order, other_order, other_order, 200.0 * (1 + 1e-8), 150.0, np.nan, 5.0])
+    cbecs = pd.Series([other_order, one_order, other_order, 200.0, 200.0, 200.0, np.nan])
+    pct = annual._pct_of(comstock, cbecs)
+    for i in (0, 1, 2):                                      # the same total: exactly 0, with no sign
+        assert pct[i] == 0.0 and not np.signbit(pct[i])
+    assert abs(pct[3] - 1e-6) < 1e-11                       # a real difference stays, however small
+    assert pct[4] == -25.0
+    assert np.isnan(pct[5]) and np.isnan(pct[6])
+
+    # The comparison behind the dashboard and the published annual_vs_cbecs.csv has the same 0.
+    cs = pd.DataFrame({"category": ["SmallOffice", "All"], "sqft": [one_order, other_order]})
+    cb = pd.DataFrame({"category": ["SmallOffice", "All"], "metric": "sqft",
+                       "cbecs_value": [other_order, one_order], "cbecs_se": 0.01, "cbecs_rse_pct": 1.0,
+                       "cbecs_ci95_low": 0.5, "cbecs_ci95_high": 0.7})
+    comp = annual.build_comparison(cs, cb, "building_type")
+    assert len(comp) == 2 and (comp["metric"] == "sqft").all()
+    assert (comp["pct_diff"] == 0.0).all() and not np.signbit(comp["pct_diff"]).any()
+
+
 def test_multi_fuel_record_splits_its_area_and_counts_district_once():
     yes = {c: ["No"] * 3 for c in hf.CBECS_FUEL_COLS}
     yes["Natural gas used for main heating"] = ["Yes", "Yes", "No"]
