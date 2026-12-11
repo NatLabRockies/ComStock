@@ -350,4 +350,42 @@ class CreateCustomBuildingFromSpecTest < Minitest::Test
     assert(errors.any? { |e| e.include?('ltg_wkdy_bpr') })
     assert_empty(@measure.base_peak_ratio_overrides(@runner, {}))
   end
+
+  # --- vertical circulation -----------------------------------------------------------
+
+  def test_vertical_circulation_is_on_by_default_with_story_zoning
+    arguments = @measure.arguments(OpenStudio::Model::Model.new).map { |a| [a.name, a] }.to_h
+    assert(arguments['vertical_circulation'].defaultValueAsBool, 'stacked stairs and hoistways are drawn unless turned off')
+    assert_equal('story', arguments['vertical_circulation_zoning'].defaultValueAsString)
+  end
+
+  def test_vertical_circulation_reaches_the_form_where_comstock_typical_has_it
+    form = { 'vertical_circulation' => true, 'vertical_circulation_zoning' => 'story', 'wwr' => 0.3 }
+    @measure.vertical_circulation_form!(@runner, form, true)
+    assert_equal(true, form['vertical_circulation'])
+    assert_equal('story', form['vertical_circulation_zoning'])
+    assert_empty(warnings)
+  end
+
+  def test_an_older_comstock_typical_drops_vertical_circulation_with_a_warning
+    # spec validation rejects an unknown form key and the whole spec with it
+    form = { 'vertical_circulation' => true, 'vertical_circulation_zoning' => 'story', 'wwr' => 0.3 }
+    @measure.vertical_circulation_form!(@runner, form, false)
+    assert_equal({ 'wwr' => 0.3 }, form)
+    assert(warnings.any? { |w| w.include?('vertical_circulation') })
+  end
+
+  def test_vertical_circulation_off_is_dropped_quietly_where_unsupported
+    form = { 'vertical_circulation' => false }
+    @measure.vertical_circulation_form!(@runner, form, false)
+    assert_empty(form)
+    assert_empty(warnings)
+  end
+
+  def test_vertical_circulation_is_a_form_key_not_a_typical_option
+    options = @measure.typical_options_from(OpenStudio::Model::Model.new,
+                                            { 'vertical_circulation' => true, 'vertical_circulation_zoning' => 'story' })
+    refute(options.key?('vertical_circulation'))
+    refute(options.key?('vertical_circulation_zoning'))
+  end
 end

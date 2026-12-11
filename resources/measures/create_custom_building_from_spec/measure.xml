@@ -3,8 +3,8 @@
   <schema_version>3.1</schema_version>
   <name>create_custom_building_from_spec</name>
   <uid>7f3c1a92-4d6b-4a0e-9c21-8b5f2d0e4c77</uid>
-  <version_id>a3987756-641a-4e08-a07d-104816d937b0</version_id>
-  <version_modified>2026-11-13T14:04:20Z</version_modified>
+  <version_id>50311826-2a15-4ec7-9114-c53bd732ab27</version_id>
+  <version_modified>2026-12-11T17:17:13Z</version_modified>
   <xml_checksum>2C38F48B</xml_checksum>
   <class_name>CreateCustomBuildingFromSpec</class_name>
   <display_name>Create Custom Building From Spec</display_name>
@@ -35,6 +35,44 @@
         <choice>
           <value>false</value>
           <display_name>false</display_name>
+        </choice>
+      </choices>
+    </argument>
+    <argument>
+      <name>vertical_circulation</name>
+      <display_name>Vertical Circulation</display_name>
+      <description>Draw code-sized stair enclosures and elevator hoistways stacked on every story of multi-story buildings.</description>
+      <type>Boolean</type>
+      <required>false</required>
+      <model_dependent>false</model_dependent>
+      <default_value>true</default_value>
+      <choices>
+        <choice>
+          <value>true</value>
+          <display_name>true</display_name>
+        </choice>
+        <choice>
+          <value>false</value>
+          <display_name>false</display_name>
+        </choice>
+      </choices>
+    </argument>
+    <argument>
+      <name>vertical_circulation_zoning</name>
+      <display_name>Vertical Circulation Zoning</display_name>
+      <description>Thermal zones for the stairs and hoistways: 'story' puts each story's stairs in one zone and its hoistways in another; 'per_element' gives each stair and hoistway its own zone per story.</description>
+      <type>Choice</type>
+      <required>false</required>
+      <model_dependent>false</model_dependent>
+      <default_value>story</default_value>
+      <choices>
+        <choice>
+          <value>story</value>
+          <display_name>story</display_name>
+        </choice>
+        <choice>
+          <value>per_element</value>
+          <display_name>per_element</display_name>
         </choice>
       </choices>
     </argument>
@@ -3318,13 +3356,13 @@
       <filename>measure.rb</filename>
       <filetype>rb</filetype>
       <usage_type>script</usage_type>
-      <checksum>BC055E82</checksum>
+      <checksum>942013FD</checksum>
     </file>
     <file>
       <filename>create_custom_building_from_spec_test.rb</filename>
       <filetype>rb</filetype>
       <usage_type>test</usage_type>
-      <checksum>058695D1</checksum>
+      <checksum>4AE9CB65</checksum>
     </file>
   </files>
 </measure>

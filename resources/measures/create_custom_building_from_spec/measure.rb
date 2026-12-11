@@ -285,6 +285,35 @@ class CreateCustomBuildingFromSpec < OpenStudio::Measure::ModelMeasure
     options
   end
 
+  # Whether the loaded comstock-typical draws vertical circulation. Its constants module
+  # gained the stair and elevator thresholds with the feature, so they mark it.
+  #
+  # @return [Boolean]
+  def vertical_circulation_supported?
+    OpenstudioStandards::Geometry.const_defined?(:VERTICAL_STAIRS_MIN_STORIES)
+  rescue NameError
+    false
+  end
+
+  # Keeps the vertical circulation form keys where comstock-typical accepts them and drops
+  # them, with a warning if the feature was asked for, where it does not.
+  #
+  # @param runner [OpenStudio::Measure::OSRunner] runner, for the warning
+  # @param form [Hash] the spec's form section, edited in place
+  # @param supported [Boolean] whether the loaded comstock-typical has the feature
+  # @return [Hash] the form
+  def vertical_circulation_form!(runner, form, supported = vertical_circulation_supported?)
+    return form if supported
+
+    requested = form['vertical_circulation'] == true
+    VERTICAL_CIRCULATION_ARGS.each { |key| form.delete(key) }
+    if requested
+      runner.registerWarning('vertical_circulation is on, but this comstock-typical has no vertical circulation; ' \
+                             'the building is drawn without stacked stairs and hoistways.')
+    end
+    form
+  end
+
   def source_measures
     @source_measures ||= SOURCE_MEASURES.map do |dir, class_name|
       unless Object.const_defined?(class_name)
@@ -317,7 +346,13 @@ class CreateCustomBuildingFromSpec < OpenStudio::Measure::ModelMeasure
     party_wall_stories_north party_wall_stories_south party_wall_stories_west perim_mult
     single_floor_area space_type_sort_logic story_multiplier_method
     top_story_exterior_exposed_roof total_bldg_floor_area wwr enforce_space_area_constraints
+    vertical_circulation vertical_circulation_zoning
   ].freeze
+
+  # Form keys only a comstock-typical with vertical circulation accepts. Spec validation
+  # rejects an unknown form key and with it the whole spec, so against an older gem these
+  # are dropped with a warning rather than failing every building.
+  VERTICAL_CIRCULATION_ARGS = %w[vertical_circulation vertical_circulation_zoning].freeze
 
   # create_bar arguments with no spec[:form] equivalent. Recorded so the measure can report
   # what it dropped instead of silently discarding geometry inputs.
@@ -392,6 +427,26 @@ class CreateCustomBuildingFromSpec < OpenStudio::Measure::ModelMeasure
     enforce_areas.setDefaultValue(true)
     args << enforce_areas
     seen['enforce_space_area_constraints'] = true
+
+    # Stacked stair enclosures and elevator hoistways, code sized, on every story of
+    # multi-story buildings (comstock-typical docs/vertical_circulation_plan.md). The
+    # spaces are tagged so osm2contam can join each stack into a CONTAM shaft; without
+    # them ComStock's stories are sealed from one another and an airflow model of the
+    # building has no stack effect at all. A layout with no room for the stacks falls back
+    # to untagged stair and shaft space types and still builds.
+    vertical = OpenStudio::Measure::OSArgument.makeBoolArgument('vertical_circulation', false)
+    vertical.setDisplayName('Vertical Circulation')
+    vertical.setDescription('Draw code-sized stair enclosures and elevator hoistways stacked on every story of multi-story buildings.')
+    vertical.setDefaultValue(true)
+    args << vertical
+    seen['vertical_circulation'] = true
+
+    vertical_zoning = OpenStudio::Measure::OSArgument.makeChoiceArgument('vertical_circulation_zoning', %w[story per_element], false)
+    vertical_zoning.setDisplayName('Vertical Circulation Zoning')
+    vertical_zoning.setDescription("Thermal zones for the stairs and hoistways: 'story' puts each story's stairs in one zone and its hoistways in another; 'per_element' gives each stair and hoistway its own zone per story.")
+    vertical_zoning.setDefaultValue('story')
+    args << vertical_zoning
+    seen['vertical_circulation_zoning'] = true
 
     # Sampled base-to-peak ratios. Named per load because the two measures they replace
     # share argument names and would otherwise collide, see BPR_ARGUMENTS.
@@ -701,6 +756,7 @@ class CreateCustomBuildingFromSpec < OpenStudio::Measure::ModelMeasure
 
     form = {}
     FORM_ARGS.each { |key| form[key] = typed[key] if typed.key?(key) }
+    vertical_circulation_form!(runner, form)
 
     # Supply the building-level form defaults from ComStock data rather than letting the
     # geometry generator fall back to its own lookup for the primary building type. Same
