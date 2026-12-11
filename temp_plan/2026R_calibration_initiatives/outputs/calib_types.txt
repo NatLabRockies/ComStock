@@ -1,0 +1,126 @@
+== electricity.total
+              category  comstock_value  cbecs_value  cbecs_rse_pct  pct_difference  r3_pct within_cbecs_ci95  diff
+         PrimarySchool           253.6        152.9            9.8            65.9    83.3             False 100.8
+       RetailStripmall           411.7        344.9            9.0            19.4    42.8             False  66.8
+       SecondarySchool           230.4        175.5            7.6            31.3    45.4             False  54.9
+              Hospital           180.5        222.1            9.5           -18.7   -13.6             False -41.6
+           SmallOffice           199.5        160.1            9.7            24.6    44.7             False  39.4
+ FullServiceRestaurant           165.5        128.3           12.4            29.1    58.9             False  37.3
+           LargeOffice           294.3        260.1           10.5            13.1    -7.5              True  34.2
+             Warehouse           319.9        291.5            8.8             9.7    33.9              True  28.3
+      RetailStandalone           263.7        242.6            8.7             8.7    28.4              True  21.2
+            LargeHotel           137.6        157.9           15.2           -12.9    12.8              True -20.3
+            Outpatient           116.4        104.6            8.5            11.3    30.8              True  11.8
+               Grocery           105.9        116.3           36.5            -8.9    -6.6              True -10.4
+          MediumOffice           190.5        183.2           11.2             4.0     6.4              True   7.4
+QuickServiceRestaurant            68.8         62.4           18.1            10.2    18.6              True   6.3
+            SmallHotel            27.3         30.9           26.3           -11.8    16.7              True  -3.6
+== natural_gas.total
+              category  comstock_value  cbecs_value  cbecs_rse_pct  pct_difference  r3_pct within_cbecs_ci95  diff
+              Hospital            97.0        170.1            7.2           -43.0   -25.9             False -73.1
+       RetailStripmall           173.2        239.5           10.2           -27.7    -6.5             False -66.3
+       SecondarySchool           210.6        145.4            8.9            44.9    47.2             False  65.2
+          MediumOffice            39.6         68.7           11.8           -42.3   -47.7             False -29.0
+           LargeOffice            40.5         63.9           11.2           -36.7   -32.4             False -23.4
+         PrimarySchool           144.0        121.7           10.7            18.3    31.8              True  22.3
+ FullServiceRestaurant           132.5        111.1           13.3            19.3    53.3              True  21.4
+QuickServiceRestaurant            45.5         32.4           17.9            40.2    31.8             False  13.0
+      RetailStandalone            73.9         86.9           13.1           -15.0   -15.7              True -13.0
+            LargeHotel            98.0        108.3           24.3            -9.5    18.5              True -10.3
+             Warehouse           188.3        197.5           10.3            -4.6   -47.3              True  -9.2
+            SmallHotel            13.5         16.4           28.6           -17.6   -44.5              True  -2.9
+               Grocery            32.2         29.6           23.5             8.8   -35.9              True   2.6
+            Outpatient            38.8         36.4           11.3             6.5    -5.4              True   2.4
+           SmallOffice            64.4         63.3           11.8             1.7   -12.1              True   1.1
+== census_division
+          category            metric  comstock_value  cbecs_value  pct_difference within_cbecs_ci95  diff
+       New England electricity.total            97.2         83.5            16.4              True  13.7
+       New England natural_gas.total            56.3         45.0            25.0              True  11.3
+   Middle Atlantic electricity.total           316.6        289.2             9.5              True  27.3
+   Middle Atlantic natural_gas.total           223.9        219.9             1.8              True   4.0
+East North Central electricity.total           387.0        432.8           -10.6              True -45.8
+East North Central natural_gas.total           403.7        392.2             2.9              True  11.5
+West North Central electricity.total           211.3        204.3             3.4              True   7.0
+West North Central natural_gas.total           141.2        130.4             8.3              True  10.8
+    South Atlantic electricity.total           660.6        550.0            20.1             False 110.6
+    South Atlantic natural_gas.total           158.5        195.9           -19.1             False -37.4
+East South Central electricity.total           196.2        157.8            24.3              True  38.4
+East South Central natural_gas.total            61.9         75.2           -17.8              True -13.4
+West South Central electricity.total           434.0        346.4            25.3             False  87.6
+West South Central natural_gas.total           105.5        119.3           -11.6              True -13.8
+          Mountain electricity.total           202.1        242.2           -16.6              True -40.1
+          Mountain natural_gas.total           100.2        165.7           -39.5              True -65.5
+           Pacific electricity.total           460.7        326.9            40.9             False 133.9
+           Pacific natural_gas.total           140.8        147.6            -4.6              True  -6.8
+== vintage
+    category            metric  comstock_value  cbecs_value  pct_difference within_cbecs_ci95   diff
+ Before 1946 electricity.total           407.1        178.6           128.0             False  228.5
+ Before 1946 natural_gas.total           239.3        123.9            93.2             False  115.4
+1946 to 1959 electricity.total           288.0        141.7           103.3             False  146.3
+1946 to 1959 natural_gas.total           164.9        117.6            40.2             False   47.3
+1960 to 1969 electricity.total           352.7        245.0            44.0             False  107.7
+1960 to 1969 natural_gas.total           194.3        175.2            10.9              True   19.1
+1970 to 1979 electricity.total           399.8        327.1            22.2             False   72.7
+1970 to 1979 natural_gas.total           191.1        180.0             6.2              True   11.1
+1980 to 1989 electricity.total           465.8        412.3            13.0              True   53.5
+1980 to 1989 natural_gas.total           168.4        223.8           -24.7              True  -55.4
+1990 to 1999 electricity.total           393.5        417.2            -5.7              True  -23.6
+1990 to 1999 natural_gas.total           175.7        202.9           -13.4              True  -27.1
+2000 to 2012 electricity.total           531.5        675.9           -21.4             False -144.4
+2000 to 2012 natural_gas.total           211.5        348.4           -39.3             False -136.9
+2013 to 2018 electricity.total           127.2        235.4           -45.9             False -108.2
+2013 to 2018 natural_gas.total            46.7        119.5           -60.9             False  -72.7
+== size_bin
+ category            metric  comstock_value  cbecs_value  pct_difference within_cbecs_ci95   diff
+     <=1k electricity.total            51.2          NaN             NaN               NaN    NaN
+     <=1k natural_gas.total            34.2          NaN             NaN               NaN    NaN
+    1k-5k electricity.total           250.8        205.9            21.8             False   44.8
+    1k-5k natural_gas.total           161.8        110.9            45.9             False   50.9
+   5k-10k electricity.total           506.0        233.0           117.1             False  273.0
+   5k-10k natural_gas.total           307.2        118.9           158.3             False  188.3
+  10k-25k electricity.total           385.8        351.0             9.9              True   34.8
+  10k-25k natural_gas.total           183.0        154.3            18.6             False   28.7
+  25k-50k electricity.total           404.2        307.2            31.6             False   97.0
+  25k-50k natural_gas.total           177.4        181.2            -2.1              True   -3.8
+ 50k-100k electricity.total           495.4        414.5            19.5             False   80.9
+ 50k-100k natural_gas.total           187.9        259.5           -27.6             False  -71.6
+100k-200k electricity.total           404.8        438.8            -7.8              True  -34.0
+100k-200k natural_gas.total           195.3        245.6           -20.5             False  -50.3
+200k-500k electricity.total           382.4        407.0            -6.0              True  -24.6
+200k-500k natural_gas.total           117.3        256.9           -54.4             False -139.7
+  500k-1M electricity.total            51.0        150.2           -66.1             False  -99.2
+  500k-1M natural_gas.total            15.2         88.9           -82.9             False  -73.7
+      >1M electricity.total            34.2        125.5           -72.8             False  -91.3
+      >1M natural_gas.total            12.6         74.9           -83.1             False  -62.3
+== climate_zone
+category            metric  comstock_value  cbecs_value  pct_difference within_cbecs_ci95  diff
+      1A electricity.total            68.6          NaN             NaN               NaN   NaN
+      1A natural_gas.total             7.3          NaN             NaN               NaN   NaN
+      2A electricity.total           387.0          NaN             NaN               NaN   NaN
+      2A natural_gas.total            59.2          NaN             NaN               NaN   NaN
+      2B electricity.total            63.6          NaN             NaN               NaN   NaN
+      2B natural_gas.total             9.9          NaN             NaN               NaN   NaN
+      3A electricity.total           477.3          NaN             NaN               NaN   NaN
+      3A natural_gas.total           132.2          NaN             NaN               NaN   NaN
+      3B electricity.total           315.2          NaN             NaN               NaN   NaN
+      3B natural_gas.total            87.0          NaN             NaN               NaN   NaN
+      3C electricity.total            72.0          NaN             NaN               NaN   NaN
+      3C natural_gas.total            22.9          NaN             NaN               NaN   NaN
+      4A electricity.total           641.6          NaN             NaN               NaN   NaN
+      4A natural_gas.total           293.9          NaN             NaN               NaN   NaN
+      4B electricity.total            15.3          NaN             NaN               NaN   NaN
+      4B natural_gas.total             8.1          NaN             NaN               NaN   NaN
+      4C electricity.total            77.6          NaN             NaN               NaN   NaN
+      4C natural_gas.total            27.0          NaN             NaN               NaN   NaN
+      5A electricity.total           576.7          NaN             NaN               NaN   NaN
+      5A natural_gas.total           521.1          NaN             NaN               NaN   NaN
+      5B electricity.total           109.4          NaN             NaN               NaN   NaN
+      5B natural_gas.total            69.4          NaN             NaN               NaN   NaN
+      6A electricity.total           124.7          NaN             NaN               NaN   NaN
+      6A natural_gas.total           119.5          NaN             NaN               NaN   NaN
+      6B electricity.total            18.5          NaN             NaN               NaN   NaN
+      6B natural_gas.total            17.2          NaN             NaN               NaN   NaN
+       7 electricity.total            17.6          NaN             NaN               NaN   NaN
+       7 natural_gas.total            16.6          NaN             NaN               NaN   NaN
+       8 electricity.total             0.7          NaN             NaN               NaN   NaN
+       8 natural_gas.total             0.6          NaN             NaN               NaN   NaN

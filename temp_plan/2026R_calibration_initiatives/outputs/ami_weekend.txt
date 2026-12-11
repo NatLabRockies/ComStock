@@ -1,0 +1,27 @@
+== weekend daily energy as a share of weekday daily energy (mean of the three seasons)
+                        cs_wknd_over_wkdy  ami_wknd_over_wkdy  cs_hvac_wknd_over_wkdy  level_wkdy  level_wknd  cells_cs_above_ami  n
+building_type                                                                                                                       
+FullServiceRestaurant                0.95                1.02                    0.97        1.14        1.08                   1  9
+Hospital                             0.82                0.94                    0.93        0.64        0.56                   0  2
+LargeHotel                           0.94                1.00                    0.95        1.05        0.99                   0  6
+LargeOffice                          0.79                0.76                    0.94        1.19        1.28                   5  6
+MediumOffice                         0.73                0.75                    0.89        1.00        0.94                   2  7
+Outpatient                           0.77                0.77                    0.92        1.45        1.46                   3  7
+PrimarySchool                        0.65                0.64                    0.75        1.08        1.23                   3  7
+QuickServiceRestaurant               0.94                0.99                    0.96        0.66        0.63                   0  7
+RetailStandalone                     0.94                0.90                    0.95        1.09        1.16                   7  9
+RetailStripmall                      0.97                0.88                    0.98        2.01        2.18                   7  9
+SmallHotel                           0.97                1.05                    0.96        1.40        1.33                   0  5
+SmallOffice                          0.76                0.69                    0.88        1.18        1.39                   8  9
+Warehouse                            0.58                0.59                    0.88        0.93        0.97                   3  9
+
+PrimarySchool by region
+                   cs_wknd_over_wkdy  ami_wknd_over_wkdy  cs_hvac_wknd_over_wkdy  level_wkdy  level_wknd
+region                                                                                                  
+EPB (TN)                        0.58                0.64                    0.66        1.81        1.66
+Fort Collins (CO)               0.69                0.60                    0.78        1.07        1.23
+Horry (SC)                      0.68                0.49                    0.79        1.90        2.62
+PGE (OR)                        0.65                0.67                    0.76        1.08        1.04
+Pepco (DC, MD)                  0.65                0.79                    0.71        1.03        0.84
+Tallahassee (FL)                0.68                0.60                    0.75        1.79        2.05
+VEIC (VT)                       0.64                0.76                    0.73        1.03        0.87

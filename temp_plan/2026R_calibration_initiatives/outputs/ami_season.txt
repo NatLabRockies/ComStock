@@ -1,0 +1,168 @@
+== weekday daily energy, Wh/ft2-day: shoulder level and seasonal lift, by type x region
+                                          cs_shoulder  ami_shoulder  cs_summer_lift  ami_summer_lift  cs_winter_lift  ami_winter_lift  shoulder_ratio  cs_summer_lift_pct  ami_summer_lift_pct  cs_winter_lift_pct  ami_winter_lift_pct
+building_type          region                                                                                                                                                                                                          
+FullServiceRestaurant  Cherryland (MI)          128.5         116.6            12.3             17.7           -21.2            -11.0             1.1                 9.6                 15.1               -16.5                 -9.4
+                       EPB (TN)                 144.3         139.3            28.0             38.9            29.2            -20.5             1.0                19.4                 27.9                20.3                -14.7
+                       Fort Collins (CO)        124.4         102.8            17.3             22.8             2.5             -7.5             1.2                13.9                 22.2                 2.0                 -7.3
+                       Horry (SC)               147.1         114.8            31.2             41.4            25.9             -8.7             1.3                21.2                 36.1                17.6                 -7.6
+                       PGE (OR)                 128.6          93.5             9.5             17.7            11.1             -7.7             1.4                 7.4                 18.9                 8.7                 -8.3
+                       Pepco (DC, MD)           130.6         121.9            31.5             37.0             6.3            -15.3             1.1                24.1                 30.4                 4.9                -12.6
+                       Portland (ME)            116.4         124.4            17.9             28.3            19.1            -13.7             0.9                15.3                 22.7                16.4                -11.0
+                       Tallahassee (FL)         139.0         123.6            39.7             48.4            15.2             -4.6             1.1                28.6                 39.2                10.9                 -3.8
+                       VEIC (VT)                114.9          43.0            18.1              9.6            12.7             -3.7             2.7                15.7                 22.4                11.0                 -8.6
+Hospital               EPB (TN)                  66.6          78.5             9.1              7.2            -5.0             -3.8             0.8                13.7                  9.2                -7.5                 -4.8
+                       Pepco (DC, MD)            66.1         155.8            12.2             33.4            -9.9            -25.4             0.4                18.4                 21.4               -14.9                -16.3
+LargeHotel             EPB (TN)                  28.6          27.6             8.0              8.2             3.7              1.9             1.0                27.8                 29.6                13.0                  6.8
+                       Fort Collins (CO)         26.2          28.5             5.0              7.4             2.1              5.4             0.9                18.9                 26.1                 7.9                 18.8
+                       PGE (OR)                  26.9          26.4             1.2              3.2             9.1              4.6             1.0                 4.6                 12.1                33.7                 17.3
+                       Pepco (DC, MD)            30.9          41.2             9.2              7.2            -2.3              0.1             0.8                29.8                 17.3                -7.5                  0.2
+                       Tallahassee (FL)          30.5          25.1            11.2             11.4            -0.8              1.4             1.2                36.7                 45.6                -2.6                  5.5
+                       VEIC (VT)                 25.5          24.5             4.7              6.6            14.2              5.5             1.0                18.6                 27.0                55.9                 22.4
+LargeOffice            EPB (TN)                  51.2          43.9             8.1              5.8             1.0             -2.4             1.2                15.7                 13.3                 2.0                 -5.4
+                       Fort Collins (CO)         42.8          36.8             5.6              3.4            -1.4              5.7             1.2                13.1                  9.4                -3.3                 15.5
+                       Pepco (DC, MD)            42.7          49.7             6.4              5.7            -0.5              4.3             0.9                14.9                 11.5                -1.2                  8.7
+                       Portland (ME)             48.7          37.9             6.3             -0.1            -2.2             13.1             1.3                12.9                 -0.2                -4.5                 34.5
+                       Tallahassee (FL)          50.9          37.8             8.1              7.4            -2.1             -0.7             1.3                15.8                 19.6                -4.1                 -1.8
+                       VEIC (VT)                 45.3          21.4             5.2              1.5            -2.2             -1.0             2.1                11.5                  7.2                -4.8                 -4.7
+MediumOffice           EPB (TN)                  36.8          31.1             7.9              9.2             3.3             -2.2             1.2                21.4                 29.7                 8.9                 -7.0
+                       Fort Collins (CO)         33.0          43.7             6.3              6.1            -1.7              1.8             0.8                19.0                 13.9                -5.1                  4.0
+                       PGE (OR)                  32.4          35.1             3.9              3.7             1.7              0.1             0.9                12.0                 10.5                 5.3                  0.3
+                       Pepco (DC, MD)            37.5          38.1             9.1              7.2             1.4              2.2             1.0                24.3                 18.9                 3.6                  5.7
+                       Portland (ME)             33.3          42.2             5.7              8.9            -2.3             -3.3             0.8                17.1                 21.0                -7.0                 -7.8
+                       Tallahassee (FL)          40.2          27.8            10.8             10.3            -2.2              1.7             1.4                26.8                 37.2                -5.6                  5.9
+                       VEIC (VT)                 33.0          32.7             5.3              5.4            -2.9             -3.1             1.0                16.2                 16.5                -8.9                 -9.4
+Outpatient             EPB (TN)                  55.6          47.8            15.0             10.0            13.7             -3.7             1.2                27.0                 21.0                24.7                 -7.8
+                       Fort Collins (CO)         47.4          30.1             8.5              5.4            -1.3              0.9             1.6                17.9                 18.0                -2.8                  3.1
+                       Horry (SC)                48.8          21.0            16.5             13.5             8.1              3.3             2.3                33.9                 64.1                16.6                 15.8
+                       PGE (OR)                  44.3          39.4             5.2              4.0             5.0              3.2             1.1                11.7                 10.1                11.3                  8.1
+                       Pepco (DC, MD)            52.3          35.2            13.1              9.7             4.7              0.2             1.5                25.0                 27.7                 8.9                  0.5
+                       Tallahassee (FL)          55.1          38.3            17.8             12.1            -2.6              1.1             1.4                32.3                 31.5                -4.8                  2.8
+                       VEIC (VT)                 46.0          30.7             8.8              5.5            -7.4             -1.9             1.5                19.1                 17.8               -16.2                 -6.1
+PrimarySchool          EPB (TN)                  41.7          23.4            -0.0              8.2            10.6             -3.5             1.8                -0.1                 35.1                25.4                -15.1
+                       Fort Collins (CO)         34.1          29.5            -3.4              3.7            -0.4              0.2             1.2                -9.8                 12.5                -1.1                  0.7
+                       Horry (SC)                47.0          22.8             3.9              8.2             9.8              4.7             2.1                 8.3                 35.8                20.9                 20.8
+                       PGE (OR)                  29.2          27.1            -2.5              1.3             4.5              0.7             1.1                -8.4                  4.9                15.5                  2.5
+                       Pepco (DC, MD)            40.5          37.0             1.9              8.5            -1.6             -1.3             1.1                 4.6                 23.0                -3.9                 -3.5
+                       Tallahassee (FL)          46.1          21.7             9.5             13.7            -2.5              2.5             2.1                20.7                 63.4                -5.3                 11.5
+                       VEIC (VT)                 29.6          27.7            -0.2              3.4            -3.0             -3.4             1.1                -0.8                 12.4               -10.3                -12.3
+QuickServiceRestaurant EPB (TN)                 144.7         263.7            28.2             54.0            20.0            -33.8             0.5                19.5                 20.5                13.8                -12.8
+                       Fort Collins (CO)        160.8         246.8            14.1             47.1             9.0            -24.4             0.7                 8.8                 19.1                 5.6                 -9.9
+                       Horry (SC)               159.9          98.3            24.6             23.1            24.8             -7.4             1.6                15.4                 23.5                15.5                 -7.5
+                       PGE (OR)                 184.4         262.7             6.6             30.1            26.3            -24.1             0.7                 3.6                 11.5                14.2                 -9.2
+                       Pepco (DC, MD)           180.0         298.7            31.5             55.8             7.2            -16.1             0.6                17.5                 18.7                 4.0                 -5.4
+                       Tallahassee (FL)         197.7         231.8            41.2             67.3            13.5             -4.4             0.9                20.8                 29.0                 6.8                 -1.9
+                       VEIC (VT)                155.8         410.1            20.5             52.5            15.7            -49.6             0.4                13.2                 12.8                10.1                -12.1
+RetailStandalone       Cherryland (MI)           39.3          40.7             6.2             10.3            -5.3             -8.3             1.0                15.7                 25.3               -13.5                -20.3
+                       EPB (TN)                  36.8          36.3            15.8             10.6             8.6             -3.7             1.0                42.9                 29.1                23.5                -10.2
+                       Fort Collins (CO)         30.4          42.8             8.3              9.6            -0.9             -1.5             0.7                27.4                 22.4                -2.8                 -3.6
+                       Horry (SC)                32.7          33.8            17.5             11.8             6.5             -1.4             1.0                53.6                 35.0                19.9                 -4.1
+                       PGE (OR)                  31.5          34.5             6.0              5.2             3.7             -1.1             0.9                18.9                 15.2                11.7                 -3.1
+                       Pepco (DC, MD)            32.1          47.2            11.4             11.2             3.8             -1.2             0.7                35.7                 23.8                11.8                 -2.6
+                       Portland (ME)             32.2          15.9            10.2              4.3            -3.0             -0.5             2.0                31.7                 27.2                -9.4                 -3.1
+                       Tallahassee (FL)          34.5          27.3            17.0             10.6            -2.9              0.3             1.3                49.4                 39.0                -8.5                  1.0
+                       VEIC (VT)                 32.5          22.1            10.5              5.6            -2.7             -2.3             1.5                32.3                 25.2                -8.4                -10.4
+RetailStripmall        Cherryland (MI)           60.9          12.6             6.1              2.7           -10.6             -2.6             4.8                10.1                 21.6               -17.3                -21.0
+                       EPB (TN)                  64.3          31.6            20.4              9.4            10.1             -1.4             2.0                31.7                 29.9                15.6                 -4.4
+                       Fort Collins (CO)         60.2          42.0            10.8              9.1             5.1             -1.7             1.4                17.9                 21.7                 8.4                 -4.0
+                       Horry (SC)                61.4          33.4            23.2             11.8             9.0              0.1             1.8                37.8                 35.2                14.6                  0.3
+                       PGE (OR)                  52.6          25.4             8.0              5.0             0.8              1.6             2.1                15.1                 19.7                 1.5                  6.4
+                       Pepco (DC, MD)            59.7          42.6            18.2             11.7            -1.8             -0.8             1.4                30.5                 27.4                -3.0                 -1.9
+                       Portland (ME)             56.5          38.7            13.0              9.8            -3.5             -0.6             1.5                23.0                 25.3                -6.1                 -1.6
+                       Tallahassee (FL)          64.9          29.7            21.6             12.2            -3.4             -1.1             2.2                33.3                 41.2                -5.2                 -3.8
+                       VEIC (VT)                 54.9          18.4            12.5              5.0            -1.3             -0.9             3.0                22.7                 27.2                -2.3                 -5.0
+SmallHotel             Cherryland (MI)           36.5          13.9             2.3             11.3             3.4              8.8             2.6                 6.2                 81.4                 9.2                 63.2
+                       EPB (TN)                  32.7          22.4             7.3              8.5             6.9              7.1             1.5                22.5                 37.7                21.2                 31.5
+                       Fort Collins (CO)         32.1          19.5             4.0              7.8             5.2              9.1             1.6                12.4                 40.0                16.1                 46.6
+                       PGE (OR)                  29.2          19.0             2.0              2.7             6.0              8.7             1.5                 7.0                 14.2                20.5                 45.6
+                       Tallahassee (FL)          33.5          15.3             8.6              8.0             1.6              3.8             2.2                25.7                 52.1                 4.6                 25.1
+SmallOffice            Cherryland (MI)           35.1          33.9             3.7              3.5            -3.5             -0.9             1.0                10.7                 10.3               -10.0                 -2.7
+                       EPB (TN)                  34.5          31.4            10.6              8.1             6.6             -0.3             1.1                30.7                 25.6                19.2                 -1.1
+                       Fort Collins (CO)         33.8          30.9             6.7              7.8            -0.4             -0.8             1.1                19.9                 25.2                -1.1                 -2.6
+                       Horry (SC)                34.7          18.1            12.7              8.1             6.5              1.8             1.9                36.5                 44.6                18.7                 10.1
+                       PGE (OR)                  34.0          31.5             2.7              4.5            12.4              4.6             1.1                 7.8                 14.1                36.6                 14.5
+                       Pepco (DC, MD)            34.4          39.0             9.3              9.0             4.8              2.7             0.9                27.1                 23.1                13.9                  7.0
+                       Portland (ME)             33.9          19.7             6.1              5.3            11.0              4.2             1.7                17.9                 27.0                32.4                 21.2
+                       Tallahassee (FL)          37.5          20.7            13.9             10.6            -1.8              3.5             1.8                37.1                 51.2                -4.7                 16.9
+                       VEIC (VT)                 33.4          22.1             6.2              4.8             9.3             -0.3             1.5                18.4                 21.5                27.7                 -1.3
+Warehouse              Cherryland (MI)           12.7          13.6             1.1              1.0             0.8              1.8             0.9                 8.9                  7.6                 6.1                 13.1
+                       EPB (TN)                  14.5          15.6             2.7              3.4             4.4             -0.8             0.9                18.6                 21.7                30.4                 -5.4
+                       Fort Collins (CO)         13.8          18.1             1.2              2.9             4.6              2.0             0.8                 8.8                 16.1                33.4                 11.0
+                       Horry (SC)                16.6           9.2             1.0              3.6             9.8              0.3             1.8                 6.2                 39.0                58.9                  3.6
+                       PGE (OR)                  12.4          16.7             0.1              1.7            11.6              0.5             0.7                 1.0                 10.5                93.7                  3.1
+                       Pepco (DC, MD)            13.4          20.6             2.4              4.2             4.8              1.1             0.6                17.8                 20.2                36.2                  5.4
+                       Portland (ME)             12.3          13.1             1.6              2.7             1.3              0.1             0.9                12.8                 20.4                10.3                  0.9
+                       Tallahassee (FL)          13.9           9.8             4.8              4.6             2.8              1.1             1.4                34.8                 46.8                20.5                 11.2
+                       VEIC (VT)                 12.3          14.3             1.5              2.1             1.9              0.6             0.9                12.3                 14.9                15.6                  4.5
+
+== medians over regions, by building type
+                        shoulder_ratio  cs_summer_lift_pct  ami_summer_lift_pct  cs_winter_lift_pct  ami_winter_lift_pct  n_regions
+building_type                                                                                                                      
+FullServiceRestaurant              1.1                15.7                 22.7                10.9                 -8.6          9
+Hospital                           0.6                16.1                 15.3               -11.2                -10.6          2
+LargeHotel                         1.0                23.4                 26.5                10.5                 12.0          6
+LargeOffice                        1.2                14.0                 10.4                -3.7                  3.4          6
+MediumOffice                       1.0                19.0                 18.9                -5.1                  0.3          7
+Outpatient                         1.5                25.0                 21.0                 8.9                  2.8          7
+PrimarySchool                      1.2                -0.1                 23.0                -1.1                  0.7          7
+QuickServiceRestaurant             0.7                15.4                 19.1                10.1                 -9.2          7
+RetailStandalone                   1.0                32.3                 25.3                -2.8                 -3.6          9
+RetailStripmall                    2.0                23.0                 27.2                -2.3                 -3.8          9
+SmallHotel                         1.6                12.4                 40.0                16.1                 45.6          5
+SmallOffice                        1.1                19.9                 25.2                18.7                  7.0          9
+Warehouse                          0.9                12.3                 20.2                30.4                  4.5          9
+
+cells where the ComStock summer lift (pct of shoulder) is above the metered one: 30 of 92
+median summer lift, pct of shoulder: ComStock 18.2 | meters 22.4
+cells where the ComStock winter lift is above the metered one: 59 of 92
+median winter lift, pct of shoulder: ComStock 8.2 | meters -1.7
+
+== night load 00:00-05:00, shoulder weekdays, W/ft2: medians over regions
+                        kwh_per_ft2    ami  exterior_lighting  interior_lighting  interior_equipment  water_systems  heat_recovery   fans  pumps  heat_rejection  cooling  heating  refrigeration  ratio
+building_type                                                                                                                                                                                           
+FullServiceRestaurant         3.579  3.000              0.240              0.348               1.015          0.140          0.016  1.028  0.001           0.000    0.156    0.333          0.331  1.453
+Hospital                      1.823  4.479              0.034              0.333               0.662          0.006          0.001  0.343  0.111           0.014    0.308    0.000          0.010  0.452
+LargeHotel                    0.814  0.964              0.075              0.131               0.253          0.023          0.004  0.073  0.028           0.001    0.085    0.080          0.018  0.861
+LargeOffice                   1.419  1.109              0.039              0.160               0.619          0.004          0.002  0.195  0.065           0.008    0.240    0.041          0.000  1.277
+MediumOffice                  0.987  0.979              0.091              0.150               0.356          0.001          0.002  0.192  0.010           0.000    0.092    0.040          0.000  0.967
+Outpatient                    1.481  1.007              0.132              0.096               0.517          0.036          0.001  0.265  0.004           0.000    0.166    0.092          0.000  1.425
+PrimarySchool                 0.763  0.599              0.068              0.159               0.185          0.029          0.001  0.090  0.024           0.000    0.061    0.068          0.028  1.176
+QuickServiceRestaurant        4.820  6.978              0.423              0.437               1.574          0.128          0.001  1.232  0.000           0.000    0.200    0.429          0.558  0.784
+RetailStandalone              0.560  0.962              0.116              0.160               0.151          0.012          0.000  0.104  0.000           0.000    0.018    0.028          0.000  0.700
+RetailStripmall               1.313  0.881              0.249              0.257               0.373          0.033          0.001  0.289  0.000           0.000    0.082    0.059          0.000  1.768
+SmallHotel                    1.211  0.725              0.245              0.078               0.311          0.203          0.000  0.127  0.001           0.000    0.140    0.084          0.000  1.671
+SmallOffice                   0.963  0.814              0.137              0.139               0.324          0.007          0.001  0.222  0.000           0.000    0.043    0.068          0.000  1.235
+Warehouse                     0.340  0.339              0.062              0.060               0.126          0.000          0.000  0.043  0.000           0.000    0.006    0.040          0.000  0.970
+
+== midday load 10:00-16:00, shoulder weekdays, W/ft2: medians over regions
+                        comstock_kwh_per_ft2  ami_kwh_per_ft2  ratio
+building_type                                                       
+FullServiceRestaurant                  6.707            5.991  1.144
+Hospital                               3.960            5.329  0.836
+LargeHotel                             1.315            1.183  1.089
+LargeOffice                            2.634            2.157  1.230
+MediumOffice                           1.976            1.964  0.996
+Outpatient                             2.836            1.961  1.545
+PrimarySchool                          2.771            1.519  1.435
+QuickServiceRestaurant                 7.744           13.131  0.591
+RetailStandalone                       2.342            1.879  1.164
+RetailStripmall                        3.751            1.774  2.167
+SmallHotel                             1.341            0.770  1.606
+SmallOffice                            1.969            1.741  1.089
+Warehouse                              0.816            0.880  0.883
+
+== summer weekday afternoon 12:00-18:00, W/ft2: medians over regions
+                        comstock_kwh_per_ft2  ami_kwh_per_ft2  ratio
+building_type                                                       
+FullServiceRestaurant                  8.058            8.026  1.097
+Hospital                               4.066            6.163  0.767
+LargeHotel                             1.865            1.676  1.133
+LargeOffice                            2.714            2.340  1.249
+MediumOffice                           2.198            2.264  0.988
+Outpatient                             3.408            2.286  1.447
+PrimarySchool                          2.545            2.078  1.114
+QuickServiceRestaurant                 9.895           15.792  0.623
+RetailStandalone                       2.988            2.570  1.222
+RetailStripmall                        4.541            2.403  2.156
+SmallHotel                             1.792            1.181  1.497
+SmallOffice                            2.384            2.134  1.255
+Warehouse                              0.851            0.937  0.832

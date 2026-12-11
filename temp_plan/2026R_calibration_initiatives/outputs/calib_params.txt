@@ -1,0 +1,39 @@
+      parameter                                          name                   group            unit              weighted_by
+            lpd                        Lighting power density                   Loads           W/ft²               floor area
+     light_eflh                                 Lighting EFLH                   Loads           hr/yr  connected lighting load
+            epd                       Plug-load power density                   Loads           W/ft²               floor area
+       epd_eflh                                Plug-load EFLH                   Loads           hr/yr      connected plug load
+            occ                              Occupant density                   Loads people/1000 ft²               floor area
+       occ_eflh                                 Occupant EFLH                   Loads           hr/yr               floor area
+       wk_hours                       Weekday operating hours                   Loads          hr/day                buildings
+       we_hours                       Weekend operating hours                   Loads          hr/day                buildings
+        oa_flow                            Design outdoor air Ventilation & setpoints         cfm/ft²               floor area
+        oa_frac                 Air-loop outdoor air fraction Ventilation & setpoints               %               floor area
+         htg_sp                    Heating setpoint, occupied Ventilation & setpoints              °F        heated floor area
+    htg_setback                         Heating setback depth Ventilation & setpoints              °F        heated floor area
+         clg_sp                    Cooling setpoint, occupied Ventilation & setpoints              °F        cooled floor area
+      clg_setup                           Cooling setup depth Ventilation & setpoints              °F        cooled floor area
+      fr_cooled                    Share of floor area cooled Ventilation & setpoints               %               floor area
+      unmet_htg                           Unmet heating hours                 Comfort           hr/yr                buildings
+      unmet_clg                           Unmet cooling hours                 Comfort           hr/yr                buildings
+       fan_wcfm                      Air-loop (AHU) fan power            Fans & pumps           W/cfm               floor area
+         fan_sp            Air-loop (AHU) fan static pressure            Fans & pumps        in. w.c.               floor area
+        fan_eff           Air-loop (AHU) fan total efficiency            Fans & pumps               %               floor area
+    fan_minflow                 VAV fan minimum flow fraction            Fans & pumps               %               floor area
+       vav_flow                        VAV average flow ratio            Fans & pumps               %               floor area
+      zfan_wcfm            Unitary / zone-equipment fan power            Fans & pumps           W/cfm               floor area
+        zfan_sp  Unitary / zone-equipment fan static pressure            Fans & pumps        in. w.c.               floor area
+       zfan_eff Unitary / zone-equipment fan total efficiency            Fans & pumps               %               floor area
+   pump_eff_swh         SWH circulation pump motor efficiency            Fans & pumps               %                buildings
+pump_eff_hvac_c     HVAC constant-speed pump motor efficiency            Fans & pumps               %                buildings
+pump_eff_hvac_v     HVAC variable-speed pump motor efficiency            Fans & pumps               %                buildings
+     pump_w_ft2                      Rated pump power density            Fans & pumps           W/ft²               floor area
+         wall_u                                  Wall U-value                Envelope    Btu/h·ft²·°F       exterior wall area
+         roof_u                                  Roof U-value                Envelope    Btu/h·ft²·°F                roof area
+          win_u                                Window U-value                Envelope    Btu/h·ft²·°F              window area
+           shgc                                   Window SHGC                Envelope               –              window area
+            wwr                          Window-to-wall ratio                Envelope               % gross exterior wall area
+         hw_ft2                                 Hot water use           Water heating      gal/ft²·yr               floor area
+      hw_person                          Hot water per person           Water heating  gal/person·day               floor area
+{'release': ['2026 R1', '2025 R3'], 'breakdown': ['national', 'building_type', 'vintage', 'census_division', 'state', 'hvac_system', 'climate_zone']}
+['All']

@@ -1,0 +1,57 @@
+== vintage
+                  pct_difference                                            eui_pct_difference                                                 share               
+metric       electricity.cooling electricity.total natural_gas.total  sqft electricity.cooling electricity.total natural_gas.total comstock_sqft_pct cbecs_sqft_pct
+category                                                                                                                                                           
+Before 1946                400.8             128.0              93.2  54.2               224.8              47.9              25.3              12.4            8.0
+1946 to 1959               234.3             103.3              40.2  28.5               160.1              58.2               9.1               9.3            7.3
+1960 to 1969               118.7              44.0              10.9  25.8                73.9              14.4             -11.9              12.0            9.5
+1970 to 1979               122.8              22.2               6.2   8.2               105.9              12.9              -1.9              13.7           12.7
+1980 to 1989               107.9              13.0             -24.7  10.2                88.7               2.5             -31.7              16.4           14.9
+1990 to 1999                49.9              -5.7             -13.4 -18.7                84.4              16.0               6.5              13.7           16.9
+2000 to 2012                49.4             -21.4             -39.3 -18.3                82.8              -3.8             -25.7              17.9           21.8
+2013 to 2018               -11.9             -45.9             -60.9 -48.4                70.8               4.7             -24.2               4.6            8.9
+== size_bin
+               pct_difference                                            eui_pct_difference                                                 share               
+metric    electricity.cooling electricity.total natural_gas.total  sqft electricity.cooling electricity.total natural_gas.total comstock_sqft_pct cbecs_sqft_pct
+category                                                                                                                                                        
+1k-5k                    71.1              21.8              45.9 -19.2               111.7              50.7              80.5               5.5            6.8
+5k-10k                  232.7             117.1             158.3  68.8                97.1              28.6              53.0              14.7            8.7
+10k-25k                 101.1               9.9              18.6  -4.6               110.7              15.2              24.3              13.5           14.1
+25k-50k                 158.6              31.6              -2.1   4.9               146.5              25.4              -6.7              12.9           12.3
+50k-100k                 98.4              19.5             -27.6  -1.1               100.7              20.9             -26.7              17.2           17.4
+100k-200k                67.7              -7.8             -20.5   6.0                58.3             -12.9             -25.0              17.5           16.6
+200k-500k                75.5              -6.0             -54.4   0.7                74.2              -6.7             -54.7              14.6           14.5
+500k-1M                 -47.6             -66.1             -82.9 -62.0                37.8             -10.8             -55.0               2.0            5.3
+>1M                     -37.2             -72.8             -83.1 -74.6               147.6               7.4             -33.6               1.1            4.3
+== census_division
+                        pct_difference                                            eui_pct_difference                                                 share               
+metric             electricity.cooling electricity.total natural_gas.total  sqft electricity.cooling electricity.total natural_gas.total comstock_sqft_pct cbecs_sqft_pct
+category                                                                                                                                                                 
+New England                      227.9              16.4              25.0   1.2               223.9              15.0              23.5               3.6            3.6
+Middle Atlantic                  112.9               9.5               1.8  -5.1               124.5              15.4               7.3              11.6           12.2
+East North Central                99.6             -10.6               2.9 -18.5               144.8               9.7              26.3              14.5           17.8
+West North Central               113.6               3.4               8.3 -20.4               168.3              29.9              36.0               6.4            8.0
+South Atlantic                    83.6              20.1             -19.1  18.0                55.6               1.8             -31.4              21.6           18.3
+East South Central                66.4              24.3             -17.8   6.1                56.8              17.1             -22.5               6.2            5.8
+West South Central                81.6              25.3             -11.6   7.8                68.5              16.2             -18.0              13.2           12.2
+Mountain                          81.3             -16.6             -39.5 -18.5               122.5               2.4             -25.8               7.0            8.6
+Pacific                          197.8              40.9              -4.6  18.3               151.8              19.2             -19.3              16.0           13.5
+== building_type
+                            pct_difference                                           eui_pct_difference                                                 share               
+metric                 electricity.cooling electricity.total natural_gas.total sqft electricity.cooling electricity.total natural_gas.total comstock_sqft_pct cbecs_sqft_pct
+category                                                                                                                                                                    
+FullServiceRestaurant                104.2              29.1              19.3  0.0               104.2              29.1              19.3               1.5            1.5
+Grocery                              172.2              -8.9               8.8  0.0               172.2              -8.9               8.8               1.0            1.0
+Hospital                              36.5             -18.7             -43.0  0.0                36.5             -18.7             -43.0               3.7            3.7
+LargeHotel                           144.8             -12.9              -9.5  0.0               144.8             -12.9              -9.5               5.6            5.6
+LargeOffice                          198.3              13.1             -36.7  0.0               198.3              13.1             -36.7               8.5            8.5
+MediumOffice                         112.6               4.0             -42.3  0.0               112.6               4.0             -42.3               6.4            6.4
+Outpatient                           258.1              11.3               6.5  0.0               258.1              11.3               6.5               2.9            2.9
+PrimarySchool                        117.0              65.9              18.3  0.0               117.0              65.9              18.3               8.6            8.6
+QuickServiceRestaurant                44.4              10.2              40.2  0.0                44.4              10.2              40.2               0.5            0.5
+RetailStandalone                     122.6               8.7             -15.0  0.0               122.6               8.7             -15.0               8.5            8.5
+RetailStripmall                      168.6              19.4             -27.7  0.0               168.6              19.4             -27.7               8.0            8.0
+SecondarySchool                      101.0              31.3              44.9  0.0               101.0              31.3              44.9               8.7            8.7
+SmallHotel                            27.5             -11.8             -17.6  0.0                27.5             -11.8             -17.6               1.0            1.0
+SmallOffice                           89.3              24.6               1.7  0.0                89.3              24.6               1.7               6.7            6.7
+Warehouse                            -18.8               9.7              -4.6  0.0               -18.8               9.7              -4.6              28.4           28.4

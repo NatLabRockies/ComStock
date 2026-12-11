@@ -1,0 +1,203 @@
+== expected weekday / weekend operating duration (h) by building type
+weekday {'auto_dealership': (np.float64(10.4), 18.75), 'auto_repair': (np.float64(9.8), 18.75), 'car_wash': (np.float64(9.6), 18.75), 'drug_store': (np.float64(13.7), 18.75), 'full_service_restaurant': (np.float64(11.3), 18.75), 'gas_station_or_convenience_store': (np.float64(13.4), 18.75), 'hospital': (np.float64(9.4), 14.75), 'house_of_worship': (np.float64(10.6), 18.75), 'large_hotel': (np.float64(13.2), 18.75), 'large_office': (np.float64(11.0), 18.75), 'library': (np.float64(13.1), 16.0), 'medium_office': (np.float64(9.5), 18.75), 'mobile_home_park': (np.float64(11.3), 18.75), 'movie_theater': (np.float64(12.7), 15.75), 'other_industrial': (np.float64(9.6), 18.75), 'other_retail': (np.float64(9.4), 18.75), 'other_specialty': (np.float64(11.5), 18.75), 'other_sports_entertainment': (np.float64(9.7), 18.75), 'outpatient': (np.float64(9.6), 18.75), 'parking_garage': (np.float64(12.2), 18.5), 'parking_lot': (np.float64(11.1), 17.0), 'police_or_fire_station': (np.float64(12.4), 18.75), 'pool': (np.float64(10.2), 18.5), 'primary_school': (np.float64(10.1), 18.75), 'quick_service_restaurant': (np.float64(13.6), 18.75), 'retail': (np.float64(10.4), 18.75), 'R_D': (np.float64(9.7), 18.75), 'secondary_school': (np.float64(10.1), 18.75), 'small_hotel': (np.float64(12.0), 18.75), 'small_office': (np.float64(9.5), 18.75), 'strip_mall': (np.float64(10.2), 18.75), 'supermarket': (np.float64(13.3), 17.5), 'warehouse': (np.float64(9.5), 18.75), 'warehouse_refrigerated': (np.float64(10.0), 18.75), 'grocery': (np.float64(15.1), 18.75)}
+weekend {'auto_dealership': (np.float64(10.6), 18.75), 'auto_repair': (np.float64(10.0), 18.75), 'car_wash': (np.float64(8.9), 17.75), 'drug_store': (np.float64(13.4), 18.75), 'full_service_restaurant': (np.float64(11.2), 18.75), 'gas_station_or_convenience_store': (np.float64(12.6), 18.75), 'hospital': (np.float64(10.4), 16.5), 'house_of_worship': (np.float64(10.7), 18.75), 'large_hotel': (np.float64(12.7), 18.75), 'large_office': (np.float64(12.2), 18.75), 'library': (np.float64(13.5), 17.0), 'medium_office': (np.float64(10.2), 18.75), 'mobile_home_park': (np.float64(11.4), 18.75), 'movie_theater': (np.float64(12.2), 15.75), 'other_industrial': (np.float64(10.7), 18.75), 'other_retail': (np.float64(9.5), 18.75), 'other_specialty': (np.float64(11.4), 18.75), 'other_sports_entertainment': (np.float64(10.4), 18.75), 'outpatient': (np.float64(10.4), 18.75), 'parking_garage': (np.float64(10.8), 18.5), 'parking_lot': (np.float64(11.3), 18.75), 'police_or_fire_station': (np.float64(12.5), 18.75), 'pool': (np.float64(10.5), 18.75), 'primary_school': (np.float64(10.4), 18.75), 'quick_service_restaurant': (np.float64(13.1), 18.75), 'retail': (np.float64(10.5), 18.75), 'R_D': (np.float64(9.8), 18.75), 'secondary_school': (np.float64(10.4), 18.75), 'small_hotel': (np.float64(11.5), 18.75), 'small_office': (np.float64(10.4), 18.75), 'strip_mall': (np.float64(10.4), 18.75), 'supermarket': (np.float64(13.1), 17.0), 'warehouse': (np.float64(10.3), 18.75), 'warehouse_refrigerated': (np.float64(10.9), 18.25), 'grocery': (np.float64(14.2), 18.75)}
+
+== thermostat tables: share 999 (not sampled), share with delta 0, modal value
+hvac_tst_clg_sp_f
+                         p999   p0 mode    p_mode
+full_service_restaurant   0.0  NaN   72  0.317799
+hospital                  1.0  NaN    -       NaN
+large_hotel               1.0  NaN    -       NaN
+large_office              0.0  NaN   75  0.275862
+medium_office             0.0  NaN   75  0.275862
+midrise_apartment         1.0  NaN    -       NaN
+outpatient                1.0  NaN    -       NaN
+primary_school            0.0  NaN   72  0.426737
+quick_service_restaurant  0.0  NaN   72  0.317799
+retail                    0.0  NaN   72  0.526222
+secondary_school          0.0  NaN   72  0.426737
+small_hotel               1.0  NaN    -       NaN
+small_office              0.0  NaN   75  0.275862
+strip_mall                0.0  NaN   72  0.526222
+warehouse                 1.0  NaN    -       NaN
+grocery                   0.0  NaN   72  0.526222
+hvac_tst_htg_sp_f
+                         p999   p0 mode    p_mode
+full_service_restaurant   0.0  NaN   68  0.474914
+hospital                  1.0  NaN    -       NaN
+large_hotel               1.0  NaN    -       NaN
+large_office              0.0  NaN   69  0.310345
+medium_office             0.0  NaN   69  0.310345
+midrise_apartment         1.0  NaN    -       NaN
+outpatient                1.0  NaN    -       NaN
+primary_school            0.0  NaN   68  0.508425
+quick_service_restaurant  0.0  NaN   68  0.474914
+retail                    0.0  NaN   68  0.548153
+secondary_school          0.0  NaN   68  0.508425
+small_hotel               1.0  NaN    -       NaN
+small_office              0.0  NaN   69  0.310345
+strip_mall                0.0  NaN   68  0.548153
+warehouse                 1.0  NaN    -       NaN
+grocery                   0.0  NaN   68  0.548153
+hvac_tst_clg_delta_f
+                         p999        p0 mode    p_mode
+full_service_restaurant   0.0  0.436986    0  0.436986
+hospital                  1.0       0.0    -       NaN
+large_hotel               1.0       0.0    -       NaN
+large_office              0.0  0.233013    4  0.233412
+medium_office             0.0  0.233013    4  0.233412
+midrise_apartment         1.0       0.0    -       NaN
+outpatient                1.0       0.0    -       NaN
+primary_school            0.0     0.093    6    0.2359
+quick_service_restaurant  0.0  0.531014    0  0.531014
+retail                    0.0     0.372    0     0.372
+secondary_school          0.0  0.047989    6  0.247589
+small_hotel               1.0       0.0    -       NaN
+small_office              0.0  0.233013    4  0.233412
+strip_mall                0.0     0.101    7    0.3596
+warehouse                 0.0  0.434011    0  0.434011
+grocery                   0.0     0.372    0     0.372
+hvac_tst_htg_delta_f
+                         p999        p0 mode    p_mode
+full_service_restaurant   0.0     0.437    0     0.437
+hospital                  1.0       0.0    -       NaN
+large_hotel               1.0       0.0    -       NaN
+large_office              0.0  0.233022    0  0.233022
+medium_office             0.0  0.233022    0  0.233022
+midrise_apartment         1.0       0.0    -       NaN
+outpatient                1.0       0.0    -       NaN
+primary_school            0.0  0.092989    8  0.358089
+quick_service_restaurant  0.0     0.531    0     0.531
+retail                    0.0     0.372    0     0.372
+secondary_school          0.0  0.048011    8  0.375811
+small_hotel               1.0       0.0    -       NaN
+small_office              0.0  0.233022    0  0.233022
+strip_mall                0.0  0.100983    8  0.484483
+warehouse                 0.0     0.434    0     0.434
+grocery                   0.0     0.372    0     0.372
+
+== hvac_night_variability: distinct rows by building type
+               building_type  night_fanon_vent  night_fancycle_vent  night_fancycle_novent  default_nochange  n_system_types
+0    full_service_restaurant              0.00                 0.00                   0.00               1.0              52
+1    full_service_restaurant              0.36                 0.54                   0.10               0.0              29
+2                    grocery              0.00                 0.00                   0.00               1.0              50
+3                    grocery              0.27                 0.37                   0.36               0.0              28
+4                   hospital              0.00                 0.00                   0.00               1.0              81
+5                large_hotel              0.00                 0.00                   0.00               1.0              81
+6               large_office              0.00                 0.00                   0.00               1.0              52
+7               large_office              0.54                 0.35                   0.11               0.0              29
+8              medium_office              0.00                 0.00                   0.00               1.0              52
+9              medium_office              0.54                 0.35                   0.11               0.0              29
+10         midrise_apartment              0.00                 0.00                   0.00               1.0              81
+11                outpatient              0.00                 0.00                   0.00               1.0              52
+12                outpatient              0.27                 0.50                   0.23               0.0              29
+13            primary_school              0.00                 0.00                   0.00               1.0              81
+14  quick_service_restaurant              0.00                 0.00                   0.00               1.0              52
+15  quick_service_restaurant              0.36                 0.54                   0.10               0.0              29
+16                    retail              0.00                 0.00                   0.00               1.0              52
+17                    retail              0.14                 0.56                   0.30               0.0              29
+18          secondary_school              0.00                 0.00                   0.00               1.0              81
+19               small_hotel              0.00                 0.00                   0.00               1.0              81
+20              small_office              0.00                 0.00                   0.00               1.0              52
+21              small_office              0.54                 0.35                   0.11               0.0              29
+22                strip_mall              0.00                 0.00                   0.00               1.0              52
+23                strip_mall              0.14                 0.56                   0.30               0.0              29
+24                 warehouse              0.00                 0.00                   0.00               1.0              52
+25                 warehouse              0.27                 0.50                   0.23               0.0              29
+
+== economizer faults: distinct probability rows
+fault_economizer_db_limit [{'NA': 1.0, 'No fault': 0.0, 'Fault': 0.0}, {'NA': 0.0, 'No fault': 0.7, 'Fault': 0.3}]
+fault_economizer_damper_fully_closed [{'NA': 1.0, 'No fault': 0.0, 'Fault jan': 0.0, 'Fault feb': 0.0, 'Fault mar': 0.0, 'Fault apr': 0.0, 'Fault may': 0.0, 'Fault jun': 0.0, 'Fault jul': 0.0, 'Fault aug': 0.0, 'Fault sep': 0.0, 'Fault oct': 0.0, 'Fault nov': 0.0, 'Fault dec': 0.0}, {'NA': 0.0, 'No fault': 0.65, 'Fault jan': 0.029, 'Fault feb': 0.029, 'Fault mar': 0.029, 'Fault apr': 0.029, 'Fault may': 0.029, 'Fault jun': 0.029, 'Fault jul': 0.029, 'Fault aug': 0.029, 'Fault sep': 0.029, 'Fault oct': 0.029, 'Fault nov': 0.029, 'Fault dec': 0.029}]
+
+== lighting and plug base-to-peak ratio types by building type (non-zero options)
+ltg_sch_ full_service_restaurant {'no_strict_schedule': 0.527, 'all_off': 0.244, 'almost_off': 0.229}
+ltg_sch_ hospital {'no_modification': 1.0}
+ltg_sch_ large_hotel {'no_modification': 1.0}
+ltg_sch_ large_office {'almost_off': 0.522, 'no_strict_schedule_towards_off': 0.391, 'no_strict_schedule_towards_on': 0.087}
+ltg_sch_ medium_office {'almost_off': 0.522, 'no_strict_schedule_towards_off': 0.391, 'no_strict_schedule_towards_on': 0.087}
+ltg_sch_ outpatient {'no_modification': 1.0}
+ltg_sch_ primary_school {'some_off_some_on': 0.4, 'no_strict_schedule_towards_off': 0.32, 'no_strict_schedule_towards_on': 0.28}
+ltg_sch_ quick_service_restaurant {'no_strict_schedule': 0.527, 'all_off': 0.244, 'almost_off': 0.229}
+ltg_sch_ retail {'all_off': 0.547, 'no_strict_schedule': 0.378, 'almost_off': 0.075}
+ltg_sch_ secondary_school {'some_off_some_on': 0.4, 'no_strict_schedule_towards_off': 0.32, 'no_strict_schedule_towards_on': 0.28}
+ltg_sch_ small_hotel {'no_modification': 1.0}
+ltg_sch_ small_office {'almost_off': 0.522, 'no_strict_schedule_towards_off': 0.391, 'no_strict_schedule_towards_on': 0.087}
+ltg_sch_ strip_mall {'all_off': 0.547, 'no_strict_schedule': 0.378, 'almost_off': 0.075}
+ltg_sch_ warehouse {'no_modification': 1.0}
+ltg_sch_ supermarket {'no_modification': 1.0}
+ltg_sch_ grocery {'all_off': 0.547, 'no_strict_schedule': 0.378, 'almost_off': 0.075}
+plugload full_service_restaurant {'all_off': 0.743, 'no_strict_schedule_towards_off': 0.146, 'almost_off': 0.111}
+plugload hospital {'no_modification': 1.0}
+plugload large_hotel {'no_modification': 1.0}
+plugload large_office {'almost_on': 0.375, 'no_strict_schedule_towards_off': 0.344, 'no_strict_schedule': 0.281}
+plugload medium_office {'almost_on': 0.375, 'no_strict_schedule_towards_off': 0.344, 'no_strict_schedule': 0.281}
+plugload outpatient {'no_modification': 1.0}
+plugload primary_school {'some_off_some_on': 0.458, 'no_strict_schedule': 0.292, 'no_strict_schedule_towards_off': 0.25}
+plugload quick_service_restaurant {'all_off': 0.743, 'no_strict_schedule_towards_off': 0.146, 'almost_off': 0.111}
+plugload retail {'some_off_some_on': 0.519, 'no_strict_schedule_towards_off': 0.327, 'no_strict_schedule': 0.154}
+plugload secondary_school {'some_off_some_on': 0.458, 'no_strict_schedule': 0.292, 'no_strict_schedule_towards_off': 0.25}
+plugload small_hotel {'no_modification': 1.0}
+plugload small_office {'almost_on': 0.375, 'no_strict_schedule_towards_off': 0.344, 'no_strict_schedule': 0.281}
+plugload strip_mall {'some_off_some_on': 0.519, 'no_strict_schedule_towards_off': 0.327, 'no_strict_schedule': 0.154}
+plugload warehouse {'no_modification': 1.0}
+plugload supermarket {'no_modification': 1.0}
+plugload grocery {'some_off_some_on': 0.519, 'no_strict_schedule_towards_off': 0.327, 'no_strict_schedule': 0.154}
+
+== include_refrigeration_technology_level
+               building_type  yes   no
+0    full_service_restaurant  1.0  0.0
+1                   hospital  1.0  0.0
+2                large_hotel  1.0  0.0
+3               large_office  0.0  1.0
+4              medium_office  0.0  1.0
+5                 outpatient  0.0  1.0
+6             primary_school  1.0  0.0
+7   quick_service_restaurant  1.0  0.0
+8                     retail  0.0  1.0
+9           secondary_school  1.0  0.0
+10               small_hotel  0.0  1.0
+11              small_office  0.0  1.0
+12                strip_mall  0.0  1.0
+13                 warehouse  0.0  1.0
+14                   grocery  1.0  0.0
+
+== cook_dining_type: share of the option 'None' or 'NA' by building type
+none-like options: ['None']
+full_service_restaurant {'None': 0.0} | kitchen types: 1.0
+hospital {'None': 0.0} | kitchen types: 1.0
+large_hotel {'None': 0.0} | kitchen types: 1.0
+large_office {'None': 1.0} | kitchen types: 0.0
+medium_office {'None': 1.0} | kitchen types: 0.0
+outpatient {'None': 1.0} | kitchen types: 0.0
+primary_school {'None': 0.7} | kitchen types: 0.3
+quick_service_restaurant {'None': 0.0} | kitchen types: 1.0
+retail {'None': 1.0} | kitchen types: 0.0
+secondary_school {'None': 0.65} | kitchen types: 0.35
+small_hotel {'None': 1.0} | kitchen types: 0.0
+small_office {'None': 1.0} | kitchen types: 0.0
+strip_mall {'None': 0.0} | kitchen types: 1.0
+warehouse {'None': 1.0} | kitchen types: 0.0
+grocery {'None': 1.0} | kitchen types: 0.0
+
+== hvac_system_type options
+['DOAS with fan coil air-cooled chiller with boiler', 'DOAS with fan coil chiller with baseboard electric', 'DOAS with fan coil chiller with boiler', 'DOAS with fan coil chiller with district hot water', 'DOAS with fan coil district chilled water with baseboard electric', 'DOAS with fan coil district chilled water with district hot water', 'DOAS with water source heat pumps cooling tower with boiler', 'DOAS with water source heat pumps with ground source heat pump', 'PSZ-AC with district hot water', 'PSZ-AC with electric coil', 'PSZ-AC with gas boiler', 'PSZ-AC with gas coil', 'PSZ-HP', 'PTAC with electric coil', 'PTAC with gas boiler', 'PTAC with gas coil', 'PTHP', 'PVAV with PFP boxes', 'PVAV with district hot water reheat', 'PVAV with gas boiler reheat', 'PVAV with gas heat with electric reheat', 'Residential AC with residential forced air furnace', 'Residential forced air furnace', 'VAV air-cooled chiller with PFP boxes', 'VAV air-cooled chiller with district hot water reheat', 'VAV air-cooled chiller with gas boiler reheat', 'VAV chiller with PFP boxes', 'VAV chiller with district hot water reheat', 'VAV chiller with gas boiler reheat', 'VAV district chilled water with district hot water reheat']
+
+== building_subtype: non-zero options by building type
+secondary_school {'NA': 1.0}
+primary_school {'NA': 1.0}
+small_office {'NA': 1.0}
+medium_office {'mediumoffice_nodatacenter': 0.8, 'mediumoffice_datacenter': 0.2}
+large_office {'largeoffice_nodatacenter': 0.62, 'largeoffice_datacenter': 0.38}
+small_hotel {'NA': 1.0}
+large_hotel {'NA': 1.0}
+warehouse {'NA': 1.0}
+retail {'NA': 1.0}
+strip_mall {'strip_mall_restaurant0': 0.05, 'strip_mall_restaurant10': 0.25, 'strip_mall_restaurant20': 0.4, 'strip_mall_restaurant30': 0.25, 'strip_mall_restaurant40': 0.05}
+quick_service_restaurant {'NA': 1.0}
+full_service_restaurant {'NA': 1.0}
+highrise_apartment {'NA': 1.0}
+hospital {'NA': 1.0}
+outpatient {'NA': 1.0}
+grocery {'NA': 1.0}
+
+tables in the zip: 98

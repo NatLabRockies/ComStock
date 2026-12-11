@@ -1,0 +1,126 @@
+absolute summer lift: ComStock above meters in 47 of 92 | median ComStock 8.4 meters 8.1 Wh/ft2-day
+absolute winter lift: ComStock above meters in 56 of 92 | median ComStock 3.3 meters -0.6 Wh/ft2-day
+                        summer_cs_gt_ami  winter_cs_gt_ami  n  med_summer_lift_cs  med_summer_lift_ami  med_winter_lift_cs  med_winter_lift_ami
+building_type                                                                                                                                  
+FullServiceRestaurant                  1                 8  9                18.1                 28.3                12.7                 -8.7
+Hospital                               1                 1  2                10.6                 20.3                -7.4                -14.6
+LargeHotel                             1                 3  6                 6.5                  7.3                 2.9                  3.2
+LargeOffice                            6                 1  6                 6.3                  4.6                -1.8                  1.8
+MediumOffice                           4                 4  7                 6.3                  7.2                -1.7                  0.1
+Outpatient                             7                 4  7                13.1                  9.7                 4.7                  0.9
+PrimarySchool                          0                 4  7                -0.0                  8.2                -0.4                  0.2
+QuickServiceRestaurant                 1                 7  7                24.6                 52.5                15.7                -24.1
+RetailStandalone                       7                 6  9                10.5                 10.3                -0.9                 -1.4
+RetailStripmall                        9                 3  9                13.0                  9.4                -1.3                 -0.9
+SmallHotel                             1                 0  5                 4.0                  8.0                 5.2                  8.7
+SmallOffice                            7                 7  9                 6.7                  7.8                 6.5                  1.8
+Warehouse                              2                 8  9                 1.5                  2.9                 4.4                  0.6
+
+== annual level, ComStock / meters, by type: median and range over regions
+                        median   min   max  size
+building_type                                   
+FullServiceRestaurant     1.12  1.05  2.92     9
+Hospital                  0.62  0.41  0.83     2
+LargeHotel                1.05  0.75  1.18     6
+LargeOffice               1.15  0.85  2.16     6
+MediumOffice              0.97  0.73  1.39     7
+Outpatient                1.45  1.14  2.03     7
+PrimarySchool             1.11  0.99  1.97     7
+QuickServiceRestaurant    0.68  0.42  1.64     7
+RetailStandalone          1.13  0.71  2.12     9
+RetailStripmall           2.09  1.40  5.15     9
+SmallHotel                1.36  1.33  1.93     5
+SmallOffice               1.24  0.90  1.90     9
+Warehouse                 0.97  0.66  1.81     9
+
+== ComStock weekday end uses by season, Wh/ft2-day, median over regions
+cooling
+building_type  FullServiceRestaurant  Hospital  LargeHotel  LargeOffice  MediumOffice  Outpatient  PrimarySchool  QuickServiceRestaurant  RetailStandalone  RetailStripmall  SmallHotel  SmallOffice  Warehouse
+season                                                                                                                                                                                                         
+Shoulder                        16.0      10.1         5.8          9.1           5.7         9.2            7.7                    15.6               6.9             11.3         7.5          5.6        0.8
+Summer                          41.0      19.0        12.8         14.0          11.3        27.7           17.6                    54.4              18.5             24.8        12.8         12.5        2.7
+Winter                           3.6       3.7         2.4          3.9           1.0         2.2            2.0                     4.0               0.4              1.9         3.3          0.6        0.1
+heating
+building_type  FullServiceRestaurant  Hospital  LargeHotel  LargeOffice  MediumOffice  Outpatient  PrimarySchool  QuickServiceRestaurant  RetailStandalone  RetailStripmall  SmallHotel  SmallOffice  Warehouse
+season                                                                                                                                                                                                         
+Shoulder                         7.9       0.0         1.1          0.9           1.5         1.8            2.5                    10.5               0.6              2.0         1.2          1.1        0.5
+Summer                           1.9       0.0         0.2          0.4           0.3         0.4            0.8                     0.4               0.0              0.5         0.0          0.2        0.0
+Winter                          32.9       0.0         7.1          4.7           4.6        12.3            9.5                    43.9               5.3              9.8         9.5         12.5        5.3
+fans
+building_type  FullServiceRestaurant  Hospital  LargeHotel  LargeOffice  MediumOffice  Outpatient  PrimarySchool  QuickServiceRestaurant  RetailStandalone  RetailStripmall  SmallHotel  SmallOffice  Warehouse
+season                                                                                                                                                                                                         
+Shoulder                        36.2       9.0         2.7          6.3           6.5         7.5            7.8                    44.4               8.2             14.8         3.7          7.3        1.2
+Summer                          36.2       9.7         3.6          7.4           7.2         8.3            5.4                    44.6               8.9             15.4         4.1          8.0        1.5
+Winter                          36.2       8.6         3.2          5.8           6.3         7.2            8.3                    44.3               8.5             14.7         3.9          7.6        1.5
+interior_equipment
+building_type  FullServiceRestaurant  Hospital  LargeHotel  LargeOffice  MediumOffice  Outpatient  PrimarySchool  QuickServiceRestaurant  RetailStandalone  RetailStripmall  SmallHotel  SmallOffice  Warehouse
+season                                                                                                                                                                                                         
+Shoulder                        33.5      27.7         8.0         20.3          11.6        19.2            6.5                    51.7               5.2             11.8         9.7         10.3        5.6
+Summer                          33.5      27.7         8.0         20.3          11.6        19.2            5.6                    51.7               5.2             11.8         9.7         10.3        5.6
+Winter                          33.5      27.7         8.0         20.3          11.6        19.2            6.6                    51.7               5.2             11.8         9.7         10.3        5.6
+interior_lighting
+building_type  FullServiceRestaurant  Hospital  LargeHotel  LargeOffice  MediumOffice  Outpatient  PrimarySchool  QuickServiceRestaurant  RetailStandalone  RetailStripmall  SmallHotel  SmallOffice  Warehouse
+season                                                                                                                                                                                                         
+Shoulder                        11.3      15.1         5.4          7.8           7.1         6.1            6.1                    14.3               9.0             13.0         3.3          7.1        3.9
+Summer                          11.2      15.1         5.4          7.8           7.1         6.1            4.8                    14.3               9.0             13.0         3.3          7.1        3.9
+Winter                          11.3      15.1         5.4          7.8           7.1         6.1            6.4                    14.4               9.0             13.0         3.3          7.1        3.9
+refrigeration
+building_type  FullServiceRestaurant  Hospital  LargeHotel  LargeOffice  MediumOffice  Outpatient  PrimarySchool  QuickServiceRestaurant  RetailStandalone  RetailStripmall  SmallHotel  SmallOffice  Warehouse
+season                                                                                                                                                                                                         
+Shoulder                         9.2       0.3         0.5          0.0           0.0         0.0            0.8                    15.4               0.0              0.0         0.0          0.0        0.0
+Summer                          10.3       0.3         0.5          0.0           0.0         0.0            1.0                    18.2               0.0              0.0         0.0          0.0        0.0
+Winter                           8.2       0.2         0.5          0.0           0.0         0.0            0.8                    14.2               0.0              0.0         0.0          0.0        0.0
+water_systems
+building_type  FullServiceRestaurant  Hospital  LargeHotel  LargeOffice  MediumOffice  Outpatient  PrimarySchool  QuickServiceRestaurant  RetailStandalone  RetailStripmall  SmallHotel  SmallOffice  Warehouse
+season                                                                                                                                                                                                         
+Shoulder                         6.7       0.5         0.9          0.3           0.1         1.5            1.6                     6.9               0.6              1.5         3.4          0.4        0.0
+Summer                           6.4       0.5         0.9          0.2           0.1         1.4            1.1                     5.2               0.5              1.4         3.3          0.4        0.0
+Winter                           7.1       0.6         1.0          0.3           0.2         1.6            2.0                     7.4               0.6              1.5         3.9          0.4        0.0
+exterior_lighting
+building_type  FullServiceRestaurant  Hospital  LargeHotel  LargeOffice  MediumOffice  Outpatient  PrimarySchool  QuickServiceRestaurant  RetailStandalone  RetailStripmall  SmallHotel  SmallOffice  Warehouse
+season                                                                                                                                                                                                         
+Shoulder                         3.3       0.4         0.9          0.5           1.1         1.6            1.0                     5.6               1.5              2.9         3.1          1.8        0.9
+Summer                           3.0       0.4         0.8          0.4           1.0         1.5            0.9                     5.0               1.3              2.7         2.6          1.6        0.8
+Winter                           4.1       0.5         1.2          0.6           1.4         2.0            1.3                     6.9               1.8              3.7         3.6          2.2        1.1
+
+== PrimarySchool, weekday Wh/ft2-day by region and season: total, meters, and ComStock end uses
+                            comstock  meters  cooling  heating  fans  interior_equipment  interior_lighting  refrigeration  water_systems  exterior_lighting
+region            season                                                                                                                                    
+EPB (TN)          Shoulder      41.7    23.4      7.7      6.3   8.6                 6.5                6.4            0.8            2.9                1.1
+                  Summer        41.7    31.7     17.6      1.1   6.7                 5.7                5.3            1.0            2.1                0.9
+                  Winter        52.4    19.9      2.0     21.9   8.9                 6.5                6.4            0.7            3.2                1.3
+Fort Collins (CO) Shoulder      34.1    29.5      7.5      1.6   8.2                 6.9                6.1            0.8            1.3                1.0
+                  Summer        30.8    33.2     11.8      0.3   5.3                 5.6                4.5            0.9            0.8                0.8
+                  Winter        33.8    29.7      1.3      6.6   8.9                 6.9                6.1            0.7            1.4                1.2
+Horry (SC)        Shoulder      47.0    22.8      6.4     13.0   8.0                 7.1                6.8            0.8            2.4                1.0
+                  Summer        50.9    31.0     23.5      2.3   7.6                 6.4                5.8            1.0            1.8                1.0
+                  Winter        56.8    27.5      4.3     24.4   8.2                 7.1                6.8            0.8            2.5                1.3
+PGE (OR)          Shoulder      29.2    27.1      5.6      2.2   5.8                 5.8                5.9            0.9            1.4                0.9
+                  Summer        26.8    28.5      9.2      0.8   3.8                 4.7                4.8            0.9            0.9                0.8
+                  Winter        33.7    27.8      0.4      8.8   7.4                 6.3                6.4            0.8            1.7                1.3
+Pepco (DC, MD)    Shoulder      40.5    37.0     11.7      2.5   7.8                 6.5                5.9            0.9            1.5                0.9
+                  Summer        42.3    45.5     20.9      0.7   5.4                 5.4                4.7            1.1            1.0                0.8
+                  Winter        38.9    35.7      2.5      9.9   8.4                 6.6                5.9            0.8            1.6                1.1
+Tallahassee (FL)  Shoulder      46.1    21.7     16.4      4.1   6.7                 7.1                6.6            0.7            2.1                1.0
+                  Summer        55.6    35.4     29.4      2.4   7.0                 6.5                5.8            0.8            1.6                0.9
+                  Winter        43.6    24.1      9.2      9.5   6.1                 7.1                6.6            0.6            2.2                1.1
+VEIC (VT)         Shoulder      29.6    27.7      9.0      0.0   5.8                 5.6                5.3            1.1            1.6                0.9
+                  Summer        29.3    31.1     12.4      0.0   4.7                 4.7                4.2            1.2            1.1                0.9
+                  Winter        26.5    24.3      0.8      0.5   8.3                 6.1                5.9            1.0            2.0                1.3
+
+== median 80 pct relative uncertainty of the metered profile, by type (median over regions and hours)
+region                  Cherryland (MI)  EPB (TN)  Fort Collins (CO)  Horry (SC)  PGE (OR)  Pepco (DC, MD)  Portland (ME)  Tallahassee (FL)  VEIC (VT)
+building_type                                                                                                                                         
+FullServiceRestaurant              0.53      0.10               0.11        0.24      0.05            0.10           0.36              0.09       0.20
+Hospital                            NaN      0.54                NaN         NaN       NaN            0.12            NaN               NaN        NaN
+LargeHotel                          NaN      0.08               0.13         NaN      0.06            0.05            NaN              0.09       0.08
+LargeOffice                         NaN      0.15               0.42         NaN       NaN            0.04           0.33              0.18       0.56
+MediumOffice                        NaN      0.08               0.14         NaN      0.35            0.04           0.20              0.06       0.09
+Outpatient                          NaN      0.06               0.08        0.38      0.04            0.09            NaN              0.06       0.12
+PrimarySchool                       NaN      0.23               0.16        0.77      0.07            0.14            NaN              0.17       0.41
+QuickServiceRestaurant              NaN      0.07               0.15        0.47      0.06            0.05            NaN              0.08       0.09
+RetailStandalone                   0.27      0.06               0.07        0.17      0.03            0.09           0.38              0.07       0.17
+RetailStripmall                    0.31      0.05               0.07        0.15      0.04            0.02           0.24              0.09       0.09
+SmallHotel                         0.44      0.16               0.38         NaN      0.13             NaN            NaN              0.17        NaN
+SmallOffice                        0.22      0.05               0.05        0.16      0.06            0.04           0.30              0.04       0.07
+Warehouse                          0.18      0.05               0.10        0.22      0.03            0.06           0.39              0.07       0.09

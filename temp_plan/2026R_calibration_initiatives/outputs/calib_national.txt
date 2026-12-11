@@ -1,0 +1,33 @@
+                        metric                          cbecs_value_type  comstock_value  r3_comstock  cbecs_value  cbecs_rse_pct  pct_difference  r3_pct within_cbecs_ci95   diff
+             electricity.total                                  measured    2.965700e+03 3.326400e+03 2.633200e+03            3.7            12.6    26.3             False  332.5
+           electricity.cooling                      EIA end-use estimate    6.666000e+02 7.554000e+02 3.352000e+02            5.4            98.8   125.3             False  331.3
+              all_fuel.heating                      EIA end-use estimate    1.446600e+03 1.315600e+03 1.230200e+03            3.5            17.6     6.9             False  216.4
+       site_energy.cbecs_fuels measured (sum of the fuels CBECS surveys)    4.458100e+03 4.863000e+03 4.279700e+03            3.2             4.2    13.6              True  178.4
+     electricity.refrigeration                      EIA end-use estimate    8.030000e+01 1.080000e+02 2.504000e+02            5.8           -67.9   -56.9             False -170.1
+electricity.interior_equipment                      EIA end-use estimate    7.237000e+02 7.828000e+02 8.615000e+02            5.4           -16.0    -9.1             False -137.8
+           electricity.heating                      EIA end-use estimate    2.806000e+02 2.446000e+02 1.520000e+02            7.2            84.6    60.9             False  128.6
+        all_fuel.water_systems                      EIA end-use estimate    1.274000e+02 3.084000e+02 2.345000e+02            5.0           -45.7    31.5             False -107.1
+             natural_gas.total                                  measured    1.391900e+03 1.440600e+03 1.491200e+03            4.1            -6.7    -3.4              True  -99.3
+ electricity.lighting_combined                      EIA end-use estimate    5.567000e+02 5.972000e+02 4.590000e+02            3.3            21.3    30.1             False   97.8
+     natural_gas.water_systems                      EIA end-use estimate    7.720000e+01 1.821000e+02 1.655000e+02            6.5           -53.4    10.1             False  -88.3
+natural_gas.interior_equipment                      EIA end-use estimate    2.882000e+02 3.140000e+02 3.741000e+02            6.4           -23.0   -16.1             False  -86.0
+           natural_gas.heating                      EIA end-use estimate    1.026600e+03 9.444000e+02 9.476000e+02            4.3             8.3    -0.3              True   78.9
+        district_heating.total                                  measured    3.950000e+01 4.320000e+01 9.660000e+01           10.1           -59.1   -55.3             False  -57.1
+      district_heating.heating                      EIA end-use estimate    3.790000e+01 3.970000e+01 8.370000e+01            9.8           -54.7   -52.5             False  -45.8
+              electricity.fans                      EIA end-use estimate    5.613000e+02 6.736000e+02 5.192000e+02            3.6             8.1    29.7             False   42.1
+              fuel_oil.heating                      EIA end-use estimate    5.990000e+01 5.140000e+01 4.680000e+01           20.3            27.9     9.6              True   13.1
+     electricity.water_systems                      EIA end-use estimate    4.480000e+01 1.144000e+02 5.580000e+01            5.7           -19.7   105.0             False  -11.0
+district_heating.water_systems                      EIA end-use estimate    1.600000e+00 3.500000e+00 1.080000e+01           22.8           -85.5   -67.7             False   -9.2
+                fuel_oil.total                                  measured    6.100000e+01 5.290000e+01 5.880000e+01           18.2             3.8    -9.9              True    2.2
+ electricity.interior_lighting                      EIA end-use estimate    4.572000e+02 4.594000e+02 4.590000e+02            3.3            -0.4     0.1              True   -1.8
+        fuel_oil.water_systems                      EIA end-use estimate    1.100000e+00 1.600000e+00 2.400000e+00           25.2           -55.5   -35.2             False   -1.4
+                          sqft                                  measured    6.116240e+10 6.446160e+10 6.116240e+10            3.5             0.0     5.4              True    0.0
+        district_cooling.total                             ComStock only    7.750000e+01 8.360000e+01          NaN            NaN             NaN     NaN               NaN    NaN
+ electricity.exterior_lighting                             ComStock only    9.950000e+01 1.379000e+02          NaN            NaN             NaN     NaN               NaN    NaN
+     electricity.heat_recovery                             ComStock only    5.100000e+00 4.300000e+00          NaN            NaN             NaN     NaN               NaN    NaN
+    electricity.heat_rejection                             ComStock only    5.300000e+00 6.300000e+00          NaN            NaN             NaN     NaN               NaN    NaN
+             electricity.pumps                             ComStock only    4.120000e+01 3.970000e+01          NaN            NaN             NaN     NaN               NaN    NaN
+               propane.heating                             ComStock only    4.160000e+01 3.550000e+01          NaN            NaN             NaN     NaN               NaN    NaN
+                 propane.total                             ComStock only    4.430000e+01 4.230000e+01          NaN            NaN             NaN     NaN               NaN    NaN
+         propane.water_systems                             ComStock only    2.800000e+00 6.800000e+00          NaN            NaN             NaN     NaN               NaN    NaN
+             site_energy.total                             ComStock only    4.579900e+03 4.989000e+03          NaN            NaN             NaN     NaN               NaN    NaN

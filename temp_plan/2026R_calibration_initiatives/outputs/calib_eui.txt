@@ -1,0 +1,133 @@
+{'dataset': ['CBECS 2018', 'ComStock 2026 R1', 'ComStock 2025 R3'], 'breakdown': ['building_type', 'census_division', 'vintage', 'size_bin'], 'fuel': ['electricity', 'natural_gas', 'site_energy'], 'weighting': ['count', 'area']}
+== electricity count (kBtu/ft2 per year)
+                              p25                                          p50                                          p75                                         mean                                  
+dataset                CBECS 2018 ComStock 2025 R3 ComStock 2026 R1 CBECS 2018 ComStock 2025 R3 ComStock 2026 R1 CBECS 2018 ComStock 2025 R3 ComStock 2026 R1 CBECS 2018 ComStock 2025 R3 ComStock 2026 R1
+category                                                                                                                                                                                                  
+All                          16.0             35.0             27.0       33.0             57.0             48.0       60.0             97.0             76.0       50.0             81.0             66.0
+FullServiceRestaurant        70.0            173.0            153.0      124.0            228.0            193.0      178.0            287.0            253.0      139.0            244.0            208.0
+Grocery                     118.0            145.0            149.0      157.0            176.0            176.0      256.0            207.0            210.0      210.0            179.0            183.0
+Hospital                     75.0             66.0             68.0      104.0             83.0             79.0      121.0            101.0             97.0      103.0             88.0             83.0
+LargeHotel                   30.0             46.0             35.0       44.0             61.0             46.0       62.0             88.0             62.0       51.0             76.0             50.0
+LargeOffice                  34.0             35.0             43.0       45.0             46.0             57.0       62.0             60.0             77.0       50.0             52.0             65.0
+MediumOffice                 27.0             38.0             39.0       40.0             48.0             49.0       59.0             61.0             60.0       46.0             52.0             51.0
+Outpatient                   29.0             66.0             53.0       47.0             86.0             66.0       65.0            116.0             80.0       52.0             95.0             69.0
+PrimarySchool                20.0             35.0             34.0       32.0             48.0             45.0       44.0             65.0             60.0       35.0             53.0             49.0
+QuickServiceRestaurant      140.0            185.0            181.0      206.0            237.0            238.0      280.0            306.0            325.0      230.0            262.0            275.0
+RetailStandalone             18.0             49.0             43.0       31.0             66.0             54.0       50.0             90.0             70.0       40.0             75.0             59.0
+RetailStripmall              55.0             86.0             66.0       68.0            121.0             85.0       83.0            165.0            108.0       71.0            129.0             93.0
+SecondarySchool              24.0             37.0             31.0       34.0             52.0             40.0       48.0             77.0             57.0       37.0             62.0             49.0
+SmallHotel                   26.0             53.0             42.0       58.0             65.0             50.0       84.0             79.0             60.0       62.0             66.0             52.0
+SmallOffice                  20.0             42.0             38.0       33.0             53.0             50.0       54.0             71.0             64.0       42.0             60.0             53.0
+Warehouse                     5.0             21.0             14.0       11.0             28.0             18.0       27.0             37.0             25.0       18.0             31.0             22.0
+ComStock 2026 R1: 25th percentile above the CBECS median in 6 of 15 types: FullServiceRestaurant, Outpatient, PrimarySchool, RetailStandalone, SmallOffice, Warehouse
+ComStock 2025 R3: 25th percentile above the CBECS median in 9 of 15 types: FullServiceRestaurant, LargeHotel, Outpatient, PrimarySchool, RetailStandalone, RetailStripmall, SecondarySchool, SmallOffice, Warehouse
+== electricity area (kBtu/ft2 per year)
+                              p25                                          p50                                          p75                                         mean                                  
+dataset                CBECS 2018 ComStock 2025 R3 ComStock 2026 R1 CBECS 2018 ComStock 2025 R3 ComStock 2026 R1 CBECS 2018 ComStock 2025 R3 ComStock 2026 R1 CBECS 2018 ComStock 2025 R3 ComStock 2026 R1
+category                                                                                                                                                                                                  
+All                          18.0             25.0             23.0       33.0             42.0             41.0       57.0             63.0             61.0       44.0             52.0             48.0
+FullServiceRestaurant        72.0            150.0            130.0      130.0            193.0            168.0      174.0            255.0            214.0      139.0            209.0            179.0
+Grocery                     124.0            141.0            144.0      145.0            169.0            172.0      209.0            195.0            202.0      193.0            170.0            176.0
+Hospital                     65.0             61.0             66.0       90.0             75.0             76.0      118.0             91.0             88.0       97.0             80.0             79.0
+LargeHotel                   26.0             38.0             31.0       43.0             46.0             38.0       58.0             56.0             47.0       46.0             49.0             40.0
+LargeOffice                  33.0             34.0             42.0       45.0             43.0             53.0       59.0             52.0             67.0       50.0             44.0             57.0
+MediumOffice                 28.0             36.0             38.0       42.0             45.0             47.0       59.0             56.0             58.0       47.0             47.0             49.0
+Outpatient                   34.0             57.0             54.0       51.0             70.0             65.0       77.0             84.0             77.0       59.0             74.0             66.0
+PrimarySchool                18.0             34.0             34.0       27.0             46.0             45.0       37.0             62.0             59.0       29.0             50.0             48.0
+QuickServiceRestaurant      127.0            173.0            152.0      202.0            218.0            209.0      256.0            283.0            274.0      215.0            242.0            237.0
+RetailStandalone             23.0             40.0             38.0       38.0             52.0             47.0       70.0             66.0             59.0       47.0             57.0             51.0
+RetailStripmall              55.0             67.0             63.0       67.0             85.0             78.0       81.0            112.0             98.0       70.0             95.0             84.0
+SecondarySchool              21.0             28.0             29.0       30.0             38.0             37.0       41.0             54.0             51.0       33.0             45.0             43.0
+SmallHotel                   26.0             48.0             38.0       52.0             58.0             45.0       70.0             68.0             52.0       52.0             58.0             46.0
+SmallOffice                  20.0             38.0             36.0       32.0             49.0             46.0       48.0             64.0             58.0       39.0             53.0             49.0
+Warehouse                     7.0             16.0             14.0       13.0             21.0             17.0       24.0             26.0             21.0       18.0             21.0             18.0
+ComStock 2026 R1: 25th percentile above the CBECS median in 4 of 15 types: Outpatient, PrimarySchool, SmallOffice, Warehouse
+ComStock 2025 R3: 25th percentile above the CBECS median in 6 of 15 types: FullServiceRestaurant, Outpatient, PrimarySchool, RetailStandalone, SmallOffice, Warehouse
+== natural_gas count (kBtu/ft2 per year)
+                              p25                                          p50                                          p75                                         mean                                  
+dataset                CBECS 2018 ComStock 2025 R3 ComStock 2026 R1 CBECS 2018 ComStock 2025 R3 ComStock 2026 R1 CBECS 2018 ComStock 2025 R3 ComStock 2026 R1 CBECS 2018 ComStock 2025 R3 ComStock 2026 R1
+category                                                                                                                                                                                                  
+All                           0.0              0.0              0.0        0.0             14.0             16.0       29.0             52.0             54.0       24.0             43.0             40.0
+FullServiceRestaurant        31.0            116.0             82.0       74.0            195.0            148.0      206.0            314.0            248.0      133.0            227.0            177.0
+Grocery                       0.0              2.0             18.0       27.0             19.0             47.0       67.0             57.0             94.0       39.0             34.0             58.0
+Hospital                     18.0             24.0             25.0       55.0             48.0             48.0      118.0             81.0             69.0       70.0             61.0             48.0
+LargeHotel                    0.0             21.0             11.0       13.0             28.0             18.0       30.0             46.0             36.0       22.0             40.0             28.0
+LargeOffice                   0.0              0.0              0.0        6.0              0.0              0.0       24.0             17.0             13.0       15.0             14.0             12.0
+MediumOffice                  0.0              0.0              0.0       14.0              2.0              1.0       29.0             18.0             24.0       19.0             13.0             15.0
+Outpatient                    0.0              4.0              5.0        5.0              5.0              7.0       28.0             35.0             46.0       17.0             22.0             27.0
+PrimarySchool                 0.0              4.0              3.0        0.0             25.0             22.0       20.0             56.0             52.0       13.0             33.0             31.0
+QuickServiceRestaurant        0.0             60.0             65.0       97.0            125.0            150.0      232.0            219.0            248.0      139.0            166.0            193.0
+RetailStandalone              0.0              0.0              0.0        0.0              0.0              3.0       17.0             31.0             37.0       12.0             19.0             23.0
+RetailStripmall              23.0             21.0              8.0       43.0             63.0             36.0       62.0            114.0             77.0       44.0             74.0             49.0
+SecondarySchool               0.0              5.0              2.0        4.0             36.0             34.0       28.0             89.0             78.0       15.0             54.0             48.0
+SmallHotel                    0.0              8.0             15.0       15.0             11.0             18.0       45.0             24.0             32.0       29.0             19.0             26.0
+SmallOffice                   0.0              0.0              0.0        3.0              3.0              3.0       26.0             26.0             33.0       16.0             17.0             19.0
+Warehouse                     0.0              0.0              0.0        0.0              4.0              8.0        7.0             20.0             42.0        9.0             14.0             24.0
+ComStock 2026 R1: 25th percentile above the CBECS median in 2 of 15 types: FullServiceRestaurant, PrimarySchool
+ComStock 2025 R3: 25th percentile above the CBECS median in 4 of 15 types: FullServiceRestaurant, LargeHotel, PrimarySchool, SecondarySchool
+== natural_gas area (kBtu/ft2 per year)
+                              p25                                          p50                                          p75                                         mean                                  
+dataset                CBECS 2018 ComStock 2025 R3 ComStock 2026 R1 CBECS 2018 ComStock 2025 R3 ComStock 2026 R1 CBECS 2018 ComStock 2025 R3 ComStock 2026 R1 CBECS 2018 ComStock 2025 R3 ComStock 2026 R1
+category                                                                                                                                                                                                  
+All                           0.0              0.0              0.0       14.0              7.0             10.0       35.0             30.0             33.0       24.0             22.0             23.0
+FullServiceRestaurant        14.0             84.0             63.0       72.0            147.0            117.0      179.0            234.0            206.0      120.0            175.0            143.0
+Grocery                       0.0              2.0             18.0       36.0             20.0             45.0       83.0             49.0             80.0       49.0             30.0             53.0
+Hospital                     20.0             20.0             22.0       63.0             41.0             40.0      118.0             72.0             59.0       74.0             52.0             42.0
+LargeHotel                   11.0             23.0             17.0       22.0             33.0             24.0       42.0             44.0             36.0       32.0             35.0             29.0
+LargeOffice                   0.0              0.0              0.0        5.0              0.0              0.0       21.0             12.0             11.0       12.0              8.0              8.0
+MediumOffice                  0.0              0.0              0.0       14.0              2.0              0.0       28.0             13.0             16.0       18.0              9.0             10.0
+Outpatient                    0.0              4.0              4.0       14.0              5.0              6.0       32.0             30.0             39.0       21.0             19.0             22.0
+PrimarySchool                 0.0              3.0              3.0       20.0             20.0             18.0       38.0             49.0             46.0       23.0             29.0             27.0
+QuickServiceRestaurant        0.0             44.0             50.0       60.0            104.0            116.0      188.0            191.0            213.0      112.0            139.0            157.0
+RetailStandalone              0.0              0.0              0.0       12.0              2.0              2.0       28.0             20.0             23.0       17.0             13.0             14.0
+RetailStripmall              27.0             12.0              7.0       49.0             30.0             23.0       70.0             58.0             50.0       49.0             43.0             35.0
+SecondarySchool               4.0              4.0              6.0       25.0             29.0             33.0       44.0             58.0             62.0       27.0             38.0             39.0
+SmallHotel                    7.0              8.0             14.0       19.0             11.0             18.0       46.0             19.0             28.0       28.0             14.0             23.0
+SmallOffice                   0.0              0.0              0.0        6.0              2.0              2.0       28.0             19.0             25.0       15.0             13.0             16.0
+Warehouse                     0.0              0.0              0.0        4.0              1.0              2.0       18.0              8.0             16.0       11.0              6.0             11.0
+ComStock 2026 R1: 25th percentile above the CBECS median in 0 of 15 types: 
+ComStock 2025 R3: 25th percentile above the CBECS median in 2 of 15 types: FullServiceRestaurant, LargeHotel
+== site_energy count (kBtu/ft2 per year)
+                              p25                                          p50                                          p75                                         mean                                  
+dataset                CBECS 2018 ComStock 2025 R3 ComStock 2026 R1 CBECS 2018 ComStock 2025 R3 ComStock 2026 R1 CBECS 2018 ComStock 2025 R3 ComStock 2026 R1 CBECS 2018 ComStock 2025 R3 ComStock 2026 R1
+category                                                                                                                                                                                                  
+All                          27.0             52.0             52.0       50.0             81.0             77.0       87.0            143.0            115.0       78.0            127.0            110.0
+FullServiceRestaurant       132.0            352.0            295.0      226.0            451.0            385.0      368.0            585.0            486.0      275.0            489.0            404.0
+Grocery                     146.0            187.0            202.0      243.0            214.0            248.0      280.0            251.0            286.0      250.0            220.0            249.0
+Hospital                    140.0            130.0            136.0      205.0            159.0            152.0      252.0            204.0            176.0      192.0            178.0            160.0
+LargeHotel                   38.0             81.0             61.0       72.0            103.0             75.0      100.0            149.0             95.0       76.0            124.0             85.0
+LargeOffice                  48.0             51.0             61.0       62.0             66.0             82.0       84.0             94.0            115.0       69.0             81.0             95.0
+MediumOffice                 44.0             49.0             52.0       58.0             60.0             63.0       86.0             78.0             79.0       68.0             67.0             69.0
+Outpatient                   40.0             88.0             80.0       60.0            112.0             93.0       89.0            141.0            111.0       70.0            120.0             99.0
+PrimarySchool                30.0             65.0             62.0       45.0             83.0             79.0       63.0            107.0             99.0       51.0             90.0             83.0
+QuickServiceRestaurant      242.0            294.0            305.0      336.0            367.0            386.0      485.0            486.0            549.0      371.0            431.0            472.0
+RetailStandalone             26.0             67.0             62.0       41.0             88.0             81.0       65.0            119.0            106.0       54.0            100.0             89.0
+RetailStripmall              77.0            140.0             98.0      112.0            198.0            124.0      140.0            254.0            167.0      115.0            204.0            142.0
+SecondarySchool              37.0             73.0             63.0       61.0            108.0             92.0       75.0            152.0            124.0       60.0            119.0             99.0
+SmallHotel                   58.0             71.0             68.0       76.0             85.0             77.0      112.0            102.0             91.0       91.0             87.0             81.0
+SmallOffice                  34.0             54.0             54.0       51.0             71.0             68.0       73.0             97.0             88.0       59.0             78.0             74.0
+Warehouse                     8.0             29.0             26.0       24.0             41.0             39.0       43.0             60.0             66.0       30.0             47.0             49.0
+ComStock 2026 R1: 25th percentile above the CBECS median in 7 of 15 types: FullServiceRestaurant, Outpatient, PrimarySchool, RetailStandalone, SecondarySchool, SmallOffice, Warehouse
+ComStock 2025 R3: 25th percentile above the CBECS median in 9 of 15 types: FullServiceRestaurant, LargeHotel, Outpatient, PrimarySchool, RetailStandalone, RetailStripmall, SecondarySchool, SmallOffice, Warehouse
+== site_energy area (kBtu/ft2 per year)
+                              p25                                          p50                                          p75                                         mean                                  
+dataset                CBECS 2018 ComStock 2025 R3 ComStock 2026 R1 CBECS 2018 ComStock 2025 R3 ComStock 2026 R1 CBECS 2018 ComStock 2025 R3 ComStock 2026 R1 CBECS 2018 ComStock 2025 R3 ComStock 2026 R1
+category                                                                                                                                                                                                  
+All                          32.0             35.0             37.0       55.0             61.0             62.0       88.0             92.0             90.0       71.0             77.0             75.0
+FullServiceRestaurant       139.0            286.0            253.0      226.0            362.0            318.0      337.0            477.0            408.0      265.0            402.0            341.0
+Grocery                     155.0            177.0            195.0      235.0            201.0            235.0      275.0            228.0            267.0      244.0            204.0            235.0
+Hospital                    142.0            118.0            122.0      192.0            146.0            141.0      236.0            185.0            161.0      190.0            161.0            148.0
+LargeHotel                   49.0             70.0             54.0       70.0             82.0             68.0       95.0             98.0             82.0       81.0             87.0             71.0
+LargeOffice                  45.0             45.0             54.0       61.0             55.0             66.0       84.0             68.0             86.0       69.0             60.0             74.0
+MediumOffice                 45.0             46.0             49.0       58.0             55.0             59.0       82.0             67.0             71.0       67.0             58.0             62.0
+Outpatient                   51.0             76.0             78.0       71.0             89.0             87.0      107.0            106.0             99.0       82.0             94.0             91.0
+PrimarySchool                39.0             60.0             59.0       52.0             76.0             75.0       68.0             96.0             92.0       54.0             81.0             78.0
+QuickServiceRestaurant      202.0            266.0            257.0      287.0            335.0            332.0      462.0            435.0            447.0      328.0            384.0            397.0
+RetailStandalone             33.0             55.0             52.0       54.0             66.0             63.0       96.0             83.0             80.0       64.0             73.0             69.0
+RetailStripmall              83.0             93.0             85.0      120.0            119.0            106.0      146.0            164.0            135.0      119.0            139.0            119.0
+SecondarySchool              44.0             53.0             56.0       62.0             75.0             79.0       80.0            107.0            109.0       64.0             85.0             84.0
+SmallHotel                   57.0             63.0             61.0       67.0             74.0             68.0      112.0             86.0             78.0       80.0             73.0             71.0
+SmallOffice                  34.0             49.0             49.0       50.0             62.0             61.0       70.0             79.0             77.0       56.0             67.0             66.0
+Warehouse                    14.0             20.0             19.0       26.0             25.0             25.0       42.0             33.0             35.0       30.0             28.0             30.0
+ComStock 2026 R1: 25th percentile above the CBECS median in 3 of 15 types: FullServiceRestaurant, Outpatient, PrimarySchool
+ComStock 2025 R3: 25th percentile above the CBECS median in 4 of 15 types: FullServiceRestaurant, Outpatient, PrimarySchool, RetailStandalone
