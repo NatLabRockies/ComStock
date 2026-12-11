@@ -39,6 +39,8 @@ REBUILD_ATHENA_TABLES = False     # True replaces all of each run's S3 exports a
 # Outputs, all in output/<COMPARISON_NAME>/
 COMPARISON_NAME        = 'CBECS 2018 vs baseline vs change'  # keep it short on Windows
 MAKE_RESULTS_DASHBOARD = True   # results_dashboard/dashboard.html
+MAKE_RELEASE_DASHBOARD = False  # with it, also results_dashboard/comparison_plots/: RUN_A against CBECS, AMI,
+                                #   RUN_B and COMPARE_TO_RELEASES (unchecked until a reader turns them on)
 INCLUDE_AMI            = False  # the dashboard's AMI tab; needs each run's <run>_timeseries table
 COMPARE_TO_RELEASES    = []     # e.g. [dict(key='r3_2025', label='2025 R3', database='buildstock_sdr',
                                 #   md_table='comstock_amy2018_r3_2025_md_agg_national_parquet', color='#E69F00')]
@@ -139,6 +141,7 @@ def main():
                 + [cspp.AthenaRunRef(**r) for r in COMPARE_TO_RELEASES]),
             comparison=comparison,       # -> output/<COMPARISON_NAME>/results_dashboard/
             database=ATHENA_DATABASE,
+            release_page=MAKE_RELEASE_DASHBOARD,
             )
         if dashboard.skipped_reason:
             logger.warning('results dashboard skipped: %s', dashboard.skipped_reason)

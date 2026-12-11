@@ -2,6 +2,14 @@
 // See top level LICENSE.txt file for license terms.
 const D = window.__DASHBOARD__;
 const $ = s => document.querySelector(s);
+/* The release page (dashboard.build(..., release=True)): the same assessment for
+   readers outside the team. The release under review against CBECS and AMI, the
+   other runs offered but off, no measure tabs, none of the internal QA tables,
+   and an About tab in place of Coverage. Every difference keys off this flag. */
+const RELEASE = !!D.release;
+// One word for a ComStock dataset in the text: the release page compares
+// releases, the standard dashboard compares runs.
+const RUN_NOUN = RELEASE ? "release" : "run";
 /* ---------- one word per REASON a cell is empty ----------
    "n/a" was doing at least three jobs -- the number is missing, the release does
    not publish it, and it cannot exist by construction -- and a reader cannot
@@ -151,8 +159,17 @@ const EUI_METRICS = [["site_energy","Site energy"],["electricity","Electricity"]
                      ["natural_gas","Natural gas"]];
 
 const AMI_REGIONS = Object.keys(D.amiProfiles||{});
+// Region names in reading order whatever their case ("Ab" before "AC"), as
+// dashboard.label_order sorts them on the Python side; lower-case keys keep the
+// order a plain sort gives them. (This file is embedded in the page: no region
+// names in its comments.)
+const byRegionName=(a,b)=>{ const x=String(a).toLowerCase(), y=String(b).toLowerCase();
+  return x<y?-1:x>y?1:(a<b?-1:a>b?1:0); };
+// The assessment's headline region (its best-sampled one) opens the AMI tab.
+const DEFAULT_AMI_REGION = AMI_REGIONS.includes((D.coverage||{}).ami_headline_region)
+  ? D.coverage.ami_headline_region : AMI_REGIONS[0];
 let state = { type: CROSS, tab: "overview", amiMode: "annual",
-              amiRegion: AMI_REGIONS.includes("pepco") ? "pepco" : AMI_REGIONS[0],
+              amiRegion: DEFAULT_AMI_REGION,
               dimSig: false, rankDim: "building_type",
               rankFuel: "electricity.total", rankSig: true,
               measView: "single",
@@ -168,6 +185,9 @@ let state = { type: CROSS, tab: "overview", amiMode: "annual",
               runsHidden: [],
               // other runs drawn on the AMI tab; none by default (see renderAmi)
               amiRuns: [],
+              // lines switched off in the AMI tab's legend: "total" (the total of the
+              // run under review) and "ami" (the metered mean and its interval)
+              amiLinesHidden: [],
               annualMetric: "electricity.total", annualDim: "vintage",
               /* Which breakdown to show. These tabs carried EVERY breakdown
                  stacked one after another - by vintage, census division, floor
@@ -178,7 +198,9 @@ let state = { type: CROSS, tab: "overview", amiMode: "annual",
               xDim: "vintage", distDim: "building_type",
               dpGroup: "Loads", dpDim: "building_type", hfView: "diff",
               euiMetric: "site_energy", euiBasis: "count", euiDim: "vintage",
-              distScale: "whiskers" };
+              distScale: "whiskers",
+              // the histogram's medians and quartiles, off until asked for
+              histStats: false };
 
 const FUEL_SHORT = {electricity:"elec", natural_gas:"gas", fuel_oil:"oil", propane:"propane",
   district_heating:"dist heat", district_cooling:"dist cool", site_energy:"site", all_fuel:"all fuel"};
@@ -291,7 +313,9 @@ function groupedBar(host, rows, series, opts={}){
   const slot = k*bw+(k-1)*inner;
   // the tick plan needs the real slot width, so it comes after the bar sizing
   const plan = tickPlan(rows.map(r=>r.label), slot+gap);
-  const padB = plan.pad;
+  // opts.minPadB and opts.yMax give subplots drawn side by side one baseline and
+  // one y scale, whatever the length of their labels or the size of their bars.
+  const padB = Math.max(plan.pad, opts.minPadB||0);
   // Each category group is centred in an equal slot, so the outer margins match
   // each other and every gap is the same width (the stray +30 on the right used
   // to make the whole plot look shifted left).
@@ -303,7 +327,7 @@ function groupedBar(host, rows, series, opts={}){
   const H = (opts.height||250) + Math.max(0, padB-76), plotH = H-padT-padB;
   const all = rows.flatMap(r => series.map(s=>r.values[s.key]).concat([r.ciHigh]))
                   .filter(v=>v!==null&&v!==undefined&&!Number.isNaN(v));
-  const ax = niceAxis(0, Math.max(...all, 1e-9), 4), max = ax.hi;
+  const ax = niceAxis(0, Math.max(...all, opts.yMax||0, 1e-9), 4), max = ax.hi;
   const y = v => padT+plotH-(v/max)*plotH;
 
   const svg = el("svg",{viewBox:`0 0 ${width} ${H}`,
@@ -409,6 +433,31 @@ function plotFrame(svg, x, y, w, h){
     fill:"none", stroke:"var(--ink-2)", "stroke-width":1, "pointer-events":"none"}));
 }
 
+/* The total of the run under review, where it is drawn over an end-use stack
+   (see profileChart): a dash-dot line in an ink of its own. TOTAL_INK is the
+   light-theme value of --total, for the legend items and the copied image. */
+const TOTAL_INK="#0B2F55", TOTAL_DASH="8 3 1.5 3";
+/* Legend items carry the light-theme hex of the two inks that follow the theme,
+   because the copied image is always light. On screen they are the variables. */
+const screenInk=c=>c==="#1a1d1f"?"var(--ink)":c===TOTAL_INK?"var(--total)":c;
+// 18 wide: one dash, one dot and the start of the next dash of the pattern.
+const dashDotSwatch=color=>`<svg viewBox="0 0 18 10" style="width:18px;height:10px;flex:none"
+  aria-hidden="true"><line x1="0" y1="5" x2="18" y2="5" stroke="${color}" stroke-width="2.2"
+  stroke-dasharray="${TOTAL_DASH}"/></svg>`;
+/* A box on a small sample (st.thin, from the pipeline's THIN_MODELS) is drawn faded, with a
+   dashed outline. Its key and its sentence are here, so that the legend on the page, the
+   expanded legend, the copied image and the description of the tab say the same thing. The key
+   is grey because it stands for every dataset. A legend has it only where a faded box is drawn. */
+const isThin=st=>!!st&&(st.thin===true||st.thin==="True"||st.thin===1);
+const FADED_LABEL=`Faded box: sample of fewer than ${D.distThinModels} buildings`;
+const FADED_ITEM={color:"#4a5157",label:FADED_LABEL,faded:true};
+const FADED_NOTE=`A faded box has a sample of fewer than ${D.distThinModels} buildings (ComStock
+  models or CBECS survey responses), so its percentiles are uncertain.`;
+const fadedSwatch=color=>`<svg viewBox="0 0 11 11" style="width:11px;height:11px;flex:none"
+  aria-hidden="true"><rect x="0.5" y="0.5" width="10" height="10" rx="2" fill="${color}"
+  fill-opacity=".35" stroke="${color}" stroke-width="1" stroke-dasharray="3 2"/></svg>`;
+const fadedKey=()=>`<span class="key">${fadedSwatch("var(--ink-2)")}${esc(FADED_LABEL)}</span>`;
+
 /* One legend renderer for the fullscreen overlay and the side rail, taking the
    same items the PNG export already receives — so a chart's on-screen legend,
    its expanded legend, and its exported legend can never disagree. */
@@ -417,8 +466,12 @@ function legendHTML(items, opts={}){
   const row=i=>{
     // `chip` items carry the real fuel hatch, so the expanded legend shows the
     // same texture as the plot rather than a generic 45-degree stand-in.
-    const col=safeColor(i.color);   // run colours arrive from the driver
-    const sw = i.line
+    const col=safeColor(screenInk(i.color));   // run colours arrive from the driver
+    const sw = i.dashdot
+      ? dashDotSwatch(col)
+      : i.faded
+      ? fadedSwatch("var(--ink-2)")
+      : i.line
       ? `<span style="width:16px;height:0;border-top:${i.dash?"3px dashed":"3px solid"} ${
           col};display:inline-block;flex:none"></span>`
       : i.chip
@@ -737,7 +790,7 @@ function boxPlot(host, cats, series, opts={}){
       // A cell on fewer than the pipeline's THIN_MODELS buildings (st.thin)
       // gets no violin, a faded dashed box and its count in the tip: one
       // surveyed building drawn as a solid distribution misleads.
-      const thin=st.thin===true||st.thin==="True"||st.thin===1;
+      const thin=isThin(st);
       if(kd&&!thin){
         const half=bw*0.92, nP=kd.d.length;
         /* A KDE pads two bandwidths past the data, so a right-skewed EUI
@@ -772,14 +825,14 @@ function boxPlot(host, cats, series, opts={}){
         {cx, cy:y(v), r:1.15, fill:"var(--ink-2)","pointer-events":"none"})));
       g.addEventListener("mousemove", ev=>showTip(
         `<b>${esc(c.label)} · ${esc(s.label)}</b>`+
-        (thin?`<div class="row"><span>thin cell</span><span>${fmt(st.n_models,0)} models — indicative only</span></div>`:"")+
+        (thin?`<div class="row"><span>faded box</span><span>small sample, percentiles uncertain</span></div>`:"")+
         `<div class="row"><span>p95</span><span>${fmt(st.p95,0)}</span></div>`+
         `<div class="row"><span>p75</span><span>${fmt(st.p75,0)}</span></div>`+
         `<div class="row"><span>median</span><span>${fmt(st.p50,0)}</span></div>`+
         `<div class="row"><span>p25</span><span>${fmt(st.p25,0)}</span></div>`+
         `<div class="row"><span>p05</span><span>${fmt(st.p05,0)}</span></div>`+
         `<div class="row"><span>mean (dashed)</span><span>${fmt(st.mean,0)}</span></div>`+
-        `<div class="row"><span>models sampled</span><span>${fmt(st.n_models,0)}</span></div>`, ev));
+        `<div class="row"><span>${s.survey?"survey responses":"models sampled"}</span><span>${fmt(st.n_models,0)}</span></div>`, ev));
       g.addEventListener("mouseleave", hideTip);
       svg.appendChild(g);
     });
@@ -801,7 +854,13 @@ function boxPlot(host, cats, series, opts={}){
 /* ---------- overlaid step histograms ---------- */
 function histChart(host, bins, series, opts={}){
   opts={yLabel:"Share of weighted total", ...opts};
-  const W=680,H=250,padL=58,padR=14,padT=12,padB=44;
+  /* opts.stats holds, per series key, that dataset's {p25, p50, p75}. Each is
+     drawn as a bar from the 25th to the 75th percentile in a strip above the
+     plot, one row per dataset, with a dotted line down the plot at the median.
+     The strip adds to the figure's height and leaves the plot as it was. */
+  const stat = opts.stats ? series.filter(s=>opts.stats[s.key]) : [];
+  const STRIP = 10, stripH = stat.length*STRIP;
+  const W=680,H=250+stripH,padL=58,padR=14,padT=12+stripH,padB=44;
   const keys = series.map(s=>s.key);
   const any = bins.some(b=>keys.some(k=>b.shares[k]!==undefined));
   if(!bins.length||!any){ host.innerHTML='<p class="note">No histogram data.</p>'; return; }
@@ -851,7 +910,31 @@ function histChart(host, bins, series, opts={}){
         b.shares[s.key]===undefined?ABSENT.noValue:(b.shares[s.key]*100).toFixed(1)+"%"}</span></div>`).join(""), ev);
   });
   hit.addEventListener("mouseleave", hideTip);
+  // Median lines go under the hover target, so the bins still answer the pointer.
+  const inX = v => x(Math.min(Math.max(v, xMin), xMax));
+  stat.forEach((s,i)=>{
+    const q=opts.stats[s.key], yy=8+i*STRIP;
+    const g=el("g",{stroke:s.color,fill:"none","pointer-events":"none"});
+    g.appendChild(el("line",{x1:inX(q.p50),y1:yy,x2:inX(q.p50),y2:y(0),"stroke-width":2,
+      "stroke-dasharray":"0.1 5","stroke-linecap":"round"}));
+    g.appendChild(el("line",{x1:inX(q.p25),y1:yy,x2:inX(q.p75),y2:yy,"stroke-width":3}));
+    [q.p25,q.p75].forEach(v=>g.appendChild(
+      el("line",{x1:inX(v),y1:yy-3.5,x2:inX(v),y2:yy+3.5,"stroke-width":2})));
+    svg.appendChild(g);
+    svg.appendChild(el("circle",{cx:inX(q.p50),cy:yy,r:3.4,fill:s.color,
+      stroke:"var(--panel)","stroke-width":1.5,"pointer-events":"none"}));
+  });
   svg.appendChild(hit);
+  stat.forEach((s,i)=>{
+    const q=opts.stats[s.key];
+    const row=el("rect",{x:padL,y:3+i*STRIP,width:plotW,height:STRIP,fill:"transparent"});
+    row.addEventListener("mousemove", ev=>showTip(`<b>${esc(s.label)}</b>`+
+      `<div class="row"><span>75th percentile</span><span>${fmt(q.p75,0)}</span></div>`+
+      `<div class="row"><span>median</span><span>${fmt(q.p50,0)}</span></div>`+
+      `<div class="row"><span>25th percentile</span><span>${fmt(q.p25,0)}</span></div>`, ev));
+    row.addEventListener("mouseleave", hideTip);
+    svg.appendChild(row);
+  });
   plotFrame(svg, padL, padT, plotW, plotH);
   host.innerHTML=""; attachChart(host, svg, opts.copy);
 }
@@ -859,9 +942,12 @@ function histChart(host, bins, series, opts={}){
 /* ONE y scale for a grid of small multiples, computed the same way profileChart
    computes its own so the two cannot disagree. Six seasonal panels each
    autoscaled to itself cannot be read against each other, which is the only
-   reason to put them in a grid in the first place. */
-function sharedProfileMax(panels){
-  let m=0;
+   reason to put them in a grid in the first place.
+   `also` is a value that the scale must hold as well: the highest value of a
+   series that is not drawn now but that the reader can switch on, so that the
+   switch does not move the axis. */
+function sharedProfileMax(panels, also){
+  let m=(also>0&&isFinite(also))?also:0;
   panels.forEach(({sub,opts})=>{
     (sub||[]).forEach(p=>{
       [p.comstock,p.ami,p.amiHi,p.comstock2]
@@ -954,29 +1040,42 @@ function profileChart(host, pts, opts={}){
     });
     svg.appendChild(layer);
   }
-  const line=(key,color,dash,width)=>{
-    const d=pts.filter(p=>p[key]!==null&&p[key]!==undefined)
+  const pathOf=key=>pts.filter(p=>p[key]!==null&&p[key]!==undefined)
       .map((p,i)=>`${i?"L":"M"}${x(p.hour).toFixed(1)},${y(p[key]).toFixed(1)}`).join(" ");
-    svg.appendChild(el("path",{d,fill:"none",stroke:color,"stroke-width":width||2,
-      "stroke-linejoin":"round","stroke-linecap":"round",...(dash?{"stroke-dasharray":dash}:{})}));
+  const line=(key,color,dash,width,cap)=>{
+    svg.appendChild(el("path",{d:pathOf(key),fill:"none",stroke:color,"stroke-width":width||2,
+      "stroke-linejoin":"round","stroke-linecap":cap||"round",...(dash?{"stroke-dasharray":dash}:{})}));
   };
-  // AMI 80% CI as dashed lines, matching the repo's comparison plots. The
-  // uncertainty is multiplicative, so the lines are valid in every scale mode.
-  if(pts.some(p=>p.amiHi!==null&&p.amiHi!==undefined)){
-    line("amiHi","var(--ink)","4 3",1.3);
-    line("amiLo","var(--ink)","4 3",1.3);
-  }
+  // The ComStock totals in drawing order, each [key, colour, dash, width, cap].
   // With a full stack the stack top IS the ComStock total, so no separate line
   // is drawn. When end uses are filtered out the top no longer means that, and
   // the total has to be drawn explicitly or it disappears from the figure.
-  if(!stack || opts.showTotalLine) line("comstock", opts.comstockColor||"#0072B2","");
+  const totals=[];
+  /* `totalInk`: over the end-use stack, the total of the run under review is a
+     dash-dot line in a dark ink of its own (--total). The colour of a release is
+     also an end-use hue (the blue of a release is the blue of cooling), so a line
+     in that colour along the top of the stack read as the edge of an area. An
+     outline in the panel colour was tried first: it left a gap that read as a
+     total above the sum of the end uses. The pattern needs butt caps, because
+     round caps close its gaps. */
+  if(!stack || opts.showTotalLine) totals.push(stack && opts.totalInk
+    ? ["comstock", "var(--total)", TOTAL_DASH, 2.2, "butt"]
+    : ["comstock", opts.comstockColor||"#0072B2", "", 2]);
   if(pts.some(p=>p.comstock2!==null&&p.comstock2!==undefined))
-    line("comstock2", opts.comstock2Color||"#56B4E9","7 4",2);
+    totals.push(["comstock2", opts.comstock2Color||"#56B4E9", "7 4", 2]);
   (opts.extraLines||[]).forEach(l=>{
     if(pts.some(p=>p[l.key]!==null&&p[l.key]!==undefined))
-      line(l.key, l.color, l.dash===undefined?"7 4":l.dash, l.width||2);
+      totals.push([l.key, l.color, l.dash===undefined?"7 4":l.dash, l.width||2]);
   });
-  if(pts.some(p=>p.ami!==null&&p.ami!==undefined)) line("ami","var(--ink)","");
+  // AMI 80% CI as dashed lines, matching the repo's comparison plots. The
+  // uncertainty is multiplicative, so the lines are valid in every scale mode.
+  // `hideAmi`: the reader switched the meters off in the legend.
+  if(!opts.hideAmi && pts.some(p=>p.amiHi!==null&&p.amiHi!==undefined)){
+    line("amiHi","var(--ink)","4 3",1.3);
+    line("amiLo","var(--ink)","4 3",1.3);
+  }
+  totals.forEach(t=>line(...t));
+  if(!opts.hideAmi && pts.some(p=>p.ami!==null&&p.ami!==undefined)) line("ami","var(--ink)","");
   // axes spines on all four sides, like the repo's matplotlib subplots
   svg.appendChild(el("rect",{x:padL,y:padT,width:plotW,height:plotH,
     fill:"none",stroke:"var(--ink-2)","stroke-width":1}));
@@ -1030,7 +1129,7 @@ function profileChart(host, pts, opts={}){
 // to nothing, and the red row labels and peak-week markers copied as black.
 const EXPORT_LIGHT = {"--surface":"#ffffff","--panel":"#ffffff","--ink":"#1a1d1f",
   "--ink-2":"#4a5157","--ink-3":"#767f87","--line":"#e3e6e8","--grid":"#eef1f2",
-  "--good":"#1a7f5a","--bad":"#a8412a"};
+  "--good":"#1a7f5a","--bad":"#a8412a","--total":TOTAL_INK};
 
 // charts: [{svg, label?}] laid out in `cols` columns (1 chart = 1x1, no label row).
 // Widest of a set of labels, in px, via canvas text metrics.
@@ -1099,6 +1198,8 @@ async function copyCharts(charts, cols, title, legendItems){
       l.setAttribute("y1",y+5); l.setAttribute("y2",y+5);
       l.setAttribute("stroke",it.color); l.setAttribute("stroke-width",2.5);
       if(it.dash) l.setAttribute("stroke-dasharray","4 2");
+      // the dash-dot total over an end-use stack: one dash and one dot fit the key
+      if(it.dashdot) l.setAttribute("stroke-dasharray","6 2.2 1.6 2.2");
       out.appendChild(l);
     } else if(it.chip){
       // Real fill + real fuel hatch, from the same defs the plot uses, so the
@@ -1111,6 +1212,14 @@ async function copyCharts(charts, cols, title, legendItems){
       box(safeColor(it.color));
       if(it.pattern) box(`url(#pat-${it.pattern}-${YIQ(it.color)<128?"d":"l"})`);
       const b=box("none"); b.setAttribute("stroke","rgba(0,0,0,.3)");
+    } else if(it.faded){
+      // The faded, dashed box of a small sample, as fadedSwatch draws it on the page.
+      const r=document.createElementNS(NS,"rect");
+      r.setAttribute("x",x+.5); r.setAttribute("y",y+.5); r.setAttribute("width",10);
+      r.setAttribute("height",10); r.setAttribute("rx",2); r.setAttribute("fill",it.color);
+      r.setAttribute("fill-opacity",.35); r.setAttribute("stroke",it.color);
+      r.setAttribute("stroke-width",1); r.setAttribute("stroke-dasharray","3 2");
+      out.appendChild(r);
     } else {
       const r=document.createElementNS(NS,"rect");
       r.setAttribute("x",x); r.setAttribute("y",y); r.setAttribute("width",11);
@@ -1168,9 +1277,15 @@ function wireCopy(btn, getCharts, cols, title, legendItems){
 }
 
 /* export legend builders */
+/* The hatched CBECS end-use bars, in the same words wherever they are drawn. */
+const HATCH_LABEL="CBECS end use (EIA model estimate)";
+const HATCH_BADGE=`<span class="badge">hatched CBECS bars = EIA model estimates</span>`;
+const HATCH_NOTE=`<p class="note">The hatched CBECS bars are end uses that EIA estimates with a model.
+  They are not metered values. A difference from a hatched bar is weaker evidence than a difference
+  from a metered fuel total.</p>`;
 function runLegendItems(withEnduseHatch){
   const items=[{color:D.cbecsColor,label:"CBECS 2018"}];
-  if(withEnduseHatch) items.push({color:D.cbecsColor,label:"CBECS (modeled end use)",hatch:true});
+  if(withEnduseHatch) items.push({color:D.cbecsColor,label:HATCH_LABEL,hatch:true});
   return items.concat(RUNS.map(r=>({color:r.color,label:r.label})));
 }
 function datasetLegendItems(){
@@ -1262,7 +1377,7 @@ function swatch(color,label){
 // the PNG export, which already omitted it).
 function annualLegend(withEnduseHatch=true){
   return `<div class="legend">${swatch(D.cbecsColor,"CBECS 2018")}
-    ${withEnduseHatch?`<span class="key"><span class="sw" style="background:repeating-linear-gradient(45deg,${D.cbecsColor},${D.cbecsColor} 2px,transparent 2px,transparent 4px)"></span>CBECS (modeled end use)</span>`:""}
+    ${withEnduseHatch?`<span class="key"><span class="sw" style="background:repeating-linear-gradient(45deg,${D.cbecsColor},${D.cbecsColor} 2px,transparent 2px,transparent 4px)"></span>${HATCH_LABEL}</span>`:""}
     ${RUNS.map(r=>swatch(r.color,r.label)).join("")}
   </div>`;
 }
@@ -1360,6 +1475,10 @@ function wireFeLegend(rerender){
 const VERDICT_EXCLUDE=["all_fuel.heating","electricity.cooling"];
 function verdictStrip(){
   const all=(annualBy[PRIMARY]||{})["All"]||{};
+  // The run-over-run direction (closer, further, "moved toward CBECS") is for the
+  // standard page. The release page states where the release stands and leaves a
+  // ticked earlier release to the charts below (owner, 2026-12-10).
+  const delta=MULTI&&SECONDARY&&!RELEASE;
   const cards=D.headline.filter(([k])=>!VERDICT_EXCLUDE.includes(k)).map(([k,l])=>{
     const r=all[k];
     if(!r||r.pct_diff===null||r.pct_diff===undefined) return null;
@@ -1367,7 +1486,7 @@ function verdictStrip(){
     const tested=r.within_cbecs_ci95===true||r.within_cbecs_ci95===false;
     const outside=r.within_cbecs_ci95===false;
     let dir=null;
-    if(MULTI&&SECONDARY){
+    if(delta){
       const o=((annualBy[SECONDARY.key]||{})["All"]||{})[k];
       if(o&&o.pct_diff!==null&&o.pct_diff!==undefined){
         const d=Math.abs(p)-Math.abs(o.pct_diff);
@@ -1391,9 +1510,9 @@ function verdictStrip(){
       <span class="badge">national totals, whole stock</span>
       <span class="badge">% of CBECS</span></h2>
     <p class="note" style="margin-top:6px">Largest difference: <b>${esc(worst.label)}</b>,
-    <b>${pct(worst.p)}</b> of CBECS. ${nOut} of ${cards.length} metrics fall outside the CBECS 95%
-    confidence interval${nUntested?`; ${nUntested} has no interval to test against (†)`:""}.
-    ${MULTI&&SECONDARY?`Relative to <b>${runShort(SECONDARY.key)}</b>, ${nBetter} moved toward CBECS and
+    <b>${pct(worst.p)}</b> of CBECS. ${nOut} of ${cards.length} metrics ${nOut===1?"is":"are"} outside the CBECS 95%
+    confidence interval.${nUntested?` ${nUntested} ${nUntested===1?"has":"have"} no interval (†).`:""}
+    ${delta?`Relative to <b>${runShort(SECONDARY.key)}</b>, ${nBetter} moved toward CBECS and
       ${nWorse} moved away.`:""}</p>
     <div class="verdict">${cards.map(c=>`<div class="vcard">
       <div class="vlabel">${esc(c.label)}</div>
@@ -1486,7 +1605,45 @@ function completionPanel(){
   return h+`</div>`;
 }
 
+/* Annual totals by building type, CBECS with its 95% interval against each
+   shown run: the Overview's headline figures. scale converts the stored unit
+   (ft² for floor area) to the one drawn. */
+function drawTypeBars(id, metric, title, unit, scale=1){
+  const sc = v => isNum(v) ? v*scale : v;
+  const rows = D.buildingTypes.map(bt=>{
+    const values={};
+    RUNS.forEach(r=>{ const x=(annualBy[r.key]||{})[bt]||{};
+      values[r.key]=sc((x[metric]||{}).comstock_value); });
+    const c=((annualBy[PRIMARY]||{})[bt]||{})[metric]||{};
+    values.cbecs=sc(c.cbecs_value);
+    return {label:bt, values, ciLow:sc(c.cbecs_ci95_low), ciHigh:sc(c.cbecs_ci95_high)};
+  });
+  groupedBar($(id), rows,
+    [{key:"cbecs",label:"CBECS 2018",color:D.cbecsColor,ci:true}]
+      .concat(RUNS.map(r=>({key:r.key,label:runShort(r.key),color:r.color}))),
+    {height:250, yLabel:unit,
+     copy:{title:`${title} by building type — CBECS 2018 vs `
+             +`${RUNS.map(r=>runShort(r.key)).join(" vs ")} (${unit}, stock totals)`,
+           legend:datasetLegendItems()}});
+}
+/* The release page's Overview, under its intro: the national verdict, then
+   energy and floor area by building type. No gap waterfalls: the bars already
+   show each type's difference, with the survey's interval. */
+function renderReleaseOverview(){
+  const area=floorAreaText();
+  $("#view").innerHTML = verdictStrip() + `<div class="panel"><h2>Annual energy and floor area by
+      building type <span class="badge">CBECS 2018 vs ${RUNS.map(r=>runShort(r.key)).join(" vs ")}</span></h2>
+    <div class="legend">${datasetLegendItems().map(i=>swatch(i.color,i.label)).join("")}</div>
+    <div><h3>Electricity — TBtu</h3><div id="rvr-elec"></div></div>
+    <div style="margin-top:10px"><h3>Natural gas — TBtu</h3><div id="rvr-gas"></div></div>
+    <div style="margin-top:10px"><h3>Floor area — Mft²</h3><div id="rvr-area"></div>
+      ${area?`<p class="note">${area}</p>`:""}</div></div>`;
+  drawTypeBars("#rvr-elec","electricity.total","Annual electricity consumption","TBtu");
+  drawTypeBars("#rvr-gas","natural_gas.total","Annual natural gas consumption","TBtu");
+  drawTypeBars("#rvr-area","sqft","Floor area","Mft²",1e-6);
+}
 function renderOverview(){
+  if(RELEASE) return renderReleaseOverview();
   const cols = D.headline;
   /* Electricity and gas by building type lead the tab: they are the comparison
      the rest of the dashboard elaborates, and they are per fuel because a
@@ -1502,32 +1659,7 @@ function renderOverview(){
       <div style="margin-top:10px"><h3>Natural gas — TBtu</h3><div id="rvr-gas"></div></div></div>`;
   }
   h += verdictStrip();
-  h += completionPanel();
-
-  // ----- ranked "where to look" -----
-  const rankDims={building_type:"Building type", vintage:"Building type × vintage",
-    census_division:"Building type × census division", size_bin:"Building type × floor area bin"};
-  const rankFuels=[["electricity.total","Electricity"],["natural_gas.total","Natural gas"]];
-  const rankFuelLab=(rankFuels.find(f=>f[0]===state.rankFuel)||["","Electricity"])[1];
-  h+=`<div class="panel"><div class="head"><h2>Largest ${rankFuelLab.toLowerCase()} gaps by segment
-      — TBtu (ComStock − CBECS)
-      <span class="badge">${runShort(PRIMARY)} vs CBECS 2018</span>
-      <span class="badge">ranked by absolute miss</span></h2>
-      <span class="spacer"></span>
-      <select id="rankDim">${Object.entries(rankDims).map(([k,v])=>
-        `<option value="${k}" ${k===state.rankDim?"selected":""}>${v}</option>`).join("")}</select>
-      <select id="rankFuel">${rankFuels.map(([k,v])=>
-        `<option value="${k}" ${k===state.rankFuel?"selected":""}>${v}</option>`).join("")}</select>
-      <label style="font-size:12.5px;color:var(--ink-2)"><input type="checkbox" id="rankSig"
-        ${state.rankSig?"checked":""}> outside CBECS 95% CI only</label></div>
-    <p class="note">Segments ordered by how many TBtu they contribute to the national gap — a
-    ranking by absolute miss, so a huge percentage error on a tiny segment cannot outrank a modest
-    error on a big one. Attribution splits each gap exactly: ΔT = ΔA·I<sub>CBECS</sub> +
-    A<sub>CS</sub>·ΔI — the <b>area</b> term is what the floor-area mismatch alone would produce at
-    CBECS intensity, the <b>intensity</b> term is the behavioral difference over ComStock's own
-    floor area; a segment is labeled by a term carrying ≥70% of the combined magnitude. Click a row
-    to open that building type.</p>
-    <div class="scroll" id="rankTable"></div></div>`;
+  h += completionPanel() + rankPanel();
 
   /* Both fuels, always. This used to follow the ranked table's fuel selector,
      which sits in a different panel — so the waterfall could read as
@@ -1547,26 +1679,10 @@ function renderOverview(){
   // Drawn whether or not there is a comparison run: with one run it is simply
   // CBECS against that run, which is still the headline comparison.
   [["electricity.total","Electricity","#rvr-elec"],
-   ["natural_gas.total","Natural gas","#rvr-gas"]].forEach(([metric,lab,id])=>{
-    const rows = D.buildingTypes.map(bt=>{
-      const values={};
-      RUNS.forEach(r=>{ const x=(annualBy[r.key]||{})[bt]||{};
-        values[r.key]=(x[metric]||{}).comstock_value; });
-      const cb=(annualBy[PRIMARY]||{})[bt]||{};
-      const c=cb[metric]||{};
-      values.cbecs=c.cbecs_value;
-      return {label:bt, values, ciLow:c.cbecs_ci95_low, ciHigh:c.cbecs_ci95_high};
-    });
-    groupedBar($(id), rows,
-      [{key:"cbecs",label:"CBECS 2018",color:D.cbecsColor,ci:true}]
-        .concat(RUNS.map(r=>({key:r.key,label:runShort(r.key),color:r.color}))),
-      {height:250, yLabel:"TBtu",
-       copy:{title:`Annual ${lab.toLowerCase()} consumption by building type — CBECS 2018 vs `
-               +`${RUNS.map(r=>runShort(r.key)).join(" vs ")} (TBtu, stock totals)`,
-             legend:datasetLegendItems()}});
-  });
-  renderRankTable();
+   ["natural_gas.total","Natural gas","#rvr-gas"]].forEach(([metric,lab,id])=>
+    drawTypeBars(id, metric, `Annual ${lab.toLowerCase()} consumption`, "TBtu"));
   renderWaterfall();
+  renderRankTable();
   /* Re-render the whole tab, not just the table: the panel HEADING names the
      selected fuel and granularity, and it lives in the markup built above. A
      partial re-render swapped the table's contents while leaving the title
@@ -1578,6 +1694,33 @@ function renderOverview(){
   $("#rankSig").addEventListener("change",e=>{ state.rankSig=e.target.checked; rerankAll(); });
   document.querySelectorAll("tr.clickable").forEach(tr=>
     tr.addEventListener("click",()=>{ state.type=tr.dataset.type; setTab("annual"); }));
+}
+
+/* ----- ranked "where to look" ----- */
+function rankPanel(){
+  const rankDims={building_type:"Building type", vintage:"Building type × vintage",
+    census_division:"Building type × census division", size_bin:"Building type × floor area bin"};
+  const rankFuels=[["electricity.total","Electricity"],["natural_gas.total","Natural gas"]];
+  const rankFuelLab=(rankFuels.find(f=>f[0]===state.rankFuel)||["","Electricity"])[1];
+  return `<div class="panel"><div class="head"><h2>Largest ${rankFuelLab.toLowerCase()} gaps by segment
+      — TBtu (ComStock − CBECS)
+      <span class="badge">${runShort(PRIMARY)} vs CBECS 2018</span>
+      <span class="badge">ranked by absolute miss</span></h2>
+      <span class="spacer"></span>
+      <select id="rankDim">${Object.entries(rankDims).map(([k,v])=>
+        `<option value="${k}" ${k===state.rankDim?"selected":""}>${v}</option>`).join("")}</select>
+      <select id="rankFuel">${rankFuels.map(([k,v])=>
+        `<option value="${k}" ${k===state.rankFuel?"selected":""}>${v}</option>`).join("")}</select>
+      <label style="font-size:12.5px;color:var(--ink-2)"><input type="checkbox" id="rankSig"
+        ${state.rankSig?"checked":""}> outside CBECS 95% CI only</label></div>
+    <p class="note">Segments ordered by how many TBtu they contribute to the national gap — a
+    ranking by absolute miss, so a huge percentage error on a tiny segment cannot outrank a modest
+    error on a big one. Attribution splits each gap exactly: ΔT = ΔA·I<sub>CBECS</sub> +
+    A<sub>CS</sub>·ΔI — the <b>area</b> term is what the floor-area mismatch alone would produce at
+    CBECS intensity, the <b>intensity</b> term is the behavioral difference over ComStock's own
+    floor area; a segment is labeled by a term carrying ≥70% of the combined magnitude. Click a row
+    to open that building type.</p>
+    <div class="scroll" id="rankTable"></div></div>`;
 }
 
 /* build ranked segment rows for one fuel at one granularity */
@@ -1761,6 +1904,35 @@ function allRows(keys){
   }).filter(Boolean);
 }
 
+/* Annual consumption by fuel, as two subplots on one y scale: each fuel on the
+   left and the site totals on the right. The totals used to stand in the same
+   row as the fuels they are the sum of, where they read as two more fuels.
+   `rowsFor` is allRows, or the one-building-type version of it. */
+const SITE_TOTALS={"site_energy.cbecs_fuels":"CBECS fuels",
+                   "site_energy.total":"all fuels (ComStock)"};
+function fuelPanelsHTML(id){
+  return `<div class="grid2">
+      <div><h3>Each fuel — TBtu</h3><div class="scroll" id="${id}"></div></div>
+      <div><h3>Site energy total — TBtu</h3><div class="scroll" id="${id}-site"></div></div></div>
+    <p class="note"><b>CBECS fuels</b> is the total of the four fuels in the CBECS survey:
+      electricity, natural gas, fuel oil and district heating. <b>All fuels</b> adds propane and
+      district cooling, which only ComStock reports. The two charts have the same scale.</p>`;
+}
+function drawFuelPanels(id, rowsFor, scope){
+  const fuels=rowsFor((D.fuelTotals||[]).filter(k=>!(k in SITE_TOTALS)));
+  const site=Object.keys(SITE_TOTALS).filter(k=>(D.fuelTotals||[]).includes(k))
+    .flatMap(k=>rowsFor([k]).map(r=>({...r, label:SITE_TOTALS[k]})));
+  const series=annualSeries();
+  const top=rows=>Math.max(0, ...rows.flatMap(r=>
+    series.map(s=>r.values[s.key]).concat([r.ciHigh])).filter(isNum));
+  const shared={height:245, yMax:Math.max(top(fuels), top(site)),
+    minPadB:Math.max(tickPlan(fuels.map(r=>r.label)).pad, tickPlan(site.map(r=>r.label)).pad)};
+  groupedBar($(`#${id}`), fuels, series, {...shared,
+    copy:{title:`${scope} — annual consumption by fuel (TBtu)`, legend:runLegendItems(false)}});
+  groupedBar($(`#${id}-site`), site, series, {...shared,
+    copy:{title:`${scope} — annual site energy total (TBtu)`, legend:runLegendItems(false)}});
+}
+
 const CROSS_BIN_DIMS=["building_type","vintage","census_division","size_bin","climate_zone"];
 
 /* waterfall items decomposing one fuel's gap by end use, for one type or "All".
@@ -1843,21 +2015,22 @@ function renderEnduseWaterfalls(cat){
                    {color:WF_RESID,label:"CBECS disaggregation residual"}]}});
 }
 
-function dimSigToggle(){
-  return `<label style="font-size:12.5px;color:var(--ink-2);display:inline-flex;gap:6px;
-    align-items:center;margin-left:auto"><input type="checkbox" id="dimSig"
-    ${state.dimSig?"checked":""}> dim bars consistent with CBECS (inside 95% CI)</label>`;
-}
-function wireDimSig(rerender){
-  const c=$("#dimSig");
-  if(c) c.addEventListener("change",e=>{ state.dimSig=e.target.checked; rerender(); syncHash(); });
-}
+/* The tabs whose bars can be dimmed where the run under review is inside the
+   CBECS 95% confidence interval: the tabs that draw CBECS bars with that
+   interval. The checkbox is in the header (see init), beside the building type
+   and the compared releases, so it stays in reach all the way down a long tab.
+   It used to sit at the right end of the Annual tab's first panel, where it
+   scrolled away and was easy to miss, and the Overview had none. Both pages draw
+   such bars on the Overview (drawTypeBars) and on the Annual tab. */
+const dimSigApplies=t=>t==="annual"||t==="overview";
 
 /* Breakdown selector shared by the annual and distribution panel families.
    Segmented, using the same .tabs/.tab furniture as the view switchers, so it
    reads as "pick one" rather than as a filter that might be hiding data.
    `dims` is [[key,label],...]; ALL_DIMS shows every breakdown at once. */
 const ALL_DIMS="all";
+// The first entry of the header's building type list, as the text names it.
+const ALL_TYPES_LABEL="All building types";
 /* Resolve the selection against what this view actually offers. Falling back to
    ALL when the stored dimension is unavailable was wrong: choosing a building
    type drops `building_type` from the distribution breakdowns, which silently
@@ -1887,15 +2060,18 @@ const dimsToShow=(available, current)=>{
   return sel===ALL_DIMS ? available : [sel];
 };
 
-/* Sticky section index for a long tab -- navigation, not a filter: every panel
-   stays on the page. `sections` is [[id, label], ...] of what IS on the page;
+/* Sticky section index for a long tab. `sections` is [[id, label, dim?], ...]:
+   every section the tab offers, so the list does not change with what the tab
+   draws. A section with a `dim` is one breakdown of several that the tab draws
+   one at a time, and the caller of wireJumpBar shows it before the page scrolls.
    `extra` is markup for the bar's right end, for a control that should stay in
    reach while scrolling. */
 function jumpBarHTML(sections, extra=""){
   return `<div class="panel jumpbar" style="position:sticky;top:var(--ctl-h,64px);z-index:20;padding:9px 14px">
     <div class="legend" style="gap:6px 10px;margin:0"><span class="legend-title"
-      style="margin:0 4px 0 0">Jump to</span>${sections.map(([id,lab])=>
-      `<a class="jump" href="javascript:void 0" data-jump="${id}">${lab}</a>`).join("")}${extra}</div></div>`;
+      style="margin:0 4px 0 0">Jump to</span>${sections.map(([id,lab,dim])=>
+      `<a class="jump" href="javascript:void 0" data-jump="${id}"${
+        dim?` data-jump-dim="${dim}"`:""}>${lab}</a>`).join("")}${extra}</div></div>`;
 }
 /* The bar sticks just under the sticky header, and the legend rails under
    both. Neither height is fixed -- the header's tabs and run toggles wrap with
@@ -1911,7 +2087,7 @@ const STICKY_RO=window.ResizeObserver?new ResizeObserver(setStickyH):null;
 // taken while the page is still short would clamp the reader's scroll position.
 // Scroll manually: a real #anchor href would overwrite the state hash the
 // whole dashboard deep-links through.
-function wireJumpBar(){
+function wireJumpBar(resolve){
   setStickyH();
   if(STICKY_RO){
     STICKY_RO.disconnect();
@@ -1919,7 +2095,8 @@ function wireJumpBar(){
   }
   document.querySelectorAll("[data-jump]").forEach(a=>a.addEventListener("click",ev=>{
     ev.preventDefault();
-    const t=document.getElementById(a.dataset.jump);
+    // `resolve` can put a section on the page first, and names where to land
+    const t=(resolve&&resolve(a))||document.getElementById(a.dataset.jump);
     if(t) window.scrollTo({top:t.getBoundingClientRect().top+window.scrollY
                                -stickyH(".controls")-stickyH(".jumpbar")-10,
                            behavior:"smooth"});
@@ -1930,25 +2107,29 @@ function renderCross(){
   let h=`<div class="panel"><div class="head">
     <h2>Annual energy by every breakdown — TBtu, kBtu/ft²·yr, Mft²
       <span class="badge">CBECS 2018 vs ${RUNS.map(r=>runShort(r.key)).join(" vs ")}</span>
-      <span class="badge">whole stock, all building types</span></h2>${dimSigToggle()}</div>
+      <span class="badge">whole stock, all building types</span></h2></div>
     ${annualLegend(false)}
-    <p class="note">Whiskers are the CBECS 95% confidence interval, on totals.</p></div>`;
+    ${RELEASE?"":`<p class="note">Whiskers are the CBECS 95% confidence interval, on totals.</p>`}</div>`;
 
   /* This tab is ~33 charts in one scroll (every bin, both fuels, three columns
      each) because that full grid was asked for deliberately. An index makes it
      navigable without removing any of it. */
   const availDims=CROSS_BIN_DIMS.filter(d=>D.byDim[d]);
   const shownDims=dimsToShow(availDims, state.xDim);
-  // the index lists what is actually on the page, so it can never point at a
-  // section the breakdown selector has hidden
+  /* The index lists every breakdown the tab offers, not only the one drawn. It
+     used to list what was on the page, so its last link changed with the
+     breakdown selected further down, and the bar did not show which breakdowns
+     exist. A link to a breakdown that is not drawn shows it first (see the
+     wireJumpBar call at the end of this function). */
+  const dimLab=d=>(D.dimensions[d]||{label:d}).label.replace(/,.*$/,"");
+  const byLab=d=>{ const l=dimLab(d); return "By "+l.charAt(0).toLowerCase()+l.slice(1); };
   const SECTIONS=[["sec-fuels","By fuel"],["sec-enduse","By end use"]]
-    .concat(shownDims.map(d=>
-      ["sec-"+d,(D.dimensions[d]||{label:d}).label.replace(/,.*$/,"")]))
-    .concat([["sec-gap","End-use gap waterfalls"]]);
+    .concat(availDims.map(d=>["sec-"+d, byLab(d), d]))
+    .concat(RELEASE?[]:[["sec-gap","End-use gap waterfalls"]]);
   h+=jumpBarHTML(SECTIONS);
   h+=`<div class="panel" id="sec-fuels"><h2 style="margin-top:0">Annual consumption by fuel — TBtu
       <span class="badge">whole stock, national</span></h2>
-      <div class="scroll" id="all-fuels"></div></div>`;
+      ${fuelPanelsHTML("all-fuels")}</div>`;
   /* This chart hatches its CBECS bars, so it needs the hatch key — and it cannot
      borrow the legend at the top of the tab, which sits above the by-fuel chart
      and correctly omits the hatch. Keying "the hatch belongs only on charts that
@@ -1957,18 +2138,17 @@ function renderCross(){
   h+=`<div class="panel" id="sec-enduse"><h2 style="margin-top:0">Annual consumption by fuel and
       end use — TBtu
       <span class="badge">whole stock, national</span>
-      <span class="badge">CBECS end uses hatched = EIA disaggregation</span></h2>
+      ${HATCH_BADGE}</h2>
       ${annualLegend()}
       <div class="scroll" id="all-enduse"></div>
-      <p class="note">Hatched CBECS bars are EIA statistical disaggregations, not metered values —
-      a difference against them is weaker evidence than one against a metered fuel total.</p></div>`;
+      ${HATCH_NOTE}</div>`;
 
   /* The selector opens the section it governs. It used to sit in the sticky bar
      at the top of the tab, directly above the two whole-stock charts — which it
      does not affect — so it read as a filter that was being ignored. A control
      immediately above content it does not change is worse than no control, and
      placing it here also marks where the breakdown section starts. */
-  h+=`<div class="panel"><div class="head" style="margin:0">
+  h+=`<div class="panel" id="sec-breakdown"><div class="head" style="margin:0">
       <h2 style="margin:0">Each fuel by breakdown — Total and Intensity side by side</h2></div>
     <div class="head" style="margin:10px 0 0"><span class="legend-title"
         style="margin:0 8px 0 0">Breakdown for the panels below</span>
@@ -1986,8 +2166,8 @@ function renderCross(){
     if(isBT){
       h+=`<div class="panel"${anchor}><h2 style="margin-top:0">Floor area by building type
         <span class="badge">Mft²</span></h2>
-        <p class="note" style="margin-top:0">The prevalence term for the two panels below,
-        full-width because fifteen types need the room.</p>
+        <p class="note" style="margin-top:0">The floor area for the two fuel panels below. A total
+        in those panels is this floor area multiplied by the intensity.</p>
         <div class="scroll" id="x-bt-area"></div></div>`;
       anchor="";
     }
@@ -1996,13 +2176,12 @@ function renderCross(){
       anchor="";
     });
   });
-  h+=enduseWaterfallPanel("All", ' id="sec-gap"');
+  // The release page has no gap waterfalls: the bars above show each gap with its interval.
+  if(!RELEASE) h+=enduseWaterfallPanel("All", ' id="sec-gap"');
   $("#view").innerHTML=h;
-  renderEnduseWaterfalls("All");
+  if(!RELEASE) renderEnduseWaterfalls("All");
 
-  groupedBar($("#all-fuels"), allRows(D.fuelTotals), annualSeries(),
-    {height:245, copy:{title:"All building types — fuel totals (TBtu)",
-                       legend:runLegendItems(false)}});
+  drawFuelPanels("all-fuels", allRows, "All building types");
   groupedBar($("#all-enduse"), allRows(D.endUses), annualSeries(),
     {height:265, copy:{title:"All building types — end uses by fuel (TBtu)",
                        legend:runLegendItems(true)}});
@@ -2035,9 +2214,15 @@ function renderCross(){
          copy:{title:"Floor area by building type (Mft²)", legend:runLegendItems(false)}});
     }
   });
-  wireDimSig(renderCross);
   wireDimToggle("xDimCtl", "xDim", renderCross);
-  wireJumpBar();
+  wireJumpBar(a=>{
+    const dim=a.dataset.jumpDim, drawn=resolveDim(availDims, state.xDim);
+    // a fixed section, or every breakdown is drawn: scroll to the section itself
+    if(!dim || drawn===ALL_DIMS) return null;
+    if(drawn!==dim){ state.xDim=dim; syncHash(); renderCross(); }
+    // one breakdown is drawn at a time: land on its selector, which marks it
+    return document.getElementById("sec-breakdown");
+  });
 }
 
 function renderAnnual(){
@@ -2061,16 +2246,15 @@ function renderAnnual(){
     <div class="panel"><div class="head">
       <h2>${bt}: annual consumption by fuel — TBtu
         <span class="badge">CBECS 2018 vs ${RUNS.map(r=>runShort(r.key)).join(" vs ")}</span>
-        <span class="badge">national totals</span></h2>${dimSigToggle()}</div>
-      ${annualLegend(false)}<div class="scroll" id="c-fuels"></div>
-      <p class="note">Whiskers are the CBECS 95% confidence interval from its jackknife replicate
-      weights. A bar inside the whiskers is consistent with the survey, not a gap to close.</p></div>
+        <span class="badge">national totals</span></h2></div>
+      ${annualLegend(false)}${fuelPanelsHTML("c-fuels")}
+      ${RELEASE?"":`<p class="note">Whiskers are the CBECS 95% confidence interval from its jackknife replicate
+      weights. A bar inside the whiskers is consistent with the survey, not a gap to close.</p>`}</div>
     <div class="panel"><h2>${bt}: annual consumption by fuel and end use — TBtu
         <span class="badge">CBECS 2018 vs ${RUNS.map(r=>runShort(r.key)).join(" vs ")}</span>
-        <span class="badge">CBECS end uses hatched = EIA disaggregation</span></h2>
+        ${HATCH_BADGE}</h2>
       ${annualLegend()}<div class="scroll" id="c-enduse"></div>
-      <p class="note">Hatched CBECS bars are EIA statistical disaggregations, not metered values —
-      a difference against them is weaker evidence than one against a metered fuel total.</p></div>`;
+      ${HATCH_NOTE}</div>`;
   const pairDims=Object.keys(D.byPair);
   const shownPairDims=dimsToShow(pairDims, state.xDim);
   h+=`<div class="panel"><div class="head" style="margin:0">
@@ -2085,11 +2269,10 @@ function renderAnnual(){
       h+=fuelBinPanel(`p-${dim}-${slug}`, fuelLab, `${spec.label.toLowerCase()} — ${bt}`);
     });
   });
-  h+=enduseWaterfallPanel(bt);
+  if(!RELEASE) h+=enduseWaterfallPanel(bt);
   $("#view").innerHTML=h;
-  renderEnduseWaterfalls(bt);
-  groupedBar($("#c-fuels"), mk(D.fuelTotals), annualSeries(),
-    {height:245, copy:{title:`${bt} — fuel totals (TBtu)`, legend:runLegendItems(false)}});
+  if(!RELEASE) renderEnduseWaterfalls(bt);
+  drawFuelPanels("c-fuels", mk, bt);
   groupedBar($("#c-enduse"), mk(D.endUses), annualSeries(),
     {height:265, copy:{title:`${bt} — end uses by fuel (TBtu)`, legend:runLegendItems(true)}});
   shownPairDims.forEach(dim=>{
@@ -2106,7 +2289,6 @@ function renderAnnual(){
          copy:{title:`Floor area by ${binLab} — ${bt} (Mft²)`, legend:runLegendItems(false)}});
     });
   });
-  wireDimSig(renderAnnual);
   wireDimToggle("pDimCtl", "xDim", renderAnnual);
 }
 
@@ -2114,6 +2296,7 @@ function renderAnnual(){
    carries a crossed row for it, otherwise pooled. Older assessments have no
    `btype` column at all, so treat a missing one as "All" and behave as before
    rather than filtering everything away. */
+const ALL_CAT="All";   // the category that holds every building type together
 const distScope = () => {
   if(state.type===CROSS) return "All";
   const q=QUANT||[];
@@ -2126,7 +2309,8 @@ function distBoxCats(dim, metric, basis, datasets){
   const q=QUANT.filter(r=>r.metric===metric&&r.basis===basis&&r.dimension===dim
     && (r.btype===undefined || r.btype===scope));
   const order=D.ordered[dim]||D.sizeBinOrder;
-  const cands=[...new Set(q.map(r=>r.category))];
+  // ALL_CAT is every building type together: the histogram's row, not a box.
+  const cands=[...new Set(q.map(r=>r.category))].filter(c=>c!==ALL_CAT);
   cands.sort((a,b)=> order?order.indexOf(a)-order.indexOf(b):String(a).localeCompare(String(b)));
   return cands.map(cat=>{
     const stats={};
@@ -2136,32 +2320,25 @@ function distBoxCats(dim, metric, basis, datasets){
   }).filter(c=>Object.keys(c.stats).length);
 }
 
-function renderDistributions(){
-  const basis=state.euiBasis, scale=state.distScale||"whiskers";
-  const datasets=[{key:"CBECS 2018",label:"CBECS 2018",color:D.cbecsColor}]
-    .concat(RUNS.map(r=>({key:r.key,label:r.label,color:r.color})));
-
-  // Every bin is shown, stacked: building type full-width (15 categories), the
-  // other bins with the three fuels side by side.
-  let h=`<div class="panel"><div class="head">
-      <h2>Site and fuel EUI distributions by segment — kBtu/ft²·yr
-        <span class="badge">CBECS 2018 vs ${RUNS.map(r=>runShort(r.key)).join(" vs ")}</span>
-        <span class="badge">${basis==="count"?"building-count weighted":"floor-area weighted"}</span>
-      </h2><span class="spacer"></span>
-      <div class="tabs" role="group" aria-label="Weighting">
-        <button class="tab" data-basis="count" aria-selected="${basis==="count"}">By buildings</button>
-        <button class="tab" data-basis="area" aria-selected="${basis==="area"}">By floor area</button>
-      </div>
-      <div class="tabs" role="group" aria-label="Axis" style="margin-left:8px">
-        <button class="tab" data-scale="whiskers" aria-selected="${scale==="whiskers"}">Axis to p95</button>
-        <button class="tab" data-scale="full" aria-selected="${scale==="full"}">Full range</button>
-      </div></div>
-    <div class="legend">${datasets.map(d=>swatch(d.color,d.label)).join("")}</div>
-    <p class="note">Every part of these is <b>weighted on the basis in the badge above</b>:
+function distNote(basis){
+  if(RELEASE) return `Each box spans the 25th to the 75th percentile. The weighting is by ${
+    basis==="count"?"building count, which describes a typical building"
+      :"floor area, which describes where the floor area and most of the energy are"}.
+    The solid line is the median, and the dashed line is the mean. The whiskers end at the 5th and
+    95th percentiles. The shaded outline shows the density. The dots are buildings more than 1.5
+    times the interquartile range beyond the box. Hover over a box to see its statistics and its
+    sample size. <b>To the 95th percentile</b> ends each axis just above the highest 95th
+    percentile. The corner of the chart then gives the number of dots above the axis. <b>Full
+    range</b> shows every dot.${distScope()==="All"?` In a breakdown other than building type,
+    each category contains all building types. A difference there can come from the mix of
+    building types as well as from their energy use.`:""} A building without natural gas counts as
+    zero gas use in both datasets. CBECS covers only buildings over 1,000 ft², so the smallest
+    floor-area bin is ComStock only.`;
+  return `Every part of these is <b>weighted on the basis in the badge above</b>:
     <b>box</b> = interquartile range (p25–p75), <b>solid line</b> = median, <b>dashed line</b> =
     mean, <b>whiskers</b> = 5th and 95th percentiles, <b>dots</b> = points beyond 1.5×IQR, and the
-    shaded outline is a kernel density. Hover for the full statistics and sample size.
-    <b>Axis to p95</b> ends each axis just past the highest 95th-percentile whisker so the boxes
+    shaded outline is a kernel density. ${FADED_NOTE} Hover for the full statistics and sample size.
+    <b>To the 95th percentile</b> ends each axis just past the highest 95th-percentile whisker so the boxes
     stay readable; the density and any outliers beyond it are cut at the frame and counted in the
     figure's corner. <b>Full range</b> extends the axis to the last outlier.
     ${basis==="count"
@@ -2171,7 +2348,14 @@ function renderDistributions(){
     stock composition as much as building physics. Gas nulls in CBECS count as zero so both sides
     describe all buildings; floor-area bins are derived from continuous floor area with identical
     edges on both sides, and CBECS has no buildings under 1,000 ft², so that bin is
-    ComStock-only.</p></div>`;
+    ComStock-only.`;
+}
+
+function renderDistributions(){
+  const basis=state.euiBasis, scale=state.distScale||"whiskers";
+  // `survey`: the sample of this dataset is survey responses, not models (the box's tip).
+  const datasets=[{key:"CBECS 2018",label:"CBECS 2018",color:D.cbecsColor,survey:true}]
+    .concat(RUNS.map(r=>({key:r.key,label:r.label,color:r.color})));
 
   // "By building type" is a cross-stock cut: it appears only in the "All types"
   // view, since with one building type selected it would just repeat 15 types.
@@ -2181,6 +2365,36 @@ function renderDistributions(){
        selecting one no longer leaves every panel unchanged. */
     .filter(dim=>dim!=="building_type"||distScope()==="All");
   const distDims=dimsToShow(distAvail, state.distDim);
+  // The boxes of every chart on the tab. They are read before the legend is written, because
+  // the legend has the key of a faded box only where one is drawn.
+  const boxes={};
+  distDims.forEach(dim=>EUI_METRICS.forEach(([m])=>{
+    boxes[`${dim}|${m}`]=distBoxCats(dim,m,basis,datasets); }));
+  const hasFaded=cats=>cats.some(c=>Object.values(c.stats).some(isThin));
+  const anyFaded=Object.values(boxes).some(hasFaded);
+
+  // Every bin is shown, stacked: building type full-width (15 categories), the
+  // other bins with the three fuels side by side.
+  let h=`<div class="panel"><div class="head">
+      <h2>Site and fuel EUI distributions — kBtu/ft²·yr
+        <span class="badge">CBECS 2018 vs ${RUNS.map(r=>runShort(r.key)).join(" vs ")}</span>
+        <span class="badge">${basis==="count"?"building-count weighted":"floor-area weighted"}</span>
+      </h2></div>
+    <div class="ctls">
+      <span class="ctl"><span class="lab">Weight by</span>
+        <div class="tabs" role="group" aria-label="Weighting">
+          <button class="tab" data-basis="count" aria-selected="${basis==="count"}">Buildings</button>
+          <button class="tab" data-basis="area" aria-selected="${basis==="area"}">Floor area</button>
+        </div></span>
+      <span class="ctl"><span class="lab">Axis range</span>
+        <div class="tabs" role="group" aria-label="Axis range">
+          <button class="tab" data-scale="whiskers" aria-selected="${scale==="whiskers"}">To the 95th percentile</button>
+          <button class="tab" data-scale="full" aria-selected="${scale==="full"}">Full range</button>
+        </div></span></div>
+    <div class="legend">${datasets.map(d=>swatch(d.color,d.label)).join("")}${
+      anyFaded?fadedKey():""}</div>
+    <p class="note">${distNote(basis)}</p></div>`;
+
   h+=`<div class="panel"><div class="head" style="margin:0">
       <h2 style="margin:0">EUI distributions by breakdown</h2></div>
     <div class="head" style="margin:10px 0 0"><span class="legend-title"
@@ -2206,17 +2420,24 @@ function renderDistributions(){
     }
   });
 
-  const histType = state.type===CROSS ? D.buildingTypes[0] : state.type;
+  // With no building type selected the histogram is of every building type
+  // together. It used to be of the first type in the list, under a title that
+  // named that type, which read as a selection the reader had not made.
+  const histType = state.type===CROSS ? ALL_CAT : state.type;
+  const histName = state.type===CROSS ? ALL_TYPES_LABEL : state.type;
   h+=`<div class="panel"><div class="head">
-      <h2>${histType}: ${(EUI_METRICS.find(m=>m[0]===state.euiMetric)||["","Site energy"])[1]
+      <h2>${histName}: ${(EUI_METRICS.find(m=>m[0]===state.euiMetric)||["","Site energy"])[1]
         .toLowerCase()} EUI distribution — % of
         ${basis==="count"?"buildings":"floor area"} per bin
         <span class="badge">kBtu/ft²·yr</span>
-        <span class="badge">clipped at the 99th percentile</span></h2><span class="spacer"></span>
-      <select id="histMetric" aria-label="Metric">${EUI_METRICS.map(([k,l])=>
-        `<option value="${k}" ${k===state.euiMetric?"selected":""}>${l}</option>`).join("")}</select>
-      </div>
-      <div class="legend">${datasets.map(d=>swatch(d.color,d.label)).join("")}</div>
+        <span class="badge">clipped at the 99th percentile</span></h2></div>
+      <div class="ctls">
+        <span class="ctl"><label for="histMetric">Fuel</label>
+          <select id="histMetric">${EUI_METRICS.map(([k,l])=>
+          `<option value="${k}" ${k===state.euiMetric?"selected":""}>${l}</option>`).join("")}</select></span>
+        <label class="ctl check"><input type="checkbox" id="histStats"${state.histStats?" checked":""}>
+          Median and interquartile range</label></div>
+      <div class="legend" id="histlegend"></div>
       <div id="hist"></div>
       <p class="note" id="histnote"></p></div>`;
   $("#view").innerHTML=h;
@@ -2226,10 +2447,11 @@ function renderDistributions(){
     const lab=((D.distDims[dim]||{}).label||dim).toLowerCase();
     EUI_METRICS.forEach(([m,ml])=>{
       boxPlot($(`#dist-${dim}-${m.replace(/[^a-z_]/g,"")}`),
-              distBoxCats(dim,m,basis,datasets), datasets,
+              boxes[`${dim}|${m}`], datasets,
               {height:compact?260:290, compact, scale:state.distScale||"whiskers",
                copy:{title:`${ml} EUI by ${lab} (kBtu/ft²·yr, ${basis==="count"?"building":"floor-area"}-weighted)`,
-                     legend:datasetLegendItems()}});
+                     legend:datasetLegendItems().concat(
+                       hasFaded(boxes[`${dim}|${m}`])?[FADED_ITEM]:[])}});
     });
   });
 
@@ -2243,19 +2465,45 @@ function renderDistributions(){
     (byBin[k] ||= {left:r.bin_left,right:r.bin_right,shares:{}}).shares[r.dataset]=r.weighted_share;
   });
   const bins=Object.values(byBin).sort((a,b)=>a.left-b.left);
+  /* Each dataset's median and quartiles, from the table the boxes are drawn from,
+     so a histogram and a box of the same buildings give one median. Drawn only
+     when the reader asks: three datasets' lines over the steps are a lot to read. */
+  const quart={};
+  datasets.forEach(d=>{
+    const r=QUANT.find(x=>x.dataset===d.key&&x.metric===metric&&x.basis===basis
+      &&x.dimension==="building_type"&&x.category===bt&&(x.btype===undefined||x.btype===ALL_CAT));
+    if(r&&isNum(r.p25)&&isNum(r.p50)&&isNum(r.p75)) quart[d.key]=r;
+  });
+  const showStats=!!state.histStats && bins.length>0;
+  $("#histlegend").innerHTML=datasets.map(d=>{
+    const q=showStats&&quart[d.key];
+    return swatch(d.color, d.label+(q?`: median ${fmt(q.p50,0)}, 25th to 75th percentile ${
+      fmt(q.p25,0)} to ${fmt(q.p75,0)}`:""));
+  }).join("");
   histChart($("#hist"), bins, datasets,
     {xLabel:`${mlabel} EUI (kBtu/ft²·yr)`,
      yLabel:`% of ${basis==="count"?"buildings":"floor area"}`,
-     copy:{title:`${bt} — ${mlabel} EUI distribution (${basis==="count"?"building":"floor-area"}-weighted share)`,
-           legend:datasetLegendItems()}});
+     stats: showStats ? quart : null,
+     copy:{title:`${histName} — ${mlabel} EUI distribution (${basis==="count"?"building":"floor-area"}-weighted share)`,
+           legend:datasetLegendItems().concat(showStats
+             ? [{color:"#4a5157",line:true,dash:true,label:"Median (bar above: 25th to 75th percentile)"}] : [])}});
   const clip=hrows.length?hrows[0].clip_value:null;
+  const what=basis==="count"?"buildings":"floor area";
   $("#histnote").innerHTML = bins.length
-    ? `Share of ${basis==="count"?"weighted buildings":"weighted floor area"} per bin for
-       <b>${bt}</b>${state.type===CROSS?" (choose a building type in the header to change this)":""}.
-       Axis is clipped at the 99th percentile (${fmt(clip,0)} kBtu/ft²) so a few extreme buildings
-       cannot flatten the visible distribution — mass beyond the clip is folded into the last bin.`
+    ? `Each step is the share of ${what} in one EUI bin, for ${state.type===CROSS
+        ? `all building types together. To see one building type, select it at <i>Building
+           type</i> in the header`
+        : `<b>${bt}</b>`}. The axis stops at the 99th percentile (${fmt(clip,0)} kBtu/ft²). The
+       last bin also holds the share above that value.${showStats
+        ? ` Each dotted line is a median. The bar above the plot spans the 25th to the 75th
+           percentile (the interquartile range). These statistics have the same weighting as the
+           histogram.` : ""}`
+    : state.type===CROSS
+    ? `This assessment has no histogram of all building types together. Select a building type
+       at <i>Building type</i> in the header.`
     : "No histogram data for this selection.";
 
+  $("#histStats").addEventListener("change", e=>{ state.histStats=e.target.checked; renderDistributions(); syncHash(); });
   $("#histMetric").addEventListener("change", e=>{ state.euiMetric=e.target.value; renderDistributions(); syncHash(); });
   document.querySelectorAll("[data-basis]").forEach(b=>
     b.addEventListener("click",()=>{ state.euiBasis=b.dataset.basis; renderDistributions(); syncHash(); }));
@@ -2273,10 +2521,11 @@ function amiRegionSelect(sn){
   //                 Treating that as "no filter" is what previously left every
   //                 region selectable for Grocery.
   const noKey = sn === undefined;
-  return `<select id="amiRegion" aria-label="AMI region">${AMI_REGIONS.map(r=>{
+  return `<span class="ctl"><label for="amiRegion">Region</label><select id="amiRegion">${
+    AMI_REGIONS.map(r=>{
     const has=!noKey&&(sn===null||(D.amiProfiles[r]||[]).some(p=>p.building_type===sn));
     return `<option value="${esc(r)}" ${r===state.amiRegion?"selected":""} ${has?"":"disabled"}>${
-      esc(r)}${has?"":" — no data"}</option>`;}).join("")}</select>`;
+      esc(r)}${has?"":" — no data"}</option>`;}).join("")}</select></span>`;
 }
 
 /* load duration curve: full-year hourly load sorted descending, both sides */
@@ -2287,8 +2536,9 @@ function ldcChart(host, pts, opts={}){
   const xMax=Math.max(...pts.map(p=>p.hours))||1;
   // Same 0/0 trap as profileChart: an all-zero curve must still draw.
   const extra=opts.extraLines||[];
-  const yRaw=Math.max(...pts.flatMap(p=>[p.comstock,p.amiHi,p.comstock2].concat(extra.map(l=>p[l.key])))
-    .filter(v=>v!==null&&v!==undefined));
+  // `opts.yMax`: a value the axis must hold as well, for a curve that can be switched on.
+  const yRaw=Math.max(opts.yMax||0, ...pts.flatMap(p=>[p.comstock,p.amiHi,p.comstock2]
+    .concat(extra.map(l=>p[l.key]))).filter(v=>v!==null&&v!==undefined));
   const axY=niceAxis(0, yRaw>0 ? yRaw : 1, 4), yMax=axY.hi;
   const x=h=>padL+(h/xMax)*plotW, y=v=>padT+plotH-(v/yMax)*plotH;
   const dec=Math.min(6,Math.max(0,1-Math.floor(Math.log10(yMax))));
@@ -2359,6 +2609,182 @@ function wireAmiRegion(){
   if(s) s.addEventListener("change", e=>{ state.amiRegion=e.target.value; renderAmi(); syncHash(); });
 }
 
+/* The release page's two AMI tables, from ami_shapes.daily_shape_comparison
+   (computed in Python so the page and its CSVs agree). The first is how far
+   ComStock's base load, as a share of its peak, is from the meters', in
+   percentage points: its sign is the direction. The second is how far the daily
+   load shape is from the meters', as the share of the day's electricity in
+   different hours. Each has a column per region and their median, one number per
+   cell and one hue for its size, so a darker cell is further from the meters in
+   either table. A release ticked in the header shows its value under each cell.
+   The all-types view has a row per building type, and a cell opens that type in
+   that region. A building type's view has the same two tables under its duration
+   curve, with a row per season and day type, and a cell shows that region. */
+const SHAPE_HUE = "204,121,167";   // a hue no dataset is drawn in, so it reads as size alone
+// `full` is the size drawn at full strength; anything further from zero looks the same.
+function shapeShade(v, full=15){
+  return isNum(v) ? `rgba(${SHAPE_HUE},${(0.07+0.53*Math.min(Math.abs(v)/full,1)).toFixed(3)})` : "transparent";
+}
+const B2P_FULL = 30;   // base-to-peak difference shaded at full strength, percentage points
+// a difference in whole points with its sign, written as pct() writes one: "+9", "-28", "0"
+const signedPts = v => { if(!isNum(v)) return ABSENT.noValue; const r=Math.round(v); return (r>0?"+":"")+r; };
+// Seasons and day types in the order the profile panels are drawn, which matches
+// the repo's plots: rows = seasons, cols = day types.
+const SEASON_ORDER=["Summer","Winter","Shoulder"], DAY_ORDER=["Weekday","Weekend"];
+function amiShapeFor(run, btype, region){
+  return (D.amiShapeMatch||[]).find(x=>x.run===run&&x.building_type===snake(btype)&&x.region===region);
+}
+// What the tables' last column is: every region counts once, whatever its number of meters.
+const MEDIAN_NOTE=`The <b>Median</b> column is the median of the regions in the row. Each region
+  counts once.`;
+function medianOf(a){
+  const s=a.filter(isNum).sort((x,y)=>x-y), m=s.length>>1;
+  return !s.length ? null : s.length%2 ? s[m] : (s[m-1]+s[m])/2;
+}
+/* One table: a row per entry of rows ({key, label, cls}) under the heading
+   `head`, a column per region and their median. get(run, rowKey, region) is a
+   cell's value, text(v) writes it and shade(v) is its background: the release's
+   value, shaded, and each ticked release's beneath it. `sel` is a region whose
+   column heading is marked. Wire it with wireAmiGrid once it is on the page. */
+function amiGrid(cls, head, rows, regions, others, get, text, shade, sel){
+  const td=(v,vals,attrs)=>`<td${attrs}><span class="cell" style="background:${shade(v)}">${
+    text(v)}</span>${others.map(r=>`<span class="was"><span class="sw" style="background:${
+      safeColor(r.color)}"></span>${text(vals[r.key])}</span>`).join("")}</td>`;
+  let h=`<div class="scroll"><table class="shape-match ${cls}"><thead><tr><th>${head}</th>
+      ${regions.map(r=>`<th${r===sel?' class="sel" title="The region drawn above"':""}>${esc(r)}</th>`).join("")
+      }<th class="med">Median</th></tr></thead><tbody>`;
+  rows.forEach(row=>{
+    const cells=regions.map(rg=>{
+      const v=get(PRIMARY,row.key,rg);
+      return isNum(v) ? {rg, v, vals:Object.fromEntries(others.map(r=>[r.key, get(r.key,row.key,rg)]))} : {rg, v:null};
+    });
+    const have=cells.filter(c=>isNum(c.v)), n=have.length;
+    h+=`<tr${row.cls?` class="${row.cls}"`:""}><td>${esc(row.label)}</td>`+cells.map(c=>isNum(c.v)
+      ? td(c.v,c.vals,` class="pick" data-row="${esc(row.key)}" data-rg="${esc(c.rg)}" tabindex="0" role="button"`)
+      : `<td class="na">—</td>`).join("")
+      +td(medianOf(have.map(c=>c.v)),
+          Object.fromEntries(others.map(r=>[r.key, medianOf(have.map(c=>c.vals[r.key]))])),
+          ` class="med" title="Median of ${n} region${n===1?"":"s, each counted once"}"`)+`</tr>`;
+  });
+  return h+`</tbody></table></div>`;
+}
+/* A cell does open(rowKey, region) on a click or Enter. Hovering it shows
+   title(rowKey, region), then tip(rowKey, region), then the hint. */
+function wireAmiGrid(cls, title, tip, open, hint){
+  const go=c=>{ hideTip(); open(c.dataset.row, c.dataset.rg); };
+  document.querySelectorAll(`table.${cls} td.pick`).forEach(c=>{
+    c.addEventListener("click",()=>go(c));
+    c.addEventListener("keydown",e=>{ if(e.key==="Enter"||e.key===" "){ e.preventDefault(); go(c); } });
+    c.addEventListener("mousemove",ev=>showTip(`<b>${esc(title(c.dataset.row, c.dataset.rg))}</b>`
+      +tip(c.dataset.row, c.dataset.rg)+`<div class="row"><span>${hint}</span></div>`, ev));
+    c.addEventListener("mouseleave",hideTip);
+  });
+}
+/* The two tables as panels, for either view. o.rows are the rows and o.head
+   their heading; o.rec(run, rowKey, region) is the record behind a cell; o.by
+   ends the titles and o.badges follow them; o.scope and o.dash are the notes'
+   sentences on what a row is and what a dash means; o.sel marks a region's
+   column. Returns the HTML, and wire(title, open, hint) for once it is on the
+   page: what a cell's hover is headed, what a click does and how the hover says so. */
+function amiShapeTables(o){
+  const P=runShort(PRIMARY), {rows, regions, others}=o;
+  const of=f=>(run,row,rg)=>(o.rec(run,row,rg)||{})[f];
+  const shape=of("shape_difference_pct"), diff=of("base_to_peak_difference_pp");
+  const ramp=(from,to,full)=>`<span class="key">${from}<span class="ramp" style="background:linear-gradient(90deg,${
+    shapeShade(0,full)},${shapeShade(full,full)})"></span>${to}</span>`;
+  const runsKey=others.length
+    ? swatch(runColor(PRIMARY),`${P}, shaded`)+others.map(r=>swatch(r.color,`${runShort(r.key)}, beneath`)).join("")
+    : "";
+  const grid=(cls,get,text,shade)=>amiGrid(cls, o.head, rows, regions, others, get, text, shade, o.sel);
+  // what a dash means, only where the tables have one
+  const dash=rows.some(r=>regions.some(rg=>!isNum(diff(PRIMARY,r.key,rg)))) ? o.dash : "";
+  const html=`<div class="panel"><h2>Base load as a share of peak, ComStock minus meters${o.by} — percentage points
+      ${o.badges}</h2>
+    <p class="note">Base load is the mean of the three lowest hours of the mean day. Peak is the
+    mean of the three highest hours. Each cell is the base load of ${P} as a share of its peak,
+    minus the same share for the meters. <b>A value further from zero means worse alignment.</b>
+    A negative value means a peakier day than the meters: the base load of ComStock is a smaller
+    share of its peak. A positive value means a flatter day. ${o.scope} ${MEDIAN_NOTE} Hover over
+    a cell to see the two shares. ${dash}</p>
+    <div class="legend">${ramp("0",`${B2P_FULL} points or more, either way`,B2P_FULL)}${runsKey}</div>
+    ${grid("base-peak", diff, signedPts, v=>shapeShade(v,B2P_FULL))}</div>
+  <div class="panel"><h2>Share of the day's electricity in different hours than metered${o.by} — %
+      ${o.badges}</h2>
+    <p class="note">Each cell compares the mean day of ${P} with the mean day of the meters. Each
+    mean day is first divided by its daily total. The value is the share of the day's electricity
+    that must move to other hours to make the two shapes the same. 0% means the same shape, and
+    <b>a higher value means worse alignment</b>. ${o.scope} ${MEDIAN_NOTE}</p>
+    <div class="legend">${ramp("0%","15% or more",15)}${runsKey}</div>
+    ${grid("shape-diff", shape, v=>fmt(v,1), v=>shapeShade(v))}</div>`;
+  const row=(a,b)=>`<div class="row"><span>${a}</span><span>${b}</span></div>`;
+  const runs=[PRIMARY, ...others.map(r=>r.key)];
+  const wire=(title, open, hint)=>{
+    wireAmiGrid("base-peak", title, (r,rg)=>row("Base load as a share of peak","")
+      +row("Meters", `${fmt(of("ami_base_to_peak_pct")(PRIMARY,r,rg),1)}%`)
+      +runs.map(k=>row(runShort(k),
+        `${fmt(of("comstock_base_to_peak_pct")(k,r,rg),1)}% (${signedPts(diff(k,r,rg))})`)).join(""), open, hint);
+    // only a mean over season and day types has a count of them
+    const panels=of("panels");
+    wireAmiGrid("shape-diff", title, (r,rg)=>runs.map(k=>row(runShort(k), `${fmt(shape(k,r,rg),1)}%`)).join("")
+      +(isNum(panels(PRIMARY,r,rg)) ? row("Season and day types", fmt(panels(PRIMARY,r,rg),0)) : ""), open, hint);
+  };
+  return {html, wire};
+}
+// The all-types table's value for one type and region, on that type's profile view,
+// so the two views state the same number. Release page only (no amiShapeMatch elsewhere).
+function amiShapeBadge(btype, region){
+  const runs=RUNS.filter(r=>amiShapeFor(r.key,btype,region));
+  if(!runs.length) return "";
+  return `<span class="badge" title="Share of the day's electricity in different hours than metered, mean over seasons and day types">${
+    runs.map(r=>`${runs.length>1?runShort(r.key)+" ":""}${fmt(amiShapeFor(r.key,btype,region).shape_difference_pct,1)}%`)
+      .join(" · ")} of the day's electricity in different hours</span>`;
+}
+function renderAmiShapeMatch(){
+  const all=D.amiShapeMatch||[], P=runShort(PRIMARY);
+  if(!all.some(x=>x.run===PRIMARY)){
+    $("#view").innerHTML=`<div class="panel"><h2>Daily load shape against AMI</h2>
+      <p class="note">No building type has a full metered day to compare with ${P}.</p></div>`;
+    return;
+  }
+  const others=RUNS.filter(r=>r.key!==PRIMARY&&all.some(x=>x.run===r.key));
+  const regions=[...new Set(all.map(x=>x.region))].sort(byRegionName);
+  const types=D.buildingTypes.filter(bt=>regions.some(rg=>amiShapeFor(PRIMARY,bt,rg)));
+  const t=amiShapeTables({head:"Building type", rows:types.map(bt=>({key:bt, label:bt})), regions, others,
+    rec:amiShapeFor, by:"",
+    badges:`<span class="badge">${P}</span><span class="badge">mean over seasons and day types</span>`,
+    scope:"", dash:"A dash means that the region has no usable metered data for that building type."});
+  $("#view").innerHTML=t.html;
+  t.wire((bt,rg)=>`${bt} · ${rg}`, (bt,rg)=>{ state.type=bt; state.amiRegion=rg; setTab("ami"); },
+    "Click for the hourly profiles");
+}
+/* The same two tables on one building type's view, under its duration curve: a
+   row per season and day type instead of per building type (amiShapeByDayType),
+   and a last row with their mean, which is the all-types tables' value for this
+   type. `region` is the one whose profiles are drawn above; a cell shows another.
+   Returns null when the type has no full metered day in any region. */
+const MEAN_ROW="__mean__";
+function amiDayTypeTables(bt, region){
+  const sn=snake(bt), all=(D.amiShapeByDayType||[]).filter(x=>x.building_type===sn);
+  const mine=all.filter(x=>x.run===PRIMARY);
+  if(!mine.length) return null;
+  const others=RUNS.filter(r=>r.key!==PRIMARY&&all.some(x=>x.run===r.key));
+  const regions=[...new Set(mine.map(x=>x.region))].sort(byRegionName);
+  const key=(s,d)=>`${s} · ${d}`;
+  const rows=SEASON_ORDER.flatMap(s=>DAY_ORDER.map(d=>key(s,d)))
+    .filter(k=>mine.some(x=>key(x.season,x.day_type)===k)).map(k=>({key:k, label:k}));
+  rows.push({key:MEAN_ROW, label:"Mean", cls:"mean"});
+  const t=amiShapeTables({head:"Season and day type", rows, regions, others, sel:region,
+    rec:(run,row,rg)=>row===MEAN_ROW ? amiShapeFor(run,bt,rg)
+      : all.find(x=>x.run===run&&x.region===rg&&key(x.season,x.day_type)===row),
+    by:", by season and day type",
+    badges:`<span class="badge">${runShort(PRIMARY)}</span><span class="badge">${esc(bt)}</span>`,
+    scope:`Each row is one season and day type. The last row is the mean of those rows, which is
+      the value in the tables for <i>${ALL_TYPES_LABEL}</i>.`,
+    dash:"A dash means that the region has no full metered day for that season and day type."});
+  return {html:t.html, wire:()=>t.wire(
+    (row,rg)=>`${row===MEAN_ROW?"Mean over seasons and day types":row} · ${rg}`,
+    (row,rg)=>{ state.amiRegion=rg; setTab("ami"); }, "Click for this region's hourly profiles")};
+}
 /* cross-region agreement: shape RMSE and overnight delta per type x region */
 function renderAmiAgreement(){
   const ag=D.amiAgreement||[];
@@ -2368,7 +2794,7 @@ function renderAmiAgreement(){
       dashboard runs with <code>region="all"</code> (the default).</p></div>`;
     return;
   }
-  const regions=[...new Set(ag.map(r=>r.region))].sort();
+  const regions=[...new Set(ag.map(r=>r.region))].sort(byRegionName);
   const types=[...new Set(ag.map(r=>r.building_type))].sort();
   const cell=(bt,rg)=>ag.find(r=>r.building_type===bt&&r.region===rg);
   let h=`<div class="panel"><h2>${runShort(PRIMARY)} minus AMI metered: overnight share of daily
@@ -2381,7 +2807,7 @@ function renderAmiAgreement(){
     consistency column applies a two-thirds rule over covered regions.</p>
     ${amiRegionSelect(null)}
     <div class="scroll" style="margin-top:10px"><table><thead><tr><th>Building type</th>
-      ${regions.map(r=>`<th>${r}</th>`).join("")}<th>Consistency</th></tr></thead><tbody>`;
+      ${regions.map(r=>`<th>${esc(r)}</th>`).join("")}<th>Consistency</th></tr></thead><tbody>`;
   types.forEach(bt=>{
     const flag=(ag.find(r=>r.building_type===bt)||{}).consistency||"";
     h+=`<tr><td>${bt}</td>`+regions.map(rg=>{
@@ -2452,44 +2878,86 @@ function periodTable(rows){
     </tbody></table></div>`;
 }
 
+/* The release page's caption for the AMI profiles: what the selected scale
+   compares, and why a normalized scale is the default. */
+function amiProfileNoteRelease(hasOthers){
+  const scale = state.amiMode==="daytype"
+    ? `<b>Day sum = 1</b> divides the profile of each day type by its own 24-hour total. The panels
+       then compare the shape of a typical day.`
+    : state.amiMode==="annual"
+    ? `<b>Annual sum = 1</b> divides each series by its own annual total. The panels then compare
+       the shape of the day and the spread of use across the seasons, not the level.`
+    : `<b>kWh/ft²</b> compares levels. The level depends on the floor area assigned to the metered
+       buildings, which is uncertain. Use this view together with a normalized view.`;
+  // Why a normalized scale is the default is in the tab's intro, above.
+  return `${scale}
+    The stacked areas are the end uses of ${runShort(PRIMARY)}. The dash-dot line is their total.
+    The solid line is the metered mean. The thin dashed lines above and below it are the 80%
+    confidence interval of that mean.${hasOthers?` A dashed colored line is the total of a release selected at
+    <i>Compare with</i> in the header.`:""}
+    To hide an end use or a line, click it in the legend. Click it again to show it.
+    The legend gives the number of models behind each profile. For the meters, it gives the lowest
+    number that report in an hour of the year.`;
+}
+
 function renderAmi(){
   const bt=state.type, sn=snake(bt);
-  if(state.type===CROSS) return renderAmiAgreement();
+  if(state.type===CROSS) return RELEASE ? renderAmiShapeMatch() : renderAmiAgreement();
   const region=state.amiRegion;
   const allRows=(D.amiProfiles[region]||[]).filter(r=>r.building_type===sn);
   // Rows carry a `run` column when the assessment ran the AMI leg for more than
   // one run; older assessments have no run column and are primary-only.
   const pts=allRows.filter(r=>!r.run||r.run===PRIMARY);
   /* Every other run the AMI leg covered here, in display order. The run under
-     review and the meters are always drawn; the others are legend keys, off
-     until clicked, so six runs do not arrive as six overlapping lines. The
+     review and the meters are drawn until switched off in the legend; the others
+     are legend keys, off until clicked, so six runs do not arrive as six
+     overlapping lines. The
      header's run toggles still apply: a run hidden there is not offered. */
   const others=RUNS.filter(r=>r.key!==PRIMARY&&allRows.some(p=>p.run===r.key));
   const shownRuns=others.filter(r=>(state.amiRuns||[]).includes(r.key));
+  /* The runs that the y scales of this view hold, drawn or not: every run that
+     the reader can switch on here. On the release page that is every release,
+     because a release is switched on at Compare with in the header. On the
+     standard page it is every run offered in the legend. The axis then stays
+     where it is when a run is switched on. Sized only to the lines drawn, it
+     moved (0.0003 to 0.0004 for one retail view), which read as a change in
+     the data. */
+  const scaleRuns=RELEASE
+    ? ALL_RUNS.filter(r=>r.key!==PRIMARY&&allRows.some(p=>p.run===r.key))
+    : others;
+  // The lines switched off in the legend: "total" and "ami" (see state.amiLinesHidden).
+  const hidLines=new Set(state.amiLinesHidden||[]);
   const runRows=k=>allRows.filter(r=>r.run===k);
   const met=(D.amiShape[region]||[]).filter(r=>r.building_type===sn);
   if(!pts.length){
     // A type with no AMI key at all (no entry in typeToSnake) can never match
     // any region, so say that instead of inviting a hunt through the dropdown.
     const noKey=!sn;
+    // The release page's tables for this type cover every region that has it, so
+    // they stay, and a cell in them is a way to one of those regions.
+    const dayTables=RELEASE ? amiDayTypeTables(bt, region) : null;
     $("#view").innerHTML=`<div class="panel"><div class="head">
-      <h2>${bt} — no AMI comparison${noKey?"":` in <b>${region}</b>`}</h2>
-      <span class="spacer"></span>${amiRegionSelect(sn)}</div>
+      <h2>${bt} — no AMI comparison${noKey?"":` in <b>${region}</b>`}</h2></div>
+      <div class="ctls">${amiRegionSelect(sn)}</div>
       <p class="note">${noKey
         ? `<b>${bt}</b> has no AMI counterpart in any region — the metered dataset does not carry
            this building type, so there is nothing to compare against anywhere and every region
            is disabled above. This is a data-coverage gap, not a model result.`
+        : RELEASE
+        ? `This region has no usable metered data for this building type. This is a gap in the
+           metered data, not a result of the model. Select another region at <i>Region</i>${
+           dayTables?`, or click a cell in the tables below. The tables show the regions that
+           have this building type`:""}.`
         : `No usable AMI truth data for this building type in this region — a data-coverage gap,
            not a model result. Try another region above; the agreement matrix under
-           "All types — cross-cutting" shows which regions cover which types.`}</p></div>`;
+           "${ALL_TYPES_LABEL}" shows which regions cover which types.`}</p></div>`
+      +(dayTables?dayTables.html:"");
     wireAmiRegion();
+    if(dayTables) dayTables.wire();
     return;
   }
   const norm = state.amiMode!=="abs";
   const NORM_LABEL = {daytype:"Normalized (day sum = 1)", annual:"Normalized (annual sum = 1)"};
-  // Row/column layout matching the repo's plots: rows = seasons, cols = day types.
-  const SEASON_ORDER=["Summer","Winter","Shoulder"];
-  const DAY_ORDER=["Weekday","Weekend"];
 
   /* `all` keeps switched-off end uses in the list so the on-screen legend can
      grey them out in place (a key that vanishes gives you nothing to click to
@@ -2517,37 +2985,51 @@ function renderAmi(){
     const keys=all?(D.enduseOrder||[]):euOrderVisible();
     const items=keys.slice().reverse().map(k=>({color:D.enduseColors[k]||"#888",
       label:k.replace(/_/g," "), euKey:k}));
-    /* The run under review is always drawn as a solid total line on top of its
-       stack, and keyed, so the legend names the run on screen. It used to be
+    /* The run under review is drawn as a total line on top of its stack, and
+       keyed, so the legend names the run on screen. It used to be
        drawn and keyed only once an end use was hidden, which left a full stack
        with no run name on it. */
-    items.push({color:runColor(PRIMARY),
-      label:`${runShort(PRIMARY)} total${euAnyHidden()?", all end uses":""}${nModels(PRIMARY)}`, line:true});
-    items.push({color:"#1a1d1f", label:`AMI metered${nMeters()}`, line:true});
-    // Other runs: every one on screen (the off ones shaded, to click); only the
-    // drawn ones in exports and the expanded view. No model count: the recorded
-    // counts belong to the run under review.
-    (all?others:shownRuns).forEach(r=>items.push({color:runColor(r.key),
-      label:`${runShort(r.key)} total`, line:true, dash:true, runKey:r.key}));
+    /* Other runs: every one on screen (the off ones shaded, to click); only the
+       drawn ones in exports and the expanded view. No model count: the recorded
+       counts belong to the run under review. The run keys follow the display
+       order, as the bars do, with the meters keyed beside the run under review. */
+    const keyed=new Set((all?others:shownRuns).map(r=>r.key));
+    RUNS.forEach(r=>{
+      if(r.key===PRIMARY){
+        // a line switched off stays on screen as a key to click, and leaves the exports
+        if(all||!hidLines.has("total")) items.push({color:TOTAL_INK,
+          label:`${runShort(PRIMARY)} total${euAnyHidden()?", all end uses":""}${nModels(PRIMARY)}`,
+          line:true, dashdot:true, lineKey:"total"});
+        if(all||!hidLines.has("ami")) items.push({color:"#1a1d1f",
+          label:`AMI metered${nMeters()}`, line:true, lineKey:"ami"});
+      } else if(keyed.has(r.key)){
+        items.push({color:runColor(r.key), label:`${runShort(r.key)} total`, line:true, dash:true, runKey:r.key});
+      }
+    });
     return items;
   }
   function amiLegendHTML(){
-    // End-use keys and the other runs' keys are clickable; the AMI and
-    // run-under-review keys are not, since hiding either hides the comparison.
+    // Every key is a switch: the end uses, the total of the run under review, the
+    // meters and the other runs' totals. One switched off stays in the list, shaded,
+    // to click back.
     const hid=euHidden(), on=new Set(shownRuns.map(r=>r.key));
     return amiLegendItems(true).map(i=>{
-      const c=safeColor(i.color==="#1a1d1f"?"var(--ink)":i.color);
+      const c=safeColor(screenInk(i.color));
       const attrs=(i.euKey&&!i.line&&!i.band)
         ? ` data-eu="${i.euKey}" role="button" aria-pressed="${!hid.has(i.euKey)}"
             title="click to hide or show this end use"`
         : i.runKey
         ? ` data-amirun="${esc(i.runKey)}" role="button" aria-pressed="${on.has(i.runKey)}"
-            title="click to show or hide this run's total"` : "";
+            title="click to show or hide the total of this ${RUN_NOUN}"`
+        : i.lineKey
+        ? ` data-amiline="${i.lineKey}" role="button" aria-pressed="${!hidLines.has(i.lineKey)}"
+            title="click to hide or show this line"` : "";
       return `<span class="key"${attrs}>${
         i.band?`<span class="sw" style="background:var(--ink);opacity:.18"></span>`
+        :i.dashdot?dashDotSwatch(c)
         :i.line?`<span style="width:14px;height:0;border-top:2.5px ${i.dash?"dashed":"solid"} ${c};display:inline-block;flex:none"></span>`
         :`<span class="sw" style="background:${safeColor(i.color)}"></span>`}${esc(i.label)}</span>`;}).join("")
-      + ((D.enduseOrder||[]).some(k=>hid.has(k))
+      + (((D.enduseOrder||[]).some(k=>hid.has(k))||hidLines.size)
         ? `<span class="key" data-eu="__all__" role="button" aria-pressed="true"
            style="cursor:pointer;font-weight:600">show all</span>` : "");
   }
@@ -2557,18 +3039,23 @@ function renderAmi(){
   let h=`<div class="panel"><div class="head">
       <h2>${runShort(PRIMARY)} vs AMI metered: mean hourly electricity by season and day type —
         ${bt}, ${region} — ${norm?NORM_LABEL[state.amiMode].toLowerCase():"kWh/ft² per hour"}
+        ${amiShapeBadge(bt, region)}
         ${euAnyHidden()?`<span class="badge" style="color:var(--bad)">end uses hidden — the
-          stack is a subset; the solid ${runShort(PRIMARY)} line is the full total</span>`:""}</h2>
-      <span class="spacer"></span>
+          stack is a subset${hidLines.has("total")?"":`; the dash-dot ${runShort(PRIMARY)} line is the
+          full total`}</span>`:""}</h2>
+      </div>
+    <div class="ctls">
       ${amiRegionSelect(sn)}
+      <span class="ctl"><span class="lab">Scale</span>
+        <div class="tabs" role="group" aria-label="Profile scale">
+          <button class="tab" data-ami="annual" aria-selected="${state.amiMode==="annual"}">Annual sum = 1</button>
+          <button class="tab" data-ami="daytype" aria-selected="${state.amiMode==="daytype"}">Day sum = 1</button>
+          <button class="tab" data-ami="abs" aria-selected="${state.amiMode==="abs"}">kWh/ft²</button>
+        </div></span>
+      <span class="spacer"></span>
       <button class="btn-mini" data-gfs="gami" title="Expand all panels">&#9134; all</button>
-      <button class="btn-mini" id="ami-copy">Copy all</button>
-      <div class="tabs" role="group" aria-label="Profile scale">
-        <button class="tab" data-ami="annual" aria-selected="${state.amiMode==="annual"}">Annual sum = 1</button>
-        <button class="tab" data-ami="daytype" aria-selected="${state.amiMode==="daytype"}">Day sum = 1</button>
-        <button class="tab" data-ami="abs" aria-selected="${state.amiMode==="abs"}">kWh/ft²</button>
-      </div></div>
-    <p class="note">${norm
+      <button class="btn-mini" id="ami-copy">Copy all</button></div>
+    <p class="note">${RELEASE ? amiProfileNoteRelease(others.length>0) : norm
       ? `Every series is divided by a single scalar — ${state.amiMode==="daytype"
           ? "this day type's own 24-hour sum, so each profile sums to 1"
           : "its dataset's annual total, so the whole year sums to 1"} — matching the
@@ -2579,18 +3066,21 @@ function renderAmi(){
       : `ComStock end uses are stacked in the OpenStudio palette; the stack top is the ComStock
          total. This view depends on the AMI floor-area estimate — where that is uncertain, use a
          normalized view.`}
-      The solid dark line is metered AMI; the dashed dark lines are its 80% confidence interval.
-      The solid <b style="color:${safeColor(runColor(PRIMARY))}">${runShort(PRIMARY)}</b> line is its
-      total.${others.length?` The other runs are in the legend, off by default: click one to add its
+      ${RELEASE?"":`The solid line is metered AMI; the thin dashed lines around it are its 80% confidence interval.
+      The dash-dot line is the ${runShort(PRIMARY)} total. Click a legend key to hide its series, and
+      again to show it.${others.length?` The other runs are in the legend, off by default: click one to add its
       total as a dashed line on the same basis, to see whether it sits closer to the meters.`:""}
       Each subplot's Copy button puts a report-ready PNG on the clipboard — white background, title
-      and legend included.</p>
+      and legend included.`}</p>
     <div class="ami-wrap">
       <div class="ami-grid" id="prof"></div>
       <div class="ami-legend">${amiLegendHTML()}</div>
     </div></div>`;
 
   const ldcAll=(D.amiLdc[region]||[]).filter(r=>r.building_type===sn);
+  // The highest point of every curve that can be switched on (see scaleRuns).
+  const ldcAlso=ldcAll.reduce((m,x)=>scaleRuns.some(r=>r.key===x.run)
+    &&Number.isFinite(x.comstock_kwh_per_sf)&&x.comstock_kwh_per_sf>m ? x.comstock_kwh_per_sf : m, 0);
   // The drawn runs' curves, keyed by hours so they line up with the primary's.
   const ldcRuns=shownRuns.map(r=>{ const m={};
     ldcAll.filter(x=>x.run===r.key).forEach(x=>{ m[x.hours]=x.comstock_kwh_per_sf; }); return m; });
@@ -2610,14 +3100,23 @@ function renderAmi(){
     h+=`<div class="panel"><h2>${runShort(PRIMARY)} vs AMI metered: electricity load duration curve — hourly kWh/ft²
         <span class="badge">${region}</span>
         <span class="badge">8,760 hours sorted descending</span></h2>
-      <p class="note">Every hour of the year sorted from highest load to lowest, each dataset
+      <p class="note">${RELEASE
+        ? `The curve shows every hour of the year, sorted from the highest load to the lowest. Each
+           dataset is sorted separately. The curve is always in kWh/ft². Unlike the normalized
+           profiles, it keeps the level, and also the uncertainty in the floor area of the metered
+           buildings. The thin dashed lines around the metered curve show the 80% confidence
+           interval of the metered mean, at its widest hour of the year.`
+        : `Every hour of the year sorted from highest load to lowest, each dataset
       independently. Dashed lines are the AMI 80% sampling interval at its maximum over the year,
       matching the repo's load-duration plot. Always kWh/ft² regardless of the profile scale
-      toggle, so it keeps the level information the normalized profiles drop.</p>
+      toggle, so it keeps the level information the normalized profiles drop.`}</p>
       <div id="ldc" style="max-width:700px"></div></div>`;
   }
 
-  h+=`<div class="panel"><h2>${runShort(PRIMARY)} minus AMI metered: share of daily energy by
+  // The day-period and agreement-statistics tables serve model development; the
+  // release page stops at the figures.
+  let stats="";
+  stats+=`<div class="panel"><h2>${runShort(PRIMARY)} minus AMI metered: share of daily energy by
       period — ${bt}, ${region} — pp
       <span class="badge">day-normalized</span></h2>
     <p class="note">Orange = ComStock puts more of the day's energy in that period than the meters
@@ -2625,22 +3124,22 @@ function renderAmi(){
     <b>redistribution</b> within the day rather than a level error.</p>
     ${periodTable(periodAlignment(pts))}</div>`;
 
-  h+=`<div class="panel"><h2>${runShort(PRIMARY)} vs AMI metered: hourly profile agreement by
+  stats+=`<div class="panel"><h2>${runShort(PRIMARY)} vs AMI metered: hourly profile agreement by
       season and day type — ${bt}, ${region}
       <span class="badge">${norm?NORM_LABEL[state.amiMode]:"kWh/ft² levels"}</span>
       <span class="badge">RMSE in pts, NMBE and CV(RMSE) in %</span></h2>
     <div class="scroll"><table><thead><tr><th>Season</th><th>Day type</th>`;
-  h+= norm
+  stats+= norm
     ? `<th>Shape RMSE (pts)</th><th>Correlation</th><th>Overnight share CS</th>
        <th>Overnight share AMI</th><th>Overnight ratio CS</th><th>Overnight ratio AMI</th>
        <th>Peak hour CS</th><th>Peak hour AMI</th>`
     : `<th>Shape RMSE (pts)</th><th>Norm. CV(RMSE) %</th><th>NMBE % (level)</th>
        <th>CV(RMSE) % (level)</th><th>Overnight ratio CS</th><th>Overnight ratio AMI</th>
        <th>Peak hour CS</th><th>Peak hour AMI</th><th>AMI 80% CI</th>`;
-  h+=`</tr></thead><tbody>`;
+  stats+=`</tr></thead><tbody>`;
   met.forEach(r=>{
-    h+=`<tr><td>${r.season}</td><td>${r.day_type}</td>`;
-    h+= norm
+    stats+=`<tr><td>${r.season}</td><td>${r.day_type}</td>`;
+    stats+= norm
       ? `<td>${fmt(r.daytype_shape_rmse_pts,2)}</td><td>${fmt(r.shape_corr,3)}</td>
          <td>${fmt(100*r.overnight_share_comstock,1)}%</td><td>${fmt(100*r.overnight_share_ami,1)}%</td>
          <td>${fmt(r.overnight_ratio_comstock,2)}</td><td>${fmt(r.overnight_ratio_ami,2)}</td>
@@ -2651,9 +3150,9 @@ function renderAmi(){
          <td>${fmt(r.overnight_ratio_ami,2)}</td>
          <td>${r.peak_hour_comstock}</td><td>${r.peak_hour_ami}</td>
          <td>±${fmt(r.ami_mean_sample_uncertainty_80ci*100)}%</td>`;
-    h+=`</tr>`;
+    stats+=`</tr>`;
   });
-  h+=`</tbody></table></div><p class="note">${norm
+  stats+=`</tbody></table></div><p class="note">${norm
     ? `Shape RMSE is the hour-by-hour distance between the two day-sum-normalized profiles, in
        points of the day's energy (0 = identical shape). "Overnight share" is the percentage of the
        day's energy falling in hours 0–5 — a scalar normalization cannot change it, so it reads the
@@ -2663,6 +3162,11 @@ function renderAmi(){
        they do not depend on the AMI floor-area denominator. The level NMBE and CV(RMSE) that follow
        (ASHRAE Guideline 14 definitions, reported descriptively) do depend on it, so read them as
        secondary. The overnight ratio (hours 0–5 mean ÷ daily mean) is level-free either way.`}</p></div>`;
+  // The release page ends with the all-types tables' two measures for this
+  // building type, by season and day type.
+  const dayTables=RELEASE ? amiDayTypeTables(bt, region) : null;
+  if(dayTables) h+=dayTables.html;
+  if(!RELEASE) h+=stats;
   $("#view").innerHTML=h;
 
   const g=$("#prof");
@@ -2673,11 +3177,12 @@ function renderAmi(){
      shared scale. Rendering inside the loop gave each panel its own autoscale,
      so the six seasonal panels could not be compared by eye. */
   const pending=[];
+  let scaleAlso=0;   // the highest value of the runs in scaleRuns, over the panels drawn
   seasonRows.forEach(s=>dayCols.forEach(d=>{
     const raw=pts.filter(p=>p.season===s&&p.day_type===d).sort((a,b)=>a.hour-b.hour);
-    // Each drawn run's total for the same panel, normalized by ITS OWN divisor
-    // in each mode so every run is on the convention's terms.
-    const runByHour=shownRuns.map(r=>{
+    // A run's total for this panel, normalized by ITS OWN divisor in each mode
+    // so every run is on the convention's terms.
+    const runProfile=r=>{
       const rows=runRows(r.key).filter(p=>p.season===s&&p.day_type===d);
       const byHour={};
       if(rows.length){
@@ -2687,7 +3192,8 @@ function renderAmi(){
         rows.forEach(p=>{ byHour[p.hour]=div?p.comstock_kwh_per_sf/div:null; });
       }
       return byHour;
-    });
+    };
+    const runByHour=shownRuns.map(runProfile);
     const runVals=h=>Object.fromEntries(runByHour.map((m,i)=>[`run${i}`, m[h]??null]));
     const box=document.createElement("div");
     box.className="chartbox";
@@ -2733,18 +3239,20 @@ function renderAmi(){
           amiHi:p.ami_kwh_per_sf*(1+u), amiLo:Math.max(p.ami_kwh_per_sf*(1-u),0), eu};
       });
     }
+    scaleRuns.forEach(r=>Object.values(runProfile(r)).forEach(v=>{
+      if(Number.isFinite(v)&&v>scaleAlso) scaleAlso=v; }));
     pending.push({box, sub, label:`${s} · ${d}`,
       opts:{title:`${s} ${d}`, normalized:norm, stack:true, stackKeys, stackBase,
        comstockColor:runColor(PRIMARY),
        extraLines:shownRuns.map((r,i)=>({key:`run${i}`, color:safeColor(runColor(r.key)),
          dash:"7 4", width:2, label:runShort(r.key)})),
-       showTotalLine:true,
+       showTotalLine:!hidLines.has("total"), totalInk:true, hideAmi:hidLines.has("ami"),
        yLabel:norm?NORM_LABEL[state.amiMode]:"kWh/ft² per hour",
        copy:{title:`${bt} — ${region} — ${s} ${d} mean hourly electricity, `
                +`${norm?NORM_LABEL[state.amiMode].toLowerCase():"kWh/ft² per hour"}`,
              legend:amiLegendItems()}}});
   }));
-  const amiShared=sharedProfileMax(pending);
+  const amiShared=sharedProfileMax(pending, scaleAlso);
   pending.forEach(p=>{
     profileChart(p.box.querySelector(".chart"), p.sub, {...p.opts, yMax:amiShared});
     figureCharts.push({svg:p.box.querySelector(".chart svg"), label:p.label});
@@ -2756,17 +3264,30 @@ function renderAmi(){
   GROUPS.gami.charts=figureCharts;
   if(ldcPts.length){
     const ldcLines=shownRuns.map((r,i)=>({key:`run${i}`, color:safeColor(runColor(r.key)),
-      dash:"7 4", width:2, label:runShort(r.key)}))
+      dash:"7 4", width:2, label:runShort(r.key), runKey:r.key}))
       .filter(l=>ldcPts.some(p=>p[l.key]!==null&&p[l.key]!==undefined));
-    const ldcLegend=[{color:runColor(PRIMARY),label:runLabel(PRIMARY),line:true}]
-      .concat(ldcLines.map(l=>({color:l.color,label:`${l.label} (dashed)`,line:true,dash:true})));
+    // keyed in the display order, like the profile legend above
+    const ldcLegend=RUNS.flatMap(r=>{
+      if(r.key===PRIMARY) return [{color:runColor(PRIMARY),label:runLabel(PRIMARY),line:true}];
+      const l=ldcLines.find(x=>x.runKey===r.key);
+      return l?[{color:l.color,label:`${l.label} (dashed)`,line:true,dash:true}]:[];
+    });
     ldcLegend.push({color:"#1a1d1f",label:"AMI metered",line:true},
                    {color:"#1a1d1f",label:"AMI 80% CI (dashed)",line:true,dash:true});
-    ldcChart($("#ldc"), ldcPts, {comstockColor:runColor(PRIMARY), extraLines:ldcLines,
+    ldcChart($("#ldc"), ldcPts, {comstockColor:runColor(PRIMARY), extraLines:ldcLines, yMax:ldcAlso,
       copy:{title:`${bt} — ${region} — load duration curve (kWh/ft², full year)`,
             legend:ldcLegend}});
   }
   wireAmiRegion();
+  if(dayTables) dayTables.wire();
+  // Before the end-use wiring, so that "show all" also restores the lines in its redraw.
+  document.querySelectorAll('.ami-legend [data-eu="__all__"]').forEach(k=>
+    k.addEventListener("click",()=>{ state.amiLinesHidden=[]; }));
+  document.querySelectorAll("[data-amiline]").forEach(k=>k.addEventListener("click",()=>{
+    const key=k.dataset.amiline, off=new Set(state.amiLinesHidden||[]);
+    if(off.has(key)) off.delete(key); else off.add(key);
+    state.amiLinesHidden=[...off]; renderAmi(); syncHash();
+  }));
   wireEnduseLegend(renderAmi);
   document.querySelectorAll("[data-amirun]").forEach(k=>k.addEventListener("click",()=>{
     const key=k.dataset.amirun, on=new Set(state.amiRuns||[]);
@@ -3215,8 +3736,12 @@ function stackedBarChart(host, bars, opts={}){
   const padB0 = planEarly.pad;
   const H0=(opts.height||290) + Math.max(0, padB0-70);
   const plotH0=H0-padT-padB0;
+  /* A stack that passes the stated maximum only by rounding does not extend the
+     axis. Shares rounded for the page sum to 100.00006, and the next tick above
+     100 is 150: the heating-fuel mix drew its 100% stacks on a 0-150 axis. */
+  const overMax0=v=>!opts.yMax || v>opts.yMax*(1+1e-4);
   const rawMax0=Math.max(1e-9,opts.yMax||0,...bars.map(b=>b.segs.filter(s2=>s2.value>0)
-    .reduce((t,s2)=>t+s2.value,0)));
+    .reduce((t,s2)=>t+s2.value,0)).filter(overMax0));
   const negMin0=Math.min(0,...bars.map(b=>b.segs.filter(s2=>s2.value<0)
     .reduce((t,s2)=>t+s2.value,0)));
   const room0=Math.ceil(12.5*1.115)+6+7;
@@ -5328,16 +5853,19 @@ function dpTable(group){
   const other=dpOther(runs);
   const bt=dpBtype();
   const nMean=runs.length+(other?1:0);
+  // The release page drops the unweighted per-model spread: it describes the
+  // sample of models, not the building stock, and reads as a second answer.
+  const spread=!RELEASE;
   let t=`<div class="scroll"><table><thead>
     <tr><th rowspan="2">Parameter</th><th rowspan="2">Unit</th>
       <th colspan="${nMean}" style="text-align:center">weighted mean</th>
-      <th colspan="2" style="text-align:center">${runHead(PRIMARY)} across models
-        <span style="font-weight:400;color:var(--ink-3)">(unweighted)</span></th>
+      ${spread?`<th colspan="2" style="text-align:center">${runHead(PRIMARY)} across models
+        <span style="font-weight:400;color:var(--ink-3)">(unweighted)</span></th>`:""}
       <th rowspan="2">applies to</th></tr>
     <tr>
     ${runs.map(k=>`<th>${runHead(k)}</th>`).join("")}
     ${other?`<th>Δ vs ${runHead(other)}</th>`:""}
-    <th>median (p50)</th><th>p10–p90</th></tr></thead><tbody>`;
+    ${spread?"<th>median (p50)</th><th>p10–p90</th>":""}</tr></thead><tbody>`;
   mets.forEach(m=>{
     const byRun={};
     runs.forEach(k=>{ byRun[k]=dpNational(m.metric,k); });
@@ -5368,13 +5896,13 @@ function dpTable(group){
         const zero=Number(String(txt).replace(/[^0-9.-]/g,""))===0;
         return `<span class="cell" style="background:${zero?"transparent":diffColor(d)}">${
           zero?"0":(d>0?"+":"")+txt}</span>`;})()}</td>`:""}
-      <td>${dpNum(p.p50)===null
+      ${spread?`<td>${dpNum(p.p50)===null
         ? absentTag("noValue", Number(p.n_models)===0 ? "no qualifying model, so no median" : "")
         : fmt(dpNum(p.p50),dpDec(dpNum(p.p50)))}</td>
       <td style="color:var(--ink-3)">${dpNum(p.p10)===null
         ? absentTag("noValue", Number(p.n_models)===0 ? "no qualifying model, so no spread"
             : "this assessment predates the per-type spread; a re-run carries it")
-        :`${fmt(dpNum(p.p10),dpDec(dpNum(p.p10)))} – ${fmt(dpNum(p.p90),dpDec(dpNum(p.p90)))}`}</td>
+        :`${fmt(dpNum(p.p10),dpDec(dpNum(p.p10)))} – ${fmt(dpNum(p.p90),dpDec(dpNum(p.p90)))}`}</td>`:""}
       <td class="list"${low?' style="color:var(--bad)"':""}>${cov===null?absentTag("noValue")
         /* "0% of cooled floor area" beside a share-cooled row of 34% read as a
            contradiction: it means no model here has a usable value, not that
@@ -5531,7 +6059,8 @@ function hfMatrix(btype){
   };
   // The Run cell is a second child in each block's first row and a first child
   // below it, so its alignment is stated rather than left to position.
-  return `<div class="scroll"><table><thead><tr><th>Region</th><th style="text-align:left">Run</th>${head}</tr></thead><tbody>
+  return `<div class="scroll"><table><thead><tr><th>Region</th><th style="text-align:left">${
+      RELEASE?"Release":"Run"}</th>${head}</tr></thead><tbody>
       ${block("National", natRows, true)}
       ${divs.map(d=>block(d, divRows, false)).join("")}
     </tbody></table></div>`;
@@ -5597,14 +6126,15 @@ function renderHeatingFuel(host){
       <h2 style="margin:0">Main heating fuel — ComStock vs CBECS 2018
       <span class="badge">${scope}</span>
       <span class="badge">share of heated floor area</span></h2></div>
-    <p class="note">Floor-area weighted: each share is the percentage of <b>heated</b> square
-    footage whose main heating fuel is that fuel, so a column sums to 100%.
-    CBECS reports ${unheated===null?"some":fmt(unheated,1)+"% of"} floor area as having no main
-    heating and it leaves both sides, because ComStock assigns a fuel to every model.
-    CBECS's district steam and hot water are summed to match ComStock's single district category,
-    and ComStock cannot represent <b>wood</b>.${multi?` <b>${fmt(multi,0)} CBECS records report
-    more than one main heating fuel</b>; each one's floor area is split equally among those fuels,
-    so the shares still sum to 100%.`:""}</p></div>`;
+    <p class="note">The shares are weighted by floor area. Each share is the percentage of
+    <b>heated</b> floor area whose main heating fuel is that fuel, so each column sums to 100%.
+    CBECS reports ${unheated===null?"some":fmt(unheated,1)+"% of"} floor area with no main heating.
+    That floor area is excluded from both datasets, because ComStock assigns a heating fuel to
+    every model. District steam and district hot water in CBECS are added together, to match the
+    one district category in ComStock. ComStock has no <b>wood</b> heating.${multi?`
+    <b>${fmt(multi,0)} CBECS records report more than one main heating fuel.</b> The floor area of
+    each such record is divided equally among its fuels, so the shares still sum to
+    100%.`:""}</p></div>`;
 
   h += `<div class="panel"><div class="head"><h2 style="margin-top:0">National mix
         <span class="badge">${scope}</span></h2></div>
@@ -5632,21 +6162,22 @@ function renderHeatingFuel(host){
   h += `<div class="panel"><div class="head" style="margin:0">
       <h2 style="margin:0">By census division <span class="badge">${scope}</span>
       <span class="badge">${view==="diff"?"percentage points vs CBECS":"shares, %"}</span></h2>
-      <span class="spacer"></span>
+      </div>
+    <div class="ctls"><span class="ctl"><span class="lab">Show</span>
       <div class="tabs" role="group" aria-label="Regional view" id="hfViewCtl">
         <button class="tab" data-hfv="diff" aria-selected="${view==="diff"}">Difference from CBECS</button>
         <button class="tab" data-hfv="shares" aria-selected="${view==="shares"}">Shares by dataset</button>
-      </div></div>
+      </div></span></div>
     <p class="note">${view==="diff"
-      ? `One row per run within each region. Each cell is <b>run − CBECS 2018</b> in
-         percentage points of heated floor area;
-         orange = the release heats more area with that fuel than CBECS does, blue = less. Hover
-         any cell for both shares and the CBECS record count. A greyed <b>asterisk</b> value, or an
-         <b>n=</b> badge on the region, means the reference is too thin there to judge — not that
-         ComStock is wrong.`
-      : `The shares themselves, one row per dataset within each region, so reading down a fuel
-         column inside a region block is the comparison. <b>–</b> means that dataset has no such
-         category.`}</p>
+      ? `Each region has one row for each ${RUN_NOUN}. Each cell is <b>${RUN_NOUN} − CBECS 2018</b>,
+         in percentage points of heated floor area. Orange means that the ${RUN_NOUN} heats more
+         floor area with that fuel than CBECS, and blue means less. Hover over a cell to see the two shares
+         and the number of CBECS records. A grey value with an <b>asterisk</b>, or an <b>n=</b>
+         badge on the region, means that CBECS has too few records there for a comparison. It does
+         not mean that ComStock is wrong.`
+      : `Each region has one row for each dataset. To compare the datasets, read down a fuel
+         column in a region. <b>${ABSENT.notApplicable}</b> means that the dataset does not have
+         that fuel.`}</p>
     ${view==="diff" ? hfMatrix(btype) : hfSharesTable(btype)}</div>`;
 
   host.innerHTML = h;
@@ -5708,9 +6239,17 @@ function renderDesignParams(){
   const bt=dpBtype();
   const scope=bt==="All"?"all building types":bt;
 
+  const intro = RELEASE
+    ? `Model inputs for ${scope}. Each value is a <b>weighted mean</b> over the part of the stock
+       that the parameter applies to. The last column names that part and gives its share. Hover
+       over <b>i</b> to see what the mean excludes. No mean includes default or placeholder
+       values.${other?` The difference column is ${runShort(PRIMARY)} minus ${runShort(other)}.
+       Each release models its own sample of the stock. A small difference in an input that did
+       not change between releases is therefore a result of sampling.`:""}`
+    : null;
   let h=`<div class="panel"><div class="head" style="margin:0">
-      <h2 style="margin:0">Design parameters — the modelling inputs behind the results</h2></div>
-    <p class="note">Model inputs across ${scope}, baseline scenario only. Each run column is a
+      <h2 style="margin:0">Design parameters — modeling inputs</h2></div>
+    <p class="note">${intro!==null?intro:`Model inputs across ${scope}, baseline scenario only. Each run column is a
     <b>weighted mean</b> on that parameter's own basis, named in <b>applies to</b> along with the
     share of that basis the parameter covers — read a figure that covers part of the stock
     against that share, and hover the <b>i</b> badge for what is excluded and why. No default,
@@ -5719,7 +6258,7 @@ function renderDesignParams(){
     ${runShort(PRIMARY)} only and are <b>unweighted</b> — one vote per model in the apportioned
     table, not per building represented — so they will not agree with the weighted mean and are
     not the median building in the stock.${other?` The difference column is ${runShort(PRIMARY)}
-    − ${runShort(other)} of the two weighted means. ${allocationNote(PRIMARY, other)}`:""}</p>
+    − ${runShort(other)} of the two weighted means. ${allocationNote(PRIMARY, other)}`:""}`}</p>
     <div class="head" style="margin:10px 0 0"><span class="legend-title"
         style="margin:0 8px 0 0">Group</span>
       <div class="tabs" role="group" aria-label="Parameter group" id="dpGroupCtl">
@@ -5893,7 +6432,7 @@ function renderCoverage(){
      in four regions was listed as having no AMI data at all, so a reader would
      skip work that was possible. coverage.json already carries every region. */
   const regs=c.regions||{};
-  const regKeys=Object.keys(regs).sort();
+  const regKeys=Object.keys(regs).sort(byRegionName);
   const amiAll=(c.ami_regions_compared||regKeys);
   const rowFor=(o,k)=>((o||{})[k]||[]).map(esc).join(", ")||"—";
   // Thin ComStock cells, each with its own model count. The count is the point:
@@ -5949,9 +6488,11 @@ function renderCoverage(){
       JSON.stringify(c.ami_runs_skipped)}.</p>`:""}
     ${Object.values(c.ami_timeseries_clock||{}).includes("est")?`<p class="note"><b>Clock:</b> ${
       Object.entries(c.ami_timeseries_clock).filter(([,v])=>v==="est").map(([k])=>esc(k)).join(", ")
-      } read a published-release table, which stores every building's timestamps in Eastern
-      Standard Time; they were converted back to local standard time by state before comparison
-      (split-zone states use their majority zone). AMI meters and crawled runs are already local.</p>`:""}</div>`;
+      } read a published-release table, which stores every model's timestamps in Eastern
+      Standard Time. The models of each AMI region were summed in Eastern Standard Time, and the
+      total was then moved to the local standard time of the region's meters. A model that was
+      simulated with a weather station in another time zone keeps an error of the difference,
+      usually one hour. A crawled run is on each model's own clock.</p>`:""}</div>`;
 
   // Every measure scenario in the assessment, named: the measure tabs show a
   // truncated label, and a reader needs the full upgrade name and its share of
@@ -6059,13 +6600,191 @@ function renderCoverage(){
   $("#view").innerHTML=h;
 }
 
+/* ---------- About these comparisons (release page) ----------
+   Coverage's place on the release page: what each reference can and cannot
+   show, for readers outside the team, with the source of each statement. The
+   CBECS facts are EIA's and cited; the AMI facts come from this assessment
+   (its regions, meter years and thresholds), so they cannot drift from it. */
+// In order of first citation on the tab.
+const ABOUT_REFS=[
+  ["comstock", `Parker, A., et al. 2023. <i>ComStock Reference Documentation: Version 1</i>.
+    NREL/TP-5500-83819. Golden, CO: National Renewable Energy Laboratory.`,
+   "https://www.osti.gov/biblio/1967948"],
+  ["eia", `U.S. Energy Information Administration (EIA). 2022. <i>2018 Commercial Buildings Energy
+    Consumption Survey (CBECS)</i>: final results and public-use microdata.`,
+   "https://www.eia.gov/consumption/commercial/data/2018/"],
+  ["eiaMethod", `EIA. 2023. <i>2018 CBECS Methodology</i>: response rates and data quality.`,
+   "https://www.eia.gov/consumption/commercial/data/2018/index.php?view=methodology"],
+  ["eiaEndUse", `EIA. 2023. <i>2018 CBECS Methodology</i>: end-use consumption estimates.`,
+   "https://www.eia.gov/consumption/commercial/reports/2018/estimated-end-use.php"],
+  ["eulp", `Wilson, E. J. H., et al. 2022. <i>End-Use Load Profiles for the U.S. Building Stock:
+    Methodology and Results of Model Calibration, Validation, and Uncertainty Quantification</i>.
+    NREL/TP-5500-80889. Golden, CO: National Renewable Energy Laboratory.`,
+   "https://doi.org/10.2172/1854582"],
+];
+const cite=(...keys)=>`[${keys.map(k=>ABOUT_REFS.findIndex(r=>r[0]===k)+1).join(", ")}]`;
+const SNAKE_TO_TYPE=Object.fromEntries(Object.entries(D.typeToSnake||{}).map(([k,v])=>[v,k]));
+
+/* Floor area against CBECS, measured on this run: every energy total inherits it. */
+function floorAreaText(){
+  const by=annualBy[PRIMARY]||{};
+  const nat=((by["All"]||{})["sqft"]||{}).pct_diff;
+  if(!isNum(nat)) return "";
+  const typ=Object.keys(by).filter(k=>k!=="All").map(k=>((by[k]||{})["sqft"]||{}).pct_diff).filter(isNum);
+  // Weights scaled to CBECS floor area per building type land within rounding of it.
+  if(typ.length&&Math.max(Math.abs(nat),...typ.map(Math.abs))<0.5)
+    return `By design, ${runShort(PRIMARY)} has the same floor area as CBECS for each building type.
+      Its weights are scaled to the CBECS floor area of each building type. A difference in the
+      total energy of a building type is therefore a difference in energy intensity. In the other
+      breakdowns, such as vintage or census division, the floor area can differ. For those
+      breakdowns, compare the intensity (kBtu/ft²) as well as the totals.`;
+  return `The floor area of ${runShort(PRIMARY)} is ${fmt(Math.abs(nat),1)}% ${nat>=0?"above":"below"} CBECS
+    nationally${typ.length>1?` (${pct(Math.min(...typ))} to ${pct(Math.max(...typ))} by building type)`:""}.
+    A difference in total energy includes the difference in floor area. Compare the energy
+    intensity (kBtu/ft²) as well as the totals.`;
+}
+// "2016, 2018 or 2019"
+const orList=a=>a.length<2?a.join(""):`${a.slice(0,-1).join(", ")} or ${a[a.length-1]}`;
+
+function renderAbout(){
+  const c=D.coverage||{}, man=D.manifest||{};
+  const others=displayOrder(ALL_RUNS).filter(r=>r.key!==PRIMARY);
+  const otherNames=others.map(r=>runShort(r.key)).join(" or ");
+  const regions=(c.ami_regions_compared||[]).filter(k=>(c.regions||{})[k]);
+  const info=D.amiRegionInfo||{}, named=!!D.amiRegionsNamed;
+  const years=[...new Set(regions.map(k=>(info[k]||{}).year).filter(Boolean))].sort();
+  // No region is a whole state, whatever its name says: give the county counts.
+  const nCounties=regions.map(k=>(info[k]||{}).counties).filter(Boolean);
+  const cLo=Math.min(...nCounties), cHi=Math.max(...nCounties);
+  const countySpan=!nCounties.length?"":cLo===cHi?`${cLo} count${cLo===1?"y":"ies"}`:`${cLo} to ${cHi} counties`;
+  const minMeters=3, hourShare=Math.round(100*(c.ami_min_hour_coverage||0.95));
+  let h=`<div class="panel"><h2>What this page compares</h2>
+    <p class="note" style="margin-top:0">${runLabel(PRIMARY)} is a release of ComStock, a model of the
+    U.S. commercial building stock ${cite("comstock")}. This page compares it with two independent
+    references. The 2018 Commercial Buildings Energy Consumption Survey (CBECS) is the reference for
+    annual energy use, floor area and main heating fuel. Metered electricity data from advanced
+    metering infrastructure (AMI) are the reference for hourly load shapes. Neither reference is
+    complete or exact. The sections below describe their limits.${others.length?` To add
+    ${otherNames}${others.length>1?"":", the previous release,"} to the figures, select it at
+    <i>Compare with</i> in the header.`:""}</p>
+    <ul class="caveats">
+      <li><b>% of CBECS</b> is the ComStock value minus the CBECS value, divided by the CBECS value.</li>
+      <li><b>Whiskers</b> on the CBECS bars show the 95% confidence interval of the survey. A ComStock
+        bar that ends inside the whiskers agrees with the survey within the precision of the
+        survey.</li>
+      <li><b>Hatched</b> CBECS bars are end uses that EIA estimates with a model. They are not
+        measurements.</li>
+      ${floorAreaText()?`<li><b>Floor area.</b> ${floorAreaText()}</li>`:""}
+      <li><b>Distributions</b> have two weightings. The weighting by building count describes a
+        typical building. The weighting by floor area describes where the floor area and most of the
+        energy are.</li>
+    </ul></div>`;
+
+  h+=`<div class="panel"><h2>CBECS 2018: a survey estimate with its own error</h2>
+    <p class="note" style="margin-top:0">CBECS is the national sample survey of commercial buildings
+    by EIA. The 2018 survey data cover 6,436 buildings. Their weights represent about 5.9 million
+    commercial buildings ${cite("eia","eiaMethod")}. CBECS is the best national benchmark available,
+    but it has limits that are important for a comparison:</p>
+    <ul class="caveats">
+      <li><b>Sampling error.</b> Every estimate has a confidence interval. The interval becomes wider
+        when fewer responding buildings are behind the estimate. EIA publishes relative standard
+        errors and supplies replicate weights to calculate them ${cite("eia")}. The whiskers on this
+        page come from those weights.</li>
+      <li><b>Measured totals, estimated end uses.</b> Annual consumption comes mainly from the
+        billing records of energy suppliers. About a quarter of the electricity and natural gas
+        values are imputed ${cite("eiaMethod")}. End uses such as heating, cooling and lighting are
+        not measured. EIA estimates them with engineering models that are calibrated to the total
+        of each building ${cite("eiaEndUse")}. Use an end-use difference to find where to
+        investigate. It is not a measured target that ComStock must match.</li>
+      <li><b>Scope.</b> CBECS covers buildings over 1,000 ft² that have at least half of their floor
+        area in commercial use ${cite("eia")}. This page uses only the building types that ComStock
+        models. It uses the public-use microdata, and tabulations from the microdata can differ
+        slightly from the published EIA tables ${cite("eia")}. The microdata have no climate zone,
+        so the climate-zone figures are ComStock only.</li>
+    </ul>
+    <p class="note">CBECS is therefore a reference with its own uncertainty, not the ground truth.
+    Where ComStock and CBECS differ, either can be closer to the actual building stock.</p></div>`;
+
+  if(regions.length){
+    h+=`<div class="panel"><h2>AMI: metered load shapes with limited building information</h2>
+      <p class="note" style="margin-top:0">AMI data are interval electricity readings from utility
+      meters on commercial buildings. The End-Use Load Profiles project assembled them to calibrate
+      and validate ComStock ${cite("eulp")}. This page uses ${regions.length} region${
+      regions.length===1?"":"s"}. The name of ${regions.length===1?"the":"each"} region is ${named
+        ?"a utility or city, then the state or states of its meters":"the state or states of its meters"}.${
+      countySpan?` A region covers ${countySpan}, not a whole state.`:""} The ComStock side of each
+      comparison uses the models in the same counties. The data are for electricity only.</p>
+      <ul class="caveats">
+        <li><b>Building information is limited.</b> The recorded building type and floor area of a
+          metered building are not always reliable. A metered kWh/ft² value can therefore use a
+          different floor area than ComStock. A group of meters can also contain a different mix of
+          buildings than its building type indicates.</li>
+        <li><b>The comparison is therefore normalized by default.</b> Each profile is divided by its
+          own annual total or daily total. This removes floor area from the comparison. The page then
+          compares the load shape: the times of the day and of the year when the buildings use
+          electricity. The kWh/ft² view and the load duration curve keep the level, and also the
+          uncertainty in floor area.</li>
+        <li><b>Different years.</b> ComStock uses 2018 weather for all regions. The meter data are
+          from ${years.length?orList(years.map(String)):"other years"}, and the table below gives the
+          year of each region. This page applies no weather normalization. Each dataset is averaged
+          over its own year, so part of a difference can come from the weather.</li>
+        <li><b>Time of day.</b> The hours are in the local standard time of each region's meters.
+          The published ComStock timeseries are in Eastern Standard Time. For each region, this
+          page sums the ComStock models in Eastern Standard Time and then moves the total to the
+          time zone of the meters. ComStock simulates some models of a region with a weather
+          station in another time zone. The hours of those models are off by the difference,
+          usually one hour.</li>
+        <li><b>Sample size.</b> The dashed lines around a metered mean are the 80% confidence
+          interval of that mean. The page compares a building type in a region only when at least
+          ${minMeters} meters report in ${hourShare}% of the hours. It leaves out the hours that have
+          fewer than ${minMeters} meters. The legend gives the lowest number of meters that report in
+          an hour of the year, so it can show fewer than ${minMeters}. The two tables of daily load
+          shape use the mean profiles only: they do not use the confidence interval, and each region
+          counts once in their Median column.</li>
+      </ul>
+      <div class="scroll"><table><thead><tr><th>Region</th><th>Meter data year</th>
+        <th>Building types compared</th></tr></thead><tbody>
+      ${regions.map(k=>{ const o=(c.regions||{})[k]||{}, i=info[k]||{};
+        const types=(o.compared_types||[]).map(t=>esc(SNAKE_TO_TYPE[t]||t));
+        return `<tr><td>${esc(k)}</td>
+          <td>${i.year||absentTag("noValue")}</td>
+          <td class="list" style="text-align:left">${types.join(", ")||"none"}</td></tr>`; }).join("")}
+      </tbody></table></div></div>`;
+  }
+
+  const refs=man.references||{};
+  const refRow=(needle,label,text)=>Object.keys(refs).some(x=>x.toLowerCase().includes(needle))
+    ?`<tr><td>${label}</td><td style="font-size:12px">${text}</td></tr>`:"";
+  // A published release is named by where readers can get it; any other run by
+  // the tables this assessment read.
+  const runSource=r=>{ const o=r.oedi, part=(lab,path)=>path?`<br>${lab}: ${esc(path)}`:"";
+    return o?`Open Energy Data Initiative (OEDI) data lake, ${esc(o.dataset)}${part("annual results",o.annual)}${
+      part("annual results by county, for the AMI regions",o.counties)}${part("time series",o.hourly)}`
+      :`${esc(r.md_table)}${r.ts_table?"<br>"+esc(r.ts_table):""}`; };
+  h+=`<div class="panel"><h2>Data sources and references</h2>
+    <table class="wrap-cells"><tbody>
+    ${displayOrder(ALL_RUNS).map(r=>`<tr><td><span class="sw" style="background:${safeColor(r.color)}"></span>
+      ${esc(r.label)}${r.key===PRIMARY?" (release under review)":""}</td>
+      <td style="font-size:12px">${runSource(r)}</td></tr>`).join("")}
+    ${refRow("cbecs","CBECS 2018",`EIA public-use microdata ${cite("eia")}`)}
+    ${refRow("ami","AMI metered data",`utility meter data assembled for the End-Use Load Profiles
+      project ${cite("eulp")}`)}
+    <tr><td>Generated</td><td>${esc(String(D.created||"").slice(0,10))} · dashboard version
+      ${esc(D.toolVersion)}</td></tr></tbody></table>
+    <ol class="caveats" style="margin-top:12px">${ABOUT_REFS.map(([,t,u])=>`<li>${t}
+      <a href="${u}" target="_blank" rel="noopener">${esc(u)}</a></li>`).join("")}</ol></div>`;
+  $("#view").innerHTML=h;
+}
+
 /* ---------- shell ---------- */
-/* deep-linkable view state: #tab=annual&type=LargeOffice&ami=pepco... so a
+/* deep-linkable view state: #tab=annual&type=LargeOffice&amiRegion=... so a
    specific view can be shared by sending the URL */
 const HASH_KEYS=["tab","type","amiMode","amiRegion","euiBasis","euiMetric","xDim","distDim","distScale",
+                 "histStats",
                  "dpGroup","dpDim","hfView",
                  "rankDim","rankFuel","dimSig","rankSig","measView","measSel","measLoc","pwSeason",
-                 "measDistGroup","measMulti","runsHidden","amiRuns","measBasis","measPop",
+                 "measDistGroup","measMulti","runsHidden","amiRuns","amiLinesHidden","measBasis",
+                 "measPop",
                  "measCatGroup","euHidden","feHidden","measHidden"];
 function syncHash(){
   const p=new URLSearchParams();
@@ -6080,11 +6799,12 @@ function parseHash(){
   HASH_KEYS.forEach(k=>{
     if(!p.has(k)) return;
     const v=p.get(k);
-    state[k]=(k==="dimSig"||k==="rankSig") ? v==="true"
+    state[k]=(k==="dimSig"||k==="rankSig"||k==="histStats") ? v==="true"
       // validated against the real run list so a stale link cannot hide a
       // run that is not in this dashboard
       : k==="runsHidden" ? v.split(",").filter(x=>ALL_RUNS.some(r=>r.key===x&&r.key!==PRIMARY))
       : k==="amiRuns" ? v.split(",").filter(x=>ALL_RUNS.some(r=>r.key===x&&r.key!==PRIMARY))
+      : k==="amiLinesHidden" ? v.split(",").filter(x=>x==="total"||x==="ami")
       : k==="measMulti" ? v.split(",").filter(u=>MEAS_LIST.some(m=>m.up===u))
       : k==="euHidden" ? v.split(",").filter(x=>(D.enduseOrder||[]).includes(x))
       // "enduse|fuel"; validated against both halves so a stale link cannot
@@ -6097,7 +6817,7 @@ function parseHash(){
   });
   if(state.type!==CROSS&&!D.buildingTypes.includes(state.type)) state.type=CROSS;
   if(!AMI_REGIONS.includes(state.amiRegion))
-    state.amiRegion=AMI_REGIONS.includes("pepco")?"pepco":AMI_REGIONS[0];
+    state.amiRegion=DEFAULT_AMI_REGION;
   // a stale link must not leave a selector pointing at nothing
   if(state.measView!=="single"&&state.measView!=="multi") state.measView="single";
   if(state.pwSeason!=="all"&&!PW_SEASONS.includes(state.pwSeason)) state.pwSeason="all";
@@ -6125,7 +6845,10 @@ function runToggleReason(){
       +"so there is no second release to compare here.";
   if(state.tab==="coverage")
     return "Coverage documents the whole assessment, including every release in it.";
-  if(state.tab==="ami"&&state.type===CROSS)
+  if(state.tab==="about")
+    return "This tab describes the references and data sources. It has no figures.";
+  // The release page's all-types AMI table shows every ticked release.
+  if(state.tab==="ami"&&state.type===CROSS&&!RELEASE)
     return "The cross-region agreement matrix is computed for "+runShort(PRIMARY)+" only. "
       +"Pick a building type to compare releases.";
   return "";
@@ -6140,28 +6863,180 @@ function syncRunToggle(){
     box.disabled=!!why;
     const lab=box.closest("label");
     if(lab){
-      lab.style.opacity=why?"0.45":"";
-      lab.style.cursor=why?"default":"pointer";
-      lab.title=why||`Show or hide ${runLabel(box.dataset.run)} on every view`;
+      lab.classList.toggle("disabled", !!why);
+      lab.classList.toggle("on", box.checked);
+      lab.title=why||`Show or hide ${runLabel(box.dataset.run)} in every figure`;
     }
   });
 }
 
-function setTab(t){
+/* ---------- tab intros (release page) ----------
+   A few sentences at the top of each tab: what it shows, how to read it and
+   what to be careful of; the Overview's names the datasets and every tab.
+   setTab draws them into #intro, above #view, so a tab's own controls redraw
+   the view and leave the intro alone. About has none: it is their long form. */
+function meterYears(){
+  const ys=[...new Set(Object.values(D.amiRegionInfo||{}).map(i=>i.year).filter(isNum))].sort();
+  return ys.length>1 ? `one year between ${ys[0]} and ${ys[ys.length-1]}` : ys.length ? String(ys[0]) : "";
+}
+function tabIntro(t){
+  const P=runShort(PRIMARY), bt=state.type===CROSS?null:state.type;
+  const prev=ALL_RUNS.filter(r=>r.key!==PRIMARY).map(r=>runShort(r.key));
+  const nReg=Object.keys(D.amiRegionInfo||{}).length||AMI_REGIONS.length;
+  const yrs=meterYears();
+  // The limits of the AMI comparison, in the same words on every tab that states them.
+  const ami=`Each AMI region covers a few counties and is not a national sample.${yrs?` The meter
+    data of each region are from ${yrs}, and ComStock uses 2018 weather. This page applies no
+    weather normalization, so part of a difference can come from the weather.`:""}`;
+  const why=`The reason is that the recorded floor area and building type of a metered building are
+    not always reliable.`;
+  const link=(k,label)=>`<a href="#" data-goto="${k}">${label}</a>`;
+  const body = t==="overview" ? `<p><b>Datasets.</b> This page compares ComStock ${P} with two
+      reference datasets. <b>CBECS 2018</b> is the national survey of commercial buildings by the
+      U.S. Energy Information Administration (EIA). It is the reference for annual energy, floor
+      area and main heating fuel. <b>AMI</b> (advanced metering infrastructure) data are hourly
+      electricity readings from utility meters in ${nReg} regions. They are the reference for load
+      shapes.${prev.length?` To add ${orList(prev)}${prev.length===1?", the previous release,":""}
+      to the figures, select it at <i>Compare with</i> in the header.`:""}</p>
+    <p style="margin-bottom:0"><b>Tabs.</b></p>
+    <ul class="caveats">
+      <li>${link("annual","Annual vs CBECS")}: annual energy by fuel, by end use and by building
+        type.</li>
+      <li>${link("dist","Distributions")}: how energy intensity varies from building to
+        building.</li>
+      <li>${link("ami","Timeseries vs AMI")}: hourly load shapes compared with the meters.</li>
+      ${DP.length?`<li>${link("params","Design parameters")}: the inputs of the model${
+        HF.length?", and the main heating fuel compared with CBECS":""}.</li>`:""}
+      <li>${link("about","About these comparisons")}: the data, their limits and their
+        sources.</li>
+    </ul>
+    <p><b>Caveats.</b> CBECS is a sample survey, and the whiskers on its bars show its 95%
+      confidence interval. The CBECS end uses are EIA model estimates, not measurements. Each AMI
+      region covers a few counties${yrs?", and this page applies no weather normalization":""}.
+      ${link("about","About these comparisons")} gives the details.</p>`
+  : t==="annual" ? `<p><b>Annual energy compared with CBECS 2018</b>${bt?`, for ${esc(bt)}`:""}.
+      This tab shows energy by fuel and by end use. It then shows each fuel by ${bt
+        ?"census division, vintage and floor area bin"
+        :"building type, census division, vintage, floor area bin and climate zone"}, as a total
+      (TBtu) and as an intensity (kBtu/ft²·yr).${bt?"":` The climate-zone breakdown is ComStock
+      only, because the CBECS data have no climate zone. To see one building type, select it at
+      <i>Building type</i> in the header.`}</p>
+    <p>The whiskers on the CBECS totals show the 95% confidence interval of the survey. A ComStock
+      bar that ends inside the whiskers agrees with the survey within the precision of the survey.
+      The fuel totals are the firmer comparison. The hatched CBECS end uses are EIA model
+      estimates, not measurements. Use an end-use difference to find where to investigate, not as
+      a target to match.</p>`
+  : t==="dist" ? `<p><b>How energy intensity varies from building to building</b>${
+      bt?`, for ${esc(bt)}`:""}. The boxes compare CBECS 2018 with ${P} for each category of a
+      breakdown, such as each vintage. Select the weighting at <i>Weight by</i>: building count
+      or floor area. Compare the spread as well as the median. If a ComStock box is narrower than the CBECS box,
+      the modeled buildings are more alike than the surveyed buildings. ${FADED_NOTE}</p>`
+  : t==="ami" ? (bt
+      ? `<p><b>Hourly electricity of ${esc(bt)} compared with the meters</b> in the same counties,
+         by season and day type.
+         ${(D.amiShapeByDayType||[]).some(x=>x.building_type===snake(bt))?`Two tables at the bottom
+         of the tab give the difference from the meters in base load and in daily shape, for each
+         region, season and day type.`:""}
+         To compare every building type and region, select <i>${ALL_TYPES_LABEL}</i> at
+         <i>Building type</i> in the header.</p>
+         <p>By default, the page compares normalized load shapes: each profile is divided by its
+         own total. ${why} ${ami}</p>`
+      : `<p><b>How well the daily load shapes of ComStock align with the meters</b> in the same
+         counties, for each building type and region. The first table compares the base load as a
+         share of the peak. It gives the difference from the meters and the direction of the
+         difference. The second table gives the size of the difference in shape across the whole
+         day.</p>
+         <p>The tables compare normalized load shapes: each mean day is divided by its own total.
+         ${why} ${ami}</p>
+         <p><b>To see the hourly load profiles,</b> select a building type in the header, or click
+         a cell.</p>`)
+  : t==="params" ? `<p><b>The inputs of the model</b>, such as loads, ventilation, setpoints,
+      envelope and fans. Each value is a weighted mean over the part of the stock that the
+      parameter applies to. These values describe ${P}. They do not test
+      it${HF.length?": only the main heating fuel is compared with CBECS":""}.</p>`
+  : "";
+  return body ? `<div class="panel intro">${body}</div>` : "";
+}
+/* Where the reader is on the tab, as an element that the next drawing of the tab
+   can find again: one with an id, or a panel by its position. The fields in the
+   header (Building type, Compare with, the option to dim bars) draw the tab again.
+   A return to the top of a long tab lost the reader's place. */
+function scrollAnchor(){
+  const view=$("#view"), ctl=document.querySelector(".controls");
+  if(!view) return null;
+  const a={y:window.scrollY, id:"", panel:-1, top:0, nPanels:0};
+  // The page shows below this edge: the sticky header, and the Jump to bar once it sticks.
+  let edge=ctl?ctl.getBoundingClientRect().bottom:0;
+  const jb=view.querySelector(".jumpbar");
+  if(jb && jb.getBoundingClientRect().top<=edge+1) edge=jb.getBoundingClientRect().bottom;
+  const panels=[...view.querySelectorAll(".panel")];
+  a.nPanels=panels.length;
+  // A sticky part stays at one place in the window, so it does not mark a place on the page.
+  const cands=[...view.querySelectorAll("[id],.panel")]
+    .filter(e=>e instanceof HTMLElement && !e.closest(".jumpbar,.ami-legend"))
+    .map(e=>[e,e.getBoundingClientRect()]).filter(([,r])=>r.height>0);
+  // The first element that starts in the window. If none does, the innermost one across the edge.
+  let pick=cands.find(([,r])=>r.top>=edge-1 && r.top<window.innerHeight);
+  if(!pick){ const over=cands.filter(([,r])=>r.top<edge && r.bottom>edge); pick=over[over.length-1]; }
+  if(pick){
+    const [e,r]=pick;
+    a.id=e.id||""; a.panel=e.id?-1:panels.indexOf(e); a.top=r.top;
+  }
+  return a;
+}
+function restoreScroll(a){
+  const view=$("#view");
+  let e=null;
+  if(a.id) e=view.querySelector("#"+CSS.escape(a.id));
+  else if(a.panel>=0){
+    const panels=[...view.querySelectorAll(".panel")];
+    if(panels.length===a.nPanels) e=panels[a.panel];
+  }
+  /* Read the place of the element first: that lays the new tab out, so the scroll
+     position read after it is the true one. The position in pixels is kept at the
+     top of the page, and where the new tab does not have the element (All building
+     types and one building type are different layouts). */
+  const r=e&&e.getClientRects().length?e.getBoundingClientRect():null;
+  const y=(r&&a.y>0) ? window.scrollY+r.top-a.top : a.y;
+  window.scrollTo({top:Math.max(0,y), behavior:"instant"});
+}
+/* `keep`: the same tab is drawn again for a selection in the header, so the reader
+   stays at the figure in view. Without it the tab opens at its top. */
+function setTab(t, keep){
+  const anchor=keep?scrollAnchor():null;
   state.tab=t;
   syncHash();
+  // The release page's intro for this tab; the standard page has none.
+  const intro=$("#intro");
+  if(intro){
+    intro.innerHTML=RELEASE?tabIntro(t):"";
+    intro.querySelectorAll("[data-goto]").forEach(a=>a.addEventListener("click",e=>{
+      e.preventDefault(); setTab(a.dataset.goto); }));
+  }
   // keep the header dropdown in sync when state.type was set programmatically
   // (e.g. clicking a scorecard row)
   if($("#type").value!==state.type) $("#type").value=state.type;
   document.querySelectorAll(".tab[data-tab]").forEach(b=>
     b.setAttribute("aria-selected", b.dataset.tab===t));
   $("#typeWrap").classList.toggle("hidden",
-    t==="overview"||t==="coverage"||t==="measA"||t==="measT");
+    t==="overview"||t==="coverage"||t==="about"||t==="measA"||t==="measT");
+  // The option to dim bars shows on the tabs that draw CBECS bars with an interval.
+  const dimWrap=$("#dimWrap");
+  if(dimWrap){
+    dimWrap.classList.toggle("hidden", !dimSigApplies(t));
+    dimWrap.classList.toggle("on", state.dimSig);
+    $("#dimSig").checked=state.dimSig;
+  }
+  // The filter row leaves no gap in the header when none of its fields applies.
+  const filters=$("#filters");
+  filters.classList.toggle("hidden",
+    [...filters.children].every(c=>c.classList.contains("hidden")));
   ({overview:renderOverview, annual:renderAnnual, dist:renderDistributions,
-    ami:renderAmi, coverage:renderCoverage, params:renderDesignParams,
+    ami:renderAmi, coverage:renderCoverage, about:renderAbout, params:renderDesignParams,
     measA:renderMeasuresAnnual, measT:renderMeasuresTs})[t]();
   syncRunToggle();
-  window.scrollTo({top:0, behavior:"instant"});
+  if(anchor) restoreScroll(anchor);
+  else window.scrollTo({top:0, behavior:"instant"});
 }
 function init(){
   // Measure tabs first, then Coverage last: coverage is what you check before
@@ -6172,16 +7047,18 @@ function init(){
     b.className="tab"; b.setAttribute("role","tab"); b.dataset.tab=k; b.textContent=l;
     bar.appendChild(b);
   };
+  // MEAS is null on the release page: its payload carries no measures.
   if(MEAS){ addTab("measA","Measures · annual"); addTab("measT","Measures · timeseries"); }
-  addTab("coverage","Coverage & caveats");
+  if(RELEASE) addTab("about","About these comparisons");
+  else addTab("coverage","Coverage & caveats");
   const sel=$("#type");
   const cross=document.createElement("option");
-  cross.value=CROSS; cross.textContent="All types — cross-cutting"; sel.appendChild(cross);
+  cross.value=CROSS; cross.textContent=ALL_TYPES_LABEL; sel.appendChild(cross);
   D.buildingTypes.forEach(t=>{
     const o=document.createElement("option"); o.value=t; o.textContent=t; sel.appendChild(o);
   });
   sel.value=state.type;
-  sel.addEventListener("change", e=>{ state.type=e.target.value; setTab(state.tab); });
+  sel.addEventListener("change", e=>{ state.type=e.target.value; setTab(state.tab, true); });
   document.querySelectorAll(".tab[data-tab]").forEach(b=>
     b.addEventListener("click",()=>setTab(b.dataset.tab)));
   $("#theme").addEventListener("click",()=>{
@@ -6194,6 +7071,10 @@ function init(){
   try{ const s=localStorage.getItem("calib-theme");
        if(s) document.documentElement.setAttribute("data-theme", s); }catch(e){}
   parseHash();
+  // The release page opens on the release under review alone; the other runs are
+  // offered in the header, unchecked, unless the link itself says otherwise.
+  if(RELEASE && !new URLSearchParams(location.hash.slice(1)).has("runsHidden"))
+    state.runsHidden=ALL_RUNS.filter(r=>r.key!==PRIMARY).map(r=>r.key);
   sel.value=state.type;
   // comparison-run toggle: view every tab either with the run comparison or
   // as the standard single-run version
@@ -6204,15 +7085,22 @@ function init(){
     // unreachable. The primary has no checkbox: it is the subject of the findings
     // and the only run carrying an AMI end-use stack, so hiding it would empty
     // views rather than simplify them.
+    // Each run is a button with its checkbox in it, named by "Compare with", in
+    // the filter row beside the building type: a bare checkbox at the far end of
+    // the header was easy to miss.
     const cmps=displayOrder(ALL_RUNS).filter(r=>r.key!==PRIMARY);
     const wrap=document.createElement("span");
-    wrap.style.cssText="display:inline-flex;align-items:center;gap:10px;margin-right:10px";
+    wrap.className="field"; wrap.id="runsWrap";
+    wrap.setAttribute("role","group"); wrap.setAttribute("aria-label","Compare with");
+    const lab=document.createElement("span");
+    lab.className="lab"; lab.textContent="Compare with";
+    wrap.appendChild(lab);
     cmps.forEach(r=>{
       const w=document.createElement("label");
-      w.style.cssText="display:inline-flex;align-items:center;gap:5px;font-size:12.5px;"+
-        "color:var(--ink-2);cursor:pointer";
+      w.className="chip";
       w.title=`Show or hide ${r.label} on every view`;
       const on=!state.runsHidden.includes(r.key);
+      w.classList.toggle("on", on);
       w.innerHTML=`<input type="checkbox" data-run="${esc(r.key)}"${on?" checked":""}>`+
         `<span class="sw" style="background:${safeColor(r.color)}"></span>${runShort(r.key)}`;
       w.querySelector("input").addEventListener("change",e=>{
@@ -6220,16 +7108,36 @@ function init(){
         state.runsHidden = e.target.checked
           ? state.runsHidden.filter(x=>x!==k)
           : state.runsHidden.concat([k]);
-        applyRunToggle(); setTab(state.tab); syncHash();
+        // On the release page a ticked release is drawn on the AMI tab as well,
+        // rather than waiting there as one more legend key to click.
+        if(RELEASE) state.amiRuns = e.target.checked
+          ? [...new Set((state.amiRuns||[]).concat([k]))]
+          : (state.amiRuns||[]).filter(x=>x!==k);
+        applyRunToggle(); setTab(state.tab, true); syncHash();
       });
       wrap.appendChild(w);
     });
-    document.querySelector(".controls").insertBefore(wrap, $("#theme"));
+    $("#filters").appendChild(wrap);
+  }
+  /* Dim the bars where the run under review is inside the CBECS interval. One
+     checkbox in the header for every tab it applies to (setTab shows and hides
+     it), so it stays in reach all the way down a long tab. */
+  {
+    const w=document.createElement("label");
+    w.className="chip"; w.id="dimWrap";
+    w.title=`Fade each group of bars where ${runShort(PRIMARY)} is inside the CBECS 95% confidence interval`;
+    w.innerHTML=`<input type="checkbox" id="dimSig">Dim the bars inside the CBECS 95% confidence interval`;
+    w.querySelector("input").addEventListener("change",e=>{
+      state.dimSig=e.target.checked;
+      w.classList.toggle("on", state.dimSig);
+      setTab(state.tab, true);
+    });
+    $("#filters").appendChild(w);
   }
   applyRunToggle();
   const tabs=["overview","annual","dist","ami"];
   if(DP.length) tabs.push("params"); else { const b=$("#paramsTab"); if(b) b.remove(); }
-  tabs.push("coverage");
+  tabs.push(RELEASE?"about":"coverage");
   if(MEAS) tabs.push("measA","measT");
   setTab(tabs.includes(state.tab)?state.tab:"overview");
 }

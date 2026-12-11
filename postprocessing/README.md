@@ -126,7 +126,7 @@ other templates are baseline only and have no upgrade settings. The single-run t
 | `REBUILD_ATHENA_TABLES` | `True` removes all of the run's S3 exports and Athena tables, every upgrade, and exports this pass's. `False` builds only what is missing. A pass whose weights differ from the tables' stops until it is `True` (see **Weights**). |
 | `ATHENA_EXPORTS` | In `compare_upgrades`: `'auto'`, or levels to add. See **Exports**. |
 | `LOCAL_EXPORTS` | Local copies of the metadata aggregates for other tools such as Tableau, in the run's folder: `'national_by_state'` and/or `'by_state_and_county'`. Nothing in postprocessing reads them. |
-| `MAKE_RESULTS_DASHBOARD`, `INCLUDE_AMI`, `COMPARE_TO_RELEASES`, `MAKE_COMPARISON_PLOTS` | The outputs: the dashboard, its AMI tab, published releases to compare against, and the template's figures. See "Results dashboard" below. |
+| `MAKE_RESULTS_DASHBOARD`, `MAKE_RELEASE_DASHBOARD`, `INCLUDE_AMI`, `COMPARE_TO_RELEASES`, `MAKE_COMPARISON_PLOTS` | The outputs: the dashboard, the release folder beside it, its AMI tab, published releases to compare against, and the template's figures. See "Results dashboard" below. |
 | `KESTREL_JOB` | In every template. `None` (default) runs the driver where you start it. On Kestrel, a dict with at least the account, such as `dict(account='eusscom')`, queues the driver as a Slurm job when you start it on a login node. See "Running on Kestrel" below. |
 
 The **Upgrades** section of `compare_upgrades`:
@@ -428,6 +428,28 @@ allocation is drawn from it and names it), `output/CBECS 2018/` and
 line `results dashboard: ...` states the exact path; metric CSVs, `findings.md` and
 the exact SQL are in that `results_dashboard/` folder.
 
+**The release page.** `MAKE_RELEASE_DASHBOARD = True` (with `MAKE_RESULTS_DASHBOARD`)
+also writes `results_dashboard/comparison_plots/`, the folder published with a release
+on OEDI, from the same metrics, so it costs no further queries. It holds
+`comparison_dashboard.html`, a `data/` folder with the numbers behind its figures as
+CSV files, `data_dictionary.tsv` (every column: type, units, description), a
+`README.md`, and `provenance.json` (the tables read, the code commit, and a checksum
+for each file). The page is for readers of a release: the run against
+CBECS 2018 and AMI, and its design parameters, with no measure tabs and without the
+tables that serve model development (simulation completion, the ranked segment gaps,
+the AMI statistics tables and the unweighted parameter spread). The run under review
+is drawn right-most; the other runs and `COMPARE_TO_RELEASES` are offered in the
+header, unchecked. An "About these comparisons" tab replaces Coverage: what CBECS and
+the AMI data can and cannot show (CBECS sampling error and modeled end uses; why the
+AMI comparisons are normalized), with references. The page and the files name each
+AMI region for its utility or city and its states, such as "Pepco (DC, MD)", because
+no region covers a whole state; `ami_regions.csv` lists its counties.
+`release_package.NAME_AMI_REGIONS = False` names them by their states alone.
+`results_dashboard_from_athena.py.template`
+builds the same folder for a published release (`MAKE_RELEASE_DASHBOARD`).
+*NREL Staff - Publishing the release comparison package* below gives the steps for the folder
+that goes to OEDI.
+
 Notes:
  - **Comparing your run to a published release** is what `COMPARE_TO_RELEASES`
    in each driver is for -- "is my run better or worse than the last release?".
@@ -522,6 +544,50 @@ not been crawled yet, run it through one of the four drivers with
 and crawls the tables.
 `compare_runs_and_upgrades.py.template` with only `athena` and `release` entries does the same
 job from one run list, and can take the not-yet-crawled runs as `process` entries.
+
+### NREL Staff - Publishing the release comparison package
+
+A release publishes `comparison_plots/` beside its data on OEDI: the release page and the data behind
+it ("The release page" above). Build it from the release's published tables in `buildstock_sdr`, not
+from the run on Kestrel. The page reads only those tables, CBECS and the AMI data, so a laptop with AWS
+access to the resbldg account is enough: the queries run in Athena, and the first run on a machine
+downloads the CBECS and AMI truth data. The published tables are also what readers download, so the
+page describes exactly the published data.
+
+1. Merge the code into the release branch, and check out the commit that the release will be tagged
+   at, with no changes under `comstockpostproc/`. `provenance.json` records the commit and whether the
+   code had uncommitted changes, and an upload refuses a package built from changed code.
+2. Copy `results_dashboard_from_athena.py.template` to `results_dashboard_from_athena.py`. `primary` is
+   the release and `others` is the release before it, each by its published `md_table` in
+   `buildstock_sdr`. Set `MAKE_RELEASE_DASHBOARD = True`. With it, every query runs again: results
+   cached on this machine never expire, and a table crawled again since would answer from its old
+   results.
+3. Run it from `postprocessing/`. The package is
+   `output/ComStock <key>/results_dashboard/comparison_plots/`. The rest of `results_dashboard/`
+   (`manifest.json`, `metrics/`, and `queries/` with the exact SQL) records how the package was made.
+   Keep it, but do not publish it.
+4. Open `comparison_dashboard.html` and read `provenance.json`: the commit,
+   `"uncommitted_changes": false`, each release's tables and `athena_database`, and
+   `"assessment_fresh_queries": true`.
+5. Plan: set `PUBLISH = 'plan'` and run the file again. It checks that the folder holds exactly the
+   files that `provenance.json` lists, with their checksums. It lists each file with its key, its
+   content type, and whether it is new, the same or replaced at `<release OEDI prefix>/comparison_plots/`.
+   It changes nothing.
+6. Upload, with the release owner's go: `PUBLISH = 'upload'`. It does the plan's checks and stops on any
+   problem: a file changed after the build, a file the build did not write, code with uncommitted
+   changes, or files at the destination that the package does not have. It writes each file with the
+   content type a browser needs to open it (`text/html` for the page, where boto3's `upload_file` sends
+   `binary/octet-stream`) and with an MD5 that S3 checks, `provenance.json` last. Then it verifies. It
+   deletes nothing. The keys must be allowed to write to the OEDI bucket; the model upload uses the
+   buildstock machine keys on Kestrel for that ("AWS credentials").
+7. Verify: `PUBLISH = 'verify'` compares the files on OEDI with the folder at any time. It reads them
+   anonymously, as a reader does: each file must be there, be the same, have the right content type and
+   be readable by anyone.
+8. Tag the release at the commit in `provenance.json`, or at a later commit.
+
+`release_package.publish(folder, mode, destination=...)` is the same step from Python. `destination`
+(an `s3://` prefix) replaces the OEDI prefix, for example with a private prefix where you look at the
+page first. `allow_uncommitted=True` allows a trial upload of a package built from changed code.
 
 ### NREL Staff - Extracting simulations and summarizing EnergyPlus warnings and errors on HPC
 

@@ -21,7 +21,7 @@ import numpy as np
 import pandas as pd
 
 from . import athena
-from .timeseries import (enduse_sums, hour_trunc, join_on, time_expr,
+from .timeseries import (enduse_sums, est_shift_hours, hour_trunc, join_on, time_expr,
                          state_filter, total_sum, ts_dialect)
 from .metrics_def import (
     BLDG_TYPE_COL,
@@ -35,49 +35,68 @@ logger = logging.getLogger(__name__)
 
 # Region definitions ported verbatim from comstockpostproc/ami.py ami_region_map
 # (counties, years, and the climate-specific season month lists). "states" adds
-# the ts_by_state partition filter each county set falls in.
+# the ts_by_state partition filter each county set falls in. "name" is what the
+# release page calls the region, followed by its states: the utility or city that
+# ami.py's comments give it. The Maine counties are Portland's, so the region is
+# not named for the whole state; no region covers one.
+#
+# "utc_offset" is the standard time of the region's meters, in hours from UTC
+# (-5 Eastern, -7 Mountain, -8 Pacific). It is the zone of the region's
+# counties, not of its state: Hamilton County (epb) is on Eastern time, and
+# most of Tennessee is on Central time. The ComStock total of a region is
+# summed in EST and then moved to this zone (fetch_comstock_profiles).
 REGIONS = {
     "fort_collins": {
-        "counties": ["G0800690"], "states": ["CO"], "year": 2016,
+        "name": "Fort Collins",
+        "counties": ["G0800690"], "states": ["CO"], "year": 2016, "utc_offset": -7,
         "seasons": {"Summer": [6, 7, 8], "Shoulder": [5, 9, 10], "Winter": [1, 2, 3, 4, 11, 12]},
     },
     "seattle": {
-        "counties": ["G5300330"], "states": ["WA"], "year": 2019,
+        "name": "Seattle",
+        "counties": ["G5300330"], "states": ["WA"], "year": 2019, "utc_offset": -8,
         "seasons": {"Summer": [], "Shoulder": [4, 5, 6, 7, 8, 9], "Winter": [1, 2, 3, 10, 11, 12]},
     },
     "pge": {
-        "counties": ["G4100510"], "states": ["OR"], "year": 2019,
+        "name": "PGE",
+        "counties": ["G4100510"], "states": ["OR"], "year": 2019, "utc_offset": -8,
         "seasons": {"Summer": [8], "Shoulder": [4, 5, 6, 7, 9, 10], "Winter": [1, 2, 3, 11, 12]},
     },
     "maine": {
-        "counties": ["G2300050"], "states": ["ME"], "year": 2018,
+        "name": "Portland",
+        "counties": ["G2300050"], "states": ["ME"], "year": 2018, "utc_offset": -5,
         "seasons": {"Summer": [7, 8], "Shoulder": [5, 6, 9], "Winter": [1, 2, 3, 4, 10, 11, 12]},
     },
     "veic": {
+        "name": "VEIC",
         "counties": ["G5000010", "G5000030", "G5000070", "G5000170",
                      "G5000210", "G5000230", "G5000250", "G5000270"],
-        "states": ["VT"], "year": 2018,
+        "states": ["VT"], "year": 2018, "utc_offset": -5,
         "seasons": {"Summer": [7, 8], "Shoulder": [5, 6, 9], "Winter": [1, 2, 3, 4, 10, 11, 12]},
     },
     "cherryland": {
+        "name": "Cherryland",
         "counties": ["G2600190", "G2600550", "G2600790", "G2600890", "G2601010", "G2601650"],
-        "states": ["MI"], "year": 2019,
+        "states": ["MI"], "year": 2019, "utc_offset": -5,
         "seasons": {"Summer": [7], "Shoulder": [6, 8, 9], "Winter": [1, 2, 3, 4, 5, 10, 11, 12]},
     },
     "pepco": {
-        "counties": ["G1100010", "G2400330"], "states": ["DC", "MD"], "year": 2019,
+        "name": "Pepco",
+        "counties": ["G1100010", "G2400330"], "states": ["DC", "MD"], "year": 2019, "utc_offset": -5,
         "seasons": {"Summer": [6, 7, 8, 9], "Shoulder": [4, 5, 10], "Winter": [1, 2, 3, 11, 12]},
     },
     "epb": {
-        "counties": ["G4700650"], "states": ["TN"], "year": 2019,
+        "name": "EPB",
+        "counties": ["G4700650"], "states": ["TN"], "year": 2019, "utc_offset": -5,
         "seasons": {"Summer": [5, 6, 7, 8, 9], "Shoulder": [4, 10], "Winter": [1, 2, 3, 11, 12]},
     },
     "tallahassee": {
-        "counties": ["G1200730"], "states": ["FL"], "year": 2019,
+        "name": "Tallahassee",
+        "counties": ["G1200730"], "states": ["FL"], "year": 2019, "utc_offset": -5,
         "seasons": {"Summer": [5, 6, 7, 8, 9, 10], "Shoulder": [2, 3, 4, 11, 12], "Winter": [1]},
     },
     "horry": {
-        "counties": ["G4500510"], "states": ["SC"], "year": 2019,
+        "name": "Horry",
+        "counties": ["G4500510"], "states": ["SC"], "year": 2019, "utc_offset": -5,
         "seasons": {"Summer": [5, 6, 7, 8, 9, 10], "Shoulder": [3, 4], "Winter": [1, 2, 11, 12]},
     },
 }
@@ -142,6 +161,10 @@ def build_ts_sql(ts_table: str, md_county_table: str, region: dict,
 
     `dialect` comes from ts_dialect(); the default is the published schema, so
     dumping the SQL for inspection without an Athena round-trip still works.
+
+    The hour is on the table's own clock: EST for a published table, where every
+    model is in EST. fetch_comstock_profiles moves the summed total to the time
+    zone of the region's meters.
     """
     counties = ", ".join(f"'{c}'" for c in region["counties"])
     states = ", ".join(f"'{s}'" for s in region["states"])
@@ -154,7 +177,7 @@ def build_ts_sql(ts_table: str, md_county_table: str, region: dict,
     return (
         "SELECT\n"
         f'    m."{BLDG_TYPE_COL}" AS building_type,\n'
-        f"    {hour_trunc(dialect)} AS hour_ts,\n"
+        f"    {hour_trunc(dialect, local=False)} AS hour_ts,\n"
         f"    {total_sum(dialect, 'electricity', 'kwh_weighted')},\n"
         f"{enduse_sums(dialect)}\n"
         f"FROM {ts_table} t\n"
@@ -278,10 +301,21 @@ def fetch_comstock_profiles(ts_table: str, md_county_table: str, region_name: st
     ts["building_type"] = ts["building_type"].map(BLDG_TYPE_TO_SNAKE)
     ts = ts.dropna(subset=["building_type"])  # Grocery has no AMI counterpart
     ts["hour_ts"] = pd.to_datetime(ts["hour_ts"])
+    # The sum above is on the table's own clock. A published table is in EST for
+    # every model, so the region's total is moved here to the standard time of
+    # its meters (owner, 2026-12-10: sum in EST, then move the total). A model
+    # that was simulated with a weather station in another zone keeps an error
+    # of the difference; see .timeseries. A crawled table is on each model's own
+    # clock and stays there.
+    tz = dialect.get("tz", "local")
+    shift = est_shift_hours(region["utc_offset"]) if tz == "est" else 0
+    if shift:
+        ts["hour_ts"] = ts["hour_ts"] + pd.Timedelta(hours=shift)
     # Carried on the frame rather than logged only, so compare_region can put it
     # in coverage and the page can show it. attrs survives the merges above.
     ts.attrs["membership_gap"] = gap
-    ts.attrs["tz"] = dialect.get("tz", "local")   # 'est' = converted to local by state
+    ts.attrs["tz"] = tz   # 'est' = summed in EST, then moved to the meters' zone
+    ts.attrs["est_shift_hours"] = shift
     return ts
 
 
@@ -470,6 +504,7 @@ def compare_region(cs: pd.DataFrame, ami: pd.DataFrame, region_name: str
     if cs.attrs.get("membership_gap"):
         coverage["timeseries_membership_gap"] = cs.attrs["membership_gap"]
     coverage["timeseries_clock"] = cs.attrs.get("tz", "local")
+    coverage["timeseries_est_shift_hours"] = cs.attrs.get("est_shift_hours", 0)
 
     eu_cols = [f"eu_{e}" for e in ENDUSE_STACK_ORDER if f"eu_{e}" in cs.columns]
     cs_prof = _mean_profiles(cs[cs["building_type"].isin(both)], "hour_ts",
@@ -539,3 +574,91 @@ def compare_region(cs: pd.DataFrame, ami: pd.DataFrame, region_name: str
     prof = prof.merge(totals, on="building_type", how="left")
     ldc = build_ldc(cs, ami, both)
     return prof, metrics, coverage, ldc
+
+
+# Hours averaged for each end of the base-to-peak ratio: three, so that one odd
+# hour does not set either end on its own.
+BASE_PEAK_HOURS = 3
+DAILY_SHAPE_METRICS = ("shape_difference_pct", "comstock_base_to_peak_pct", "ami_base_to_peak_pct")
+
+
+def _base_to_peak(day: np.ndarray) -> float:
+    s = np.sort(day)
+    return 100.0 * float(s[:BASE_PEAK_HOURS].mean() / s[-BASE_PEAK_HOURS:].mean())
+
+
+def daily_shape_comparison(profiles: pd.DataFrame, by_day_type: bool = False) -> pd.DataFrame:
+    """ComStock's average day against the meters', in two measures that floor area
+    does not enter.
+
+    shape_difference_pct: the share of the day's electricity that falls in
+    different hours. ComStock's mean day and the meters' are each divided by
+    their own daily total, and the difference is half the summed hourly
+    differences: the share of the day's electricity that would have to move to
+    other hours for the two shapes to match. 0 is an identical shape and 100 a
+    day with no hour in common. It ranks cells as the shape RMSE does, in a unit
+    a reader can state.
+
+    comstock_base_to_peak_pct, ami_base_to_peak_pct: each side's base load as a
+    share of its peak, the mean of the day's BASE_PEAK_HOURS lowest hours as a
+    percentage of the mean of its highest. It gives the direction of the most
+    common shape difference: a day that rises and falls more, or less, than the
+    metered one.
+
+    A season and day-type panel counts only where both sides cover all 24 hours
+    with a positive total, and each measure is the mean over the panels compared.
+    by_day_type gives each panel its own row instead of that mean.
+
+    profiles: rows of run, building_type, season, day_type, hour,
+    comstock_kwh_per_sf and ami_kwh_per_sf, plus region when several regions
+    are passed (the ami_profiles_<region> files). The meters are the same for
+    every run, and those files carry them on one run's rows only, so every run
+    is measured against the meters wherever they appear.
+
+    Returns run, [region,] building_type, the three measures, panels; by day
+    type, season and day_type take the place of panels.
+    """
+    keys = [c for c in ("region", "building_type", "season", "day_type", "hour") if c in profiles.columns]
+    panel = keys[:-1]
+    by = ["run", *[k for k in panel if k in ("region", "building_type")]]
+    days = [k for k in panel if k in ("season", "day_type")]
+    cols = [*by, *days, *DAILY_SHAPE_METRICS] if by_day_type else [*by, *DAILY_SHAPE_METRICS, "panels"]
+    empty = pd.DataFrame(columns=cols)
+    if profiles.empty or "ami_kwh_per_sf" not in profiles.columns:
+        return empty
+    meters = (profiles.dropna(subset=["ami_kwh_per_sf"]).groupby(keys)["ami_kwh_per_sf"].mean()
+              .rename("meters"))
+    df = profiles[["run", *keys, "comstock_kwh_per_sf"]].join(meters, on=keys)
+    rows = []
+    for (run, *pk), g in df.groupby(["run", *panel], sort=True):
+        g = g.dropna(subset=["comstock_kwh_per_sf", "meters"])
+        if sorted(g["hour"].astype(int)) != list(range(24)):
+            continue
+        c, a = g["comstock_kwh_per_sf"].to_numpy(float), g["meters"].to_numpy(float)
+        if not (c.sum() > 0 and a.sum() > 0):
+            continue
+        rows.append({"run": run, **dict(zip(panel, pk)),
+                     "shape_difference_pct": 50.0 * float(np.abs(c / c.sum() - a / a.sum()).sum()),
+                     "comstock_base_to_peak_pct": _base_to_peak(c),
+                     "ami_base_to_peak_pct": _base_to_peak(a)})
+    if not rows:
+        return empty
+    if by_day_type:
+        return pd.DataFrame(rows)[cols]
+    grouped = pd.DataFrame(rows).groupby(by, sort=True)
+    return grouped[list(DAILY_SHAPE_METRICS)].mean().join(grouped.size().rename("panels")).reset_index()
+
+
+# ComStock's base-to-peak share minus the meters', in percentage points.
+BASE_TO_PEAK_DIFFERENCE = "base_to_peak_difference_pp"
+
+
+def published_daily_shape(shape: pd.DataFrame) -> pd.DataFrame:
+    """daily_shape_comparison's measures as the release page and its CSV both
+    state them: two decimals, plus BASE_TO_PEAK_DIFFERENCE taken from the rounded
+    shares, so the difference a reader works out from the two is the one printed."""
+    out = shape.copy()
+    for c in DAILY_SHAPE_METRICS:
+        out[c] = out[c].astype(float).round(2)
+    out[BASE_TO_PEAK_DIFFERENCE] = (out["comstock_base_to_peak_pct"] - out["ami_base_to_peak_pct"]).round(2)
+    return out

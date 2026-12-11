@@ -39,7 +39,7 @@ from types import SimpleNamespace
 import pandas as pd
 
 from . import (ami_shapes, annual, athena, cbecs_ref, dashboard, design_params,
-               distributions, failures, heating_fuel, measures, timeseries)
+               distributions, failures, heating_fuel, measures, release_package, timeseries)
 from .metrics_def import DIMENSIONS, ORDERED_CATEGORIES
 from ._version import __version__
 from .run_ref import AthenaRunRef
@@ -265,8 +265,8 @@ def write_findings(out: Path, runs, primary, comps, fuel_mix, quantiles,
                     cells.append("n/a")
             if any(c != "n/a" for c in cells):
                 L.append(f"| {cat} | " + " | ".join(cells) + f" | {n} |")
-        L += ["", f"Cells resting on fewer than {distributions.THIN_MODELS} buildings are drawn "
-              "hatched on the page and should be read as indicative only."]
+        L += ["", f"A cell with a sample of fewer than {distributions.THIN_MODELS} buildings is drawn "
+              "faded on the page. Its percentiles are uncertain."]
 
     if ami_metrics is not None and not ami_metrics.empty:
         L += ["", f"## AMI — {coverage.get('region')} ({primary.key} only)", "",
@@ -966,6 +966,9 @@ def _assess(args) -> None:
     (out / "manifest.json").write_text(json.dumps({
         "runs": [{"key": r.key, "label": r.label, "md_table": r.md_table,
                   "md_county_table": r.md_county_table, "ts_table": r.ts_table,
+                  # the Athena database the tables were read from, so that the
+                  # same queries can be run again (the release package's provenance)
+                  "database": getattr(r, "database", None),
                   "color": r.color,
                   # the stock allocation the weights come from (None when unknown),
                   # so the page can say whether compared runs share one draw
@@ -988,6 +991,12 @@ def _assess(args) -> None:
         # indistinguishable from one that was never requested.
         "dropped_runs": getattr(args, "dropped_runs", {}) or {},
         "references": refs,
+        # The versions of the reference data read: what to give cspp.load_cbecs
+        # and cspp.load_ami to read the same data again.
+        "truth_data": getattr(args, "truth_data", None) or {},
+        # True when every query ran on Athena for this assessment; False when
+        # results cached on this machine could answer (athena.CACHE_DIR).
+        "fresh_queries": bool(getattr(args, "no_cache", False)),
         "region": args.region,
         "tool_version": __version__,
         "created": datetime.datetime.now().isoformat(timespec="seconds"),
@@ -1108,7 +1117,9 @@ class ResultsDashboard:
                  skip_distributions: bool = False,
                  skip_design_params: bool = False,
                  skip_heating_fuel: bool = False,
-                 no_cache: bool = False, run_now: bool = True):
+                 no_cache: bool = False,
+                 release_page: bool = False,
+                 run_now: bool = True):
         """
         Args:
             comstock: the ComStock run under review. Supplies the run name the
@@ -1139,6 +1150,12 @@ class ResultsDashboard:
                 restrict; `include_upgrades=False` turns the measure legs off).
                 Pass a list of upgrade ids to restrict it further, or [] to
                 skip the measure legs.
+            release_page: also write the release package beside
+                dashboard.html, in a `comparison_plots/` folder made from the
+                same metrics: the page for readers of a release (CBECS, AMI and
+                design parameters, no measures, the comparison releases
+                unchecked until the reader turns them on) with its data files,
+                README, data dictionary and provenance (release_package.py).
             run_now: False builds the object without running, for inspection.
         """
         self.comstock = comstock
@@ -1175,6 +1192,7 @@ class ResultsDashboard:
         self.skip_design_params = skip_design_params
         self.skip_heating_fuel = skip_heating_fuel
         self.no_cache = no_cache
+        self.release_page = release_page
         self.skipped_reason = None
         # Comparison runs that could not be reached, key -> why. A dropped run
         # is a coverage gap to report, not an error to swallow silently.
@@ -1205,6 +1223,17 @@ class ResultsDashboard:
 
         if run_now:
             self.run()
+
+    def _truth_versions(self, cbecs_csv, ami_csv) -> dict:
+        """The versions of the reference data this assessment reads, for its
+        manifest: what cspp.load_cbecs and cspp.load_ami were given."""
+        out = {}
+        if cbecs_csv:
+            out["cbecs_year"] = getattr(self.cbecs, "year", None)
+            out["cbecs_truth_data_version"] = getattr(self.cbecs, "truth_data_version", None)
+        if ami_csv:
+            out["ami_truth_data_version"] = getattr(self.ami, "truth_data_version", None)
+        return {k: v for k, v in out.items() if v is not None}
 
     @staticmethod
     def _truth_file(obj, file_name, label):
@@ -1423,6 +1452,7 @@ class ResultsDashboard:
             skip_heating_fuel=self.skip_heating_fuel or cbecs_csv is None,
             no_cache=self.no_cache,
             dropped_runs=self.dropped_runs,
+            truth_data=self._truth_versions(cbecs_csv, ami_csv),
         )
         logger.info("results dashboard: %d run(s), %d measure(s) -> %s",
                     len(args.runs), len(measure_ids), self.output_dir)
@@ -1439,6 +1469,8 @@ class ResultsDashboard:
             # dashboard at all. One entry point, or the deliverable silently
             # goes missing.
             page = dashboard.build(self.output_dir, self.dashboard_path)
+            release = (release_package.build(self.output_dir, self.release_package_dir)
+                       if self.release_page else None)
         except Exception as exc:                                  # noqa: BLE001
             self.skipped_reason = (
                 f"failed while assessing ({type(exc).__name__}: {exc}); metric "
@@ -1447,8 +1479,21 @@ class ResultsDashboard:
                            exc_info=True)
             return self
         logger.info("dashboard: %s (%.0f KB)", page, page.stat().st_size / 1024)
+        if release is not None:
+            size = sum(p.stat().st_size for p in release.rglob("*") if p.is_file())
+            logger.info("release package: %s (%.1f MB; the page is %s)", release, size / 1e6,
+                        self.release_dashboard_path.name)
         return self
 
     @property
     def dashboard_path(self) -> Path:
         return self.output_dir / "dashboard.html"
+
+    @property
+    def release_package_dir(self) -> Path:
+        """The folder to publish with the release, named as it is on OEDI."""
+        return self.output_dir / release_package.PUBLISH_FOLDER
+
+    @property
+    def release_dashboard_path(self) -> Path:
+        return self.release_package_dir / release_package.PAGE_NAME

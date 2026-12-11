@@ -1,0 +1,518 @@
+# ComStock™, Copyright (c) 2025 Alliance for Sustainable Energy, LLC. All rights reserved.
+# See top level LICENSE.txt file for license terms.
+"""The release page and its package: the same assessment drawn for readers of a release. No Athena.
+
+dashboard.build(..., release=True) writes the page from the metrics the standard
+page reads; release_package.build() writes it into the folder published with the
+release, with the data behind it. These tests pin what differs: the release under
+review drawn last, no measures, the AMI regions named by utility or city and
+state, the page's own header, and a package whose files, dictionary and
+provenance agree.
+"""
+
+import base64
+import hashlib
+import json
+import re
+
+import botocore.exceptions
+import pandas as pd
+import pytest
+
+from comstockpostproc.results_dashboard import dashboard, distributions, release_package
+from comstockpostproc.results_dashboard.ami_shapes import daily_shape_comparison, published_daily_shape
+
+# The fixture's region keys, which name utilities and a city: not inside another
+# word (keepBox), but caught inside a file or key name (ami_profiles_pepco).
+UTILITY_KEYS = re.compile(r"(?<![a-z])(pepco|epb|seattle)(?![a-z])", re.I)
+# The keys as keys, lower case: the published names ("Pepco (DC, MD)") never are.
+RAW_KEYS = re.compile(r"(?<![A-Za-z])(pepco|epb|seattle)(?![A-Za-z])")
+
+
+def _assessment(tmp_path, display_order, regions=("pepco",)):
+    m = tmp_path / "metrics"
+    m.mkdir()
+    (tmp_path / "manifest.json").write_text(json.dumps({
+        "runs": [{"key": "r1_2026", "label": "2026 R1", "md_table": "r1_md", "color": "#0072B2"},
+                 {"key": "r3_2025", "label": "2025 R3", "md_table": "r3_md", "color": "#E69F00"}],
+        "primary_run": "r1_2026",
+        "display_order": display_order,
+        "references": {"cbecs_2018_wide": "C:/somewhere/CBECS wide.csv"},
+        "created": "2026-12-07T12:00:00",
+    }), encoding="utf-8")
+    (tmp_path / "coverage.json").write_text(json.dumps(
+        {"ami_regions_compared": list(regions)}), encoding="utf-8")
+    # A measure table, so the release page has measures to drop.
+    pd.DataFrame({"upgrade": ["4"], "upgrade_name": ["HP RTU"]}).to_csv(
+        m / "measures_summary.csv", index=False)
+    return tmp_path
+
+
+def _with_data(tmp_path):
+    """An assessment with a row or two in each file the package publishes."""
+    assess = _assessment(tmp_path, ["r3_2025", "r1_2026"], regions=("pepco", "epb"))
+    m = assess / "metrics"
+    man = json.loads((assess / "manifest.json").read_text(encoding="utf-8"))
+    man["runs"][0].update(md_table="comstock_amy2018_r1_2026_md_agg_national_parquet",
+                          ts_table="comstock_amy2018_r1_2026_ts_by_state", database="buildstock_sdr")
+    man.update(fresh_queries=True, truth_data={"cbecs_year": 2018, "cbecs_truth_data_version": "v01",
+                                               "ami_truth_data_version": "v01"})
+    (assess / "manifest.json").write_text(json.dumps(man), encoding="utf-8")
+    (assess / "coverage.json").write_text(json.dumps({
+        "ami_regions_compared": ["pepco", "epb"],
+        "ami_headline_region": "pepco",
+        "ami_headline_region_note": "Headline AMI metrics are for pepco alone, the best-sampled region.",
+        "region": "pepco",
+        "regions": {k: {"region": k, "compared_types": ["large_office"],
+                        "ami_meter_counts": {"large_office": 9}, "comstock_model_counts": {"large_office": 40}}
+                    for k in ("pepco", "epb", "seattle")},
+        "category_audit": {"x": 1}, "failures_notes": {"r1_2026": "internal"},
+    }), encoding="utf-8")
+    annual = dict(cbecs_se=1.0, cbecs_rse_pct=5.0, cbecs_ci95_low=18.0, cbecs_ci95_high=22.0,
+                  dimension="building_type", comstock_eui=50.0, cbecs_eui=48.0, eui_pct_diff=4.2,
+                  within_cbecs_ci95=True)
+    pd.DataFrame([
+        dict(run="r1_2026", category="All", metric="electricity.total", comstock_value=21.0,
+             cbecs_value=20.0, provenance="measured", pct_diff=5.0, **annual),
+        dict(run="r1_2026", category="All", metric="sqft", comstock_value=1e9, cbecs_value=1e9,
+             provenance="measured", pct_diff=0.0, **annual),
+        dict(run="r1_2026", category="All", metric="propane.total", comstock_value=0.5,
+             cbecs_value=float("nan"), provenance="measured", pct_diff=float("nan"),
+             **{**annual, "cbecs_ci95_low": float("nan"), "cbecs_ci95_high": float("nan")}),
+    ]).to_csv(m / "annual_vs_cbecs_by_building_type.csv", index=False)
+    # A flat 2026 R1 day against meters that use twice as much before noon: a sixth of the day's
+    # electricity is in other hours (16.67%). 2025 R3 has the meters' shape, and its rows carry no
+    # meter values, so it is measured against those on 2026 R1's rows.
+    meters = [0.002 if h < 12 else 0.001 for h in range(24)]
+    for k in ("pepco", "epb"):
+        pd.DataFrame([dict(run=run, building_type="large_office", season="Summer", day_type="Weekday",
+                           hour=h, comstock_kwh_per_sf=0.001 if run == "r1_2026" else meters[h],
+                           eu_fans=0.0002, ami_kwh_per_sf=meters[h] if run == "r1_2026" else float("nan"),
+                           ami_sample_uncertainty=0.1, rel_err=-0.09, comstock_annual_kwh_per_sf=10.0,
+                           ami_annual_kwh_per_sf=11.0)
+                      for run in ("r1_2026", "r3_2025") for h in range(24)]
+                     ).to_csv(m / f"ami_profiles_{k}.csv", index=False)
+        pd.DataFrame([dict(run="r1_2026", building_type="large_office", hours=1, comstock_kwh_per_sf=0.003,
+                           ami_kwh_per_sf=0.0031, ami_unc=0.1)]).to_csv(m / f"ami_ldc_{k}.csv", index=False)
+        pd.DataFrame([dict(building_type="large_office", region=k, daytype_shape_rmse_pts=0.5)]
+                     ).to_csv(m / f"ami_shape_metrics_{k}.csv", index=False)
+    pd.DataFrame([dict(building_type="large_office", region=k, shape_rmse_pts=0.4, overnight_delta_pp=1.0,
+                       n_daytypes=6, consistency="systematic") for k in ("pepco", "epb")]
+                 ).to_csv(m / "ami_cross_region_agreement.csv", index=False)
+    pd.DataFrame([dict(run="r1_2026", btype="All", dimension="none", category="All", metric="lpd",
+                       wmean=0.8, p50=0.7, n_models=100, coverage_pct=100.0, p10=0.5, p90=1.1)]
+                 ).to_csv(m / "design_params.csv", index=False)
+    pd.DataFrame([dict(metric="lpd", name="Lighting power density", group="Loads", unit="W/ft²", kind="mean",
+                       note="Normalized by floor area.", coverage_basis="floor area", absent_note="")]
+                 ).to_csv(m / "design_params_meta.csv", index=False)
+    pd.DataFrame([dict(dataset=d, dimension="building_type", category="LargeOffice", btype="All",
+                       metric="electricity", basis="count", p05=1.0, p25=2.0, p50=3.0, p75=4.0, p95=5.0,
+                       mean=3.1, n_models=40, thin=False, weighted_total=1000.0, kde="[1,2]", outliers="[9]")
+                  for d in ("CBECS 2018", "r1_2026")]).to_csv(m / "eui_quantiles.csv", index=False)
+    return assess
+
+
+def _page(path):
+    text = path.read_text(encoding="utf-8")
+    payload = json.loads(re.search(r"window\.__DASHBOARD__ = (\{.*?\});</script>", text, re.S).group(1))
+    h1 = re.search(r"<h1>(.*?)</h1>", text).group(1)
+    sub = re.search(r'<p class="sub">(.*?)</p>', text).group(1)
+    return payload, h1, sub
+
+
+def test_the_release_under_review_is_drawn_last_whatever_the_driver_order(tmp_path):
+    assess = _assessment(tmp_path, ["r1_2026", "r3_2025"])
+    payload, _, _ = _page(dashboard.build(assess, tmp_path / "release_dashboard.html", release=True))
+    assert payload["displayOrder"] == ["r3_2025", "r1_2026"]
+    assert payload["release"] is True
+
+
+def test_the_release_page_carries_no_measures_and_states_each_ami_region(tmp_path):
+    assess = _assessment(tmp_path, ["r3_2025", "r1_2026"])
+    payload, _, _ = _page(dashboard.build(assess, tmp_path / "release_dashboard.html", release=True))
+    assert payload["measures"] is None
+    assert payload["amiRegionInfo"] == {"Pepco (DC, MD)": {"states": ["DC", "MD"], "counties": 2,
+                                                          "year": 2019}}
+    assert payload["amiRegionsNamed"] is True
+
+
+def test_the_release_page_names_the_release_and_what_it_is_compared_with(tmp_path):
+    assess = _assessment(tmp_path, ["r3_2025", "r1_2026"], regions=("pepco", "epb"))
+    _, h1, sub = _page(dashboard.build(assess, tmp_path / "release_dashboard.html", release=True))
+    assert h1 == "ComStock 2026 R1: comparison with CBECS 2018 and metered data"
+    assert sub.startswith("Annual energy against CBECS 2018; hourly electricity against AMI data "
+                          "from 2 regions")
+    assert "generated 2026-12-07" in sub
+
+
+def test_the_standard_page_is_unchanged_but_lists_runs_in_display_order(tmp_path):
+    assess = _assessment(tmp_path, ["r3_2025", "r1_2026"])
+    payload, h1, sub = _page(dashboard.build(assess, tmp_path / "dashboard.html"))
+    assert h1 == "ComStock results dashboard"
+    assert sub.startswith("2025 R3 vs 2026 R1 · generated 2026-12-07")
+    assert "release" not in payload
+    assert payload["measures"] is not None
+    assert payload["displayOrder"] == ["r3_2025", "r1_2026"]
+    assert "amiShapeMatch" not in payload
+
+
+def test_a_faded_box_is_explained_with_the_sample_size_the_pipeline_uses(tmp_path):
+    """A box on a small sample is drawn faded. The legend key and the note that say why
+    take the sample size from the pipeline, and the page has one wording for it."""
+    assess = _assessment(tmp_path, ["r3_2025", "r1_2026"])
+    for release in (True, False):
+        path = dashboard.build(assess, tmp_path / f"page_{release}.html", release=release)
+        payload, _, _ = _page(path)
+        assert payload["distThinModels"] == distributions.THIN_MODELS
+        script = path.read_text(encoding="utf-8")
+        assert script.count("Faded box: sample of fewer than ${D.distThinModels} buildings") == 1
+        assert script.count("A faded box has a sample of fewer than ${D.distThinModels} buildings") == 1
+        # The earlier words for the same thing are gone.
+        for old in ("thin cell", "indicative only", "few survey responses"):
+            assert old not in script, old
+
+
+def test_ami_regions_go_by_utility_and_state_or_by_state_alone(tmp_path):
+    assess = _with_data(tmp_path)
+    text = dashboard.build(assess, tmp_path / "release.html", release=True).read_text(encoding="utf-8")
+    # Every place the page holds a region, it holds the region's name, never its key.
+    assert not RAW_KEYS.search(text), RAW_KEYS.search(text)
+    payload, _, _ = _page(tmp_path / "release.html")
+    assert list(payload["amiProfiles"]) == ["EPB (TN)", "Pepco (DC, MD)"]
+    assert payload["coverage"]["ami_headline_region"] == "Pepco (DC, MD)"
+    assert "Pepco (DC, MD) alone" in payload["coverage"]["ami_headline_region_note"]
+    # Only the compared regions, and none of the internal quality entries.
+    assert set(payload["coverage"]["regions"]) == {"EPB (TN)", "Pepco (DC, MD)"}
+    assert "category_audit" not in payload["coverage"] and "failures_notes" not in payload["coverage"]
+    assert payload["amiShape"] == {} and payload["failures"] == []
+    # A release that may not name the utilities names the states alone, everywhere.
+    text = dashboard.build(assess, tmp_path / "states.html", release=True,
+                           name_ami_regions=False).read_text(encoding="utf-8")
+    assert not UTILITY_KEYS.search(text), UTILITY_KEYS.search(text)
+    states, _, _ = _page(tmp_path / "states.html")
+    assert list(states["amiProfiles"]) == ["District of Columbia and Maryland", "Tennessee"]
+    assert states["amiRegionsNamed"] is False
+
+
+def test_the_ami_shape_difference_is_the_share_of_the_day_in_other_hours():
+    def day(run, comstock, meters=None):
+        return [dict(run=run, building_type="large_office", season="Summer", day_type="Weekday", hour=h,
+                     comstock_kwh_per_sf=comstock[h], ami_kwh_per_sf=meters[h] if meters else float("nan"))
+                for h in range(24)]
+    meters = [2.0 if h < 12 else 1.0 for h in range(24)]
+    rows = day("r1", [1.0] * 24, meters) + day("r3", [3 * v for v in meters])
+    out = daily_shape_comparison(pd.DataFrame(rows)).set_index("run")
+    # A flat day against meters that use twice as much before noon has a sixth of its electricity in
+    # other hours. The meters' shape at any level is 0%, and a run whose rows carry no meter values is
+    # measured against the meters on the other run's rows.
+    assert out.loc["r1", "shape_difference_pct"] == pytest.approx(100 / 6)
+    assert out.loc["r3", "shape_difference_pct"] == pytest.approx(0.0)
+    assert out.loc["r1", "panels"] == 1
+    # Base load as a share of peak: the flat day's base is its peak; the meters' is half of theirs, at
+    # any level.
+    assert out.loc["r1", "comstock_base_to_peak_pct"] == pytest.approx(100.0)
+    assert out.loc["r3", "comstock_base_to_peak_pct"] == pytest.approx(50.0)
+    assert list(out["ami_base_to_peak_pct"]) == pytest.approx([50.0, 50.0])
+    # As published: two decimals, and ComStock's share minus the meters' in percentage points.
+    published = published_daily_shape(out.reset_index()).set_index("run")
+    assert published.loc["r1", "shape_difference_pct"] == 16.67
+    assert dict(published["base_to_peak_difference_pp"]) == {"r1": 50.0, "r3": 0.0}
+    # A day missing an hour is not compared.
+    short = pd.DataFrame([r for r in rows if not (r["run"] == "r3" and r["hour"] == 5)])
+    assert list(daily_shape_comparison(short)["run"]) == ["r1"]
+
+
+def test_the_daily_shape_measures_by_season_and_day_type_average_to_the_all_types_value():
+    def day(season, comstock, meters):
+        return [dict(run="r1", building_type="large_office", season=season, day_type="Weekday", hour=h,
+                     comstock_kwh_per_sf=comstock[h], ami_kwh_per_sf=meters[h]) for h in range(24)]
+    meters = [2.0 if h < 12 else 1.0 for h in range(24)]
+    # A flat summer day against those meters, and a winter day with the meters' own shape.
+    prof = pd.DataFrame(day("Summer", [1.0] * 24, meters) + day("Winter", meters, meters))
+    by_day = daily_shape_comparison(prof, by_day_type=True)
+    assert list(by_day.columns) == ["run", "building_type", "season", "day_type", "shape_difference_pct",
+                                    "comstock_base_to_peak_pct", "ami_base_to_peak_pct"]
+    got = by_day.set_index("season")
+    assert got.loc["Summer", "shape_difference_pct"] == pytest.approx(100 / 6)
+    assert got.loc["Winter", "shape_difference_pct"] == pytest.approx(0.0)
+    assert got.loc["Summer", "comstock_base_to_peak_pct"] == pytest.approx(100.0)
+    assert got.loc["Winter", "comstock_base_to_peak_pct"] == pytest.approx(50.0)
+    # The all-types value is the mean of these rows.
+    mean = daily_shape_comparison(prof).iloc[0]
+    assert mean["panels"] == 2
+    for c in ("shape_difference_pct", "comstock_base_to_peak_pct", "ami_base_to_peak_pct"):
+        assert mean[c] == pytest.approx(by_day[c].mean()), c
+    # As published, each row carries its own difference in percentage points.
+    assert dict(published_daily_shape(by_day).set_index("season")["base_to_peak_difference_pp"]) == {
+        "Summer": 50.0, "Winter": 0.0}
+    # Nothing to compare gives the same columns, empty.
+    none = daily_shape_comparison(prof.assign(ami_kwh_per_sf=float("nan")), by_day_type=True)
+    assert none.empty and list(none.columns) == list(by_day.columns)
+
+
+def test_the_release_page_and_its_csv_give_the_same_daily_shape_values(tmp_path):
+    assess = _with_data(tmp_path)
+    payload, _, _ = _page(dashboard.build(assess, tmp_path / "release.html", release=True))
+    # The cross-region consistency table is not on the release page; this replaces it there.
+    assert payload["amiAgreement"] == []
+    page = {(r["run"], r["region"]): r["shape_difference_pct"] for r in payload["amiShapeMatch"]}
+    assert page == {("r1_2026", "EPB (TN)"): 16.67, ("r1_2026", "Pepco (DC, MD)"): 16.67,
+                    ("r3_2025", "EPB (TN)"): 0.0, ("r3_2025", "Pepco (DC, MD)"): 0.0}
+    out = release_package.build(assess, tmp_path / "comparison_plots")
+    csv = pd.read_csv(out / "data" / "ami_shape_by_region.csv")
+    measures = ["shape_difference_pct", "comstock_base_to_peak_pct", "ami_base_to_peak_pct",
+                "base_to_peak_difference_pp"]
+    assert list(csv.columns) == ["building_type", "region", "release", *measures, "day_types"]
+    # By region name, the older release first, as the page draws them.
+    assert list(zip(csv["region"], csv["release"])) == [
+        ("EPB (TN)", "2025 R3"), ("EPB (TN)", "2026 R1"), ("Pepco (DC, MD)", "2025 R3"), ("Pepco (DC, MD)", "2026 R1")]
+    release = {"r1_2026": "2026 R1", "r3_2025": "2025 R3"}
+    for col in measures:
+        assert dict(zip(zip(csv["release"], csv["region"]), csv[col])) == {
+            (release[r["run"]], r["region"]): r[col] for r in payload["amiShapeMatch"]}, col
+    # The flat 2026 R1 day's base is its peak; 2025 R3 and the meters use twice as much before noon.
+    # The page's second table shows the last of the three: ComStock's share minus the meters'.
+    b2p = {r["run"]: tuple(r[c] for c in measures[1:]) for r in payload["amiShapeMatch"]}
+    assert b2p == {"r1_2026": (100.0, 50.0, 50.0), "r3_2025": (50.0, 50.0, 0.0)}
+    assert set(csv["day_types"]) == {1}
+    # A building type's view has the same measures for each season and day type, and they have a
+    # file of their own. The fixture has one season and day type, so each row is also the mean.
+    by_day = pd.read_csv(out / "data" / "ami_shape_by_region_and_day_type.csv")
+    assert list(by_day.columns) == ["building_type", "region", "season", "day_type", "release", *measures]
+    assert set(zip(by_day["season"], by_day["day_type"])) == {("Summer", "Weekday")}
+    on_page = {(release[r["run"]], r["region"], r["season"], r["day_type"]): tuple(r[c] for c in measures)
+               for r in payload["amiShapeByDayType"]}
+    assert on_page == {(r["release"], r["region"], r["season"], r["day_type"]): tuple(r[c] for c in measures)
+                       for r in by_day.to_dict("records")}
+    assert {k[:2]: v for k, v in on_page.items()} == {
+        (r["release"], r["region"]): tuple(r[c] for c in measures) for r in csv.to_dict("records")}
+
+
+def test_every_ami_region_has_a_name_that_is_not_a_whole_state():
+    labels = dashboard.ami_region_labels(dashboard.AMI_REGION_DEFS)
+    assert labels["pepco"] == "Pepco (DC, MD)"
+    assert labels["maine"] == "Portland (ME)"   # Cumberland County, not the state
+    assert len(set(labels.values())) == len(labels)
+    names = {d["name"] for d in dashboard.AMI_REGION_DEFS.values()}
+    assert not names & set(dashboard.STATE_NAMES.values())
+    # Listed as a reader reads them, whatever the case.
+    assert sorted(["PGE (OR)", "Portland (ME)", "Pepco (DC, MD)"], key=dashboard.label_order) == [
+        "Pepco (DC, MD)", "PGE (OR)", "Portland (ME)"]
+
+
+def test_published_tables_map_to_their_oedi_locations():
+    root = "s3://oedi-data-lake/nrel-pds-building-stock/end-use-load-profiles-for-us-building-stock/"
+    # The Glue locations of both releases' tables, looked up 2026-12-09.
+    assert dashboard.oedi_location("comstock_amy2018_r1_2026_md_agg_national_parquet") == (
+        root + "2026/comstock_amy2018_release_1/", "metadata_and_annual_results_aggregates/national/full/parquet/")
+    assert dashboard.oedi_location("buildstock_sdr.comstock_amy2018_r3_2025_md_agg_by_state_and_county_parquet") == (
+        root + "2025/comstock_amy2018_release_3/",
+        "metadata_and_annual_results_aggregates/by_state_and_county/full/parquet/")
+    assert dashboard.oedi_location("comstock_amy2018_r3_2025_ts_by_state") == (
+        root + "2025/comstock_amy2018_release_3/", "timeseries_individual_buildings/by_state/")
+    # A crawled run, or any other table, has none.
+    assert dashboard.oedi_location("sdr_2026_r1_combined_md_agg_national_by_state_parquet") is None
+    assert dashboard.oedi_location("comstock_amy2018_r1_2026_baseline") is None
+
+
+def test_the_release_package_publishes_what_the_page_shows_and_documents_it(tmp_path):
+    assess = _with_data(tmp_path)
+    out = release_package.build(assess, tmp_path / "comparison_plots")
+    data = out / "data"
+    for name in ("comparison_dashboard.html", "README.md", "data_dictionary.tsv", "provenance.json"):
+        assert (out / name).exists(), name
+    written = {p.name: pd.read_csv(p) for p in data.glob("*.csv")}
+    assert {"annual_vs_cbecs.csv", "ami_hourly_profiles.csv", "ami_shape_by_region.csv",
+            "ami_shape_by_region_and_day_type.csv", "design_parameters.csv", "eui_distributions.csv",
+            "ami_regions.csv"} <= set(written)
+
+    # Every published column is in the dictionary, and nothing else is.
+    dic = pd.read_csv(out / "data_dictionary.tsv", sep="\t")
+    for name, df in written.items():
+        assert list(dic.loc[dic["field_location"] == f"data/{name}", "field_name"]) == list(df.columns), name
+
+    # What the page leaves out, the files leave out.
+    assert "consistency" not in written["ami_shape_by_region.csv"].columns
+    assert not {"p10", "p50", "p90"} & set(written["design_parameters.csv"].columns)
+    assert not {"kde", "outliers"} & set(written["eui_distributions.csv"].columns)
+    assert "rel_err" not in written["ami_hourly_profiles.csv"].columns
+    a = written["annual_vs_cbecs.csv"].set_index("metric")
+    assert a.loc["propane.total", "cbecs_value_type"] == "ComStock only"
+    assert a.loc["electricity.total", "cbecs_value_type"] == "measured"
+    assert set(written["ami_hourly_profiles.csv"]["release"]) == {"2026 R1", "2025 R3"}
+    assert set(written["ami_hourly_profiles.csv"]["building_type"]) == {"LargeOffice"}
+
+    # Regions by name and state, with the counties that make them up; no region key
+    # and no local path anywhere in the folder.
+    regions = written["ami_regions.csv"].set_index("region")
+    assert list(regions.index) == ["EPB (TN)", "Pepco (DC, MD)"]
+    assert regions.loc["Pepco (DC, MD)", "counties"] == "G1100010; G2400330"
+    # The time zone of the meters: the ComStock total is summed in EST and moved to it.
+    assert regions["utc_offset_hours"].to_dict() == {"EPB (TN)": -5, "Pepco (DC, MD)": -5}
+    assert set(written["ami_hourly_profiles.csv"]["region"]) == {"EPB (TN)", "Pepco (DC, MD)"}
+    for p in out.rglob("*"):
+        if p.is_file():
+            text = p.read_text(encoding="utf-8")
+            assert not RAW_KEYS.search(text), (p.name, RAW_KEYS.search(text))
+            for word in ("somewhere", "c:/", "c:\\"):
+                assert word not in text.lower(), (p.name, word)
+
+    prov = json.loads((out / "provenance.json").read_text(encoding="utf-8"))
+    assert prov["releases"][0]["oedi"]["dataset"].endswith("/2026/comstock_amy2018_release_1/")
+    # Enough to run the same queries again: the database, whether they all ran
+    # for this assessment, and the versions of the reference data.
+    assert prov["releases"][0]["athena_database"] == "buildstock_sdr"
+    assert prov["assessment_fresh_queries"] is True
+    assert prov["references"]["truth_data"] == {"cbecs_year": 2018, "cbecs_truth_data_version": "v01",
+                                                "ami_truth_data_version": "v01"}
+    assert prov["references"]["ami"]["regions"] == ["EPB (TN)", "Pepco (DC, MD)"]
+    assert prov["references"]["ami"]["regions_named"] is True
+    listed = {f["path"]: f["sha256"] for f in prov["files"]}
+    for p in [*data.glob("*.csv"), out / "README.md", out / "comparison_dashboard.html"]:
+        rel = p.relative_to(out).as_posix()
+        assert listed[rel] == hashlib.sha256(p.read_bytes()).hexdigest(), rel
+    readme = (out / "README.md").read_text(encoding="utf-8")
+    assert all(f"data/{name}" in readme for name in written)
+    assert "A region covers 1 to 2 counties, not a whole state" in readme
+    # The percentile rule, so that a reader can calculate the same percentiles and
+    # knows why some natural gas percentiles are exactly 0.
+    assert "Buildings with the same EUI are sorted heaviest first" in readme
+
+
+# ---------------------------------------------------------------------------
+# publishing the package
+# ---------------------------------------------------------------------------
+OEDI_PREFIX = ("nrel-pds-building-stock/end-use-load-profiles-for-us-building-stock/2026/"
+               "comstock_amy2018_release_1/comparison_plots/")
+
+
+class _FakeS3:
+    """S3 for publish(), as model_transfer.S3Store gives it: objects in a dict,
+    `public` reads them as an anonymous reader does."""
+
+    def __init__(self, objects=None):
+        self.objects = dict(objects or {})        # (bucket, key) -> {"Body", "ContentType"}
+        self.puts = []
+        self.public_read = True
+        s3 = self
+
+        class Client:
+            def put_object(self, Bucket, Key, Body, ContentType, ContentMD5):
+                assert base64.b64decode(ContentMD5) == hashlib.md5(Body).digest()
+                s3.objects[(Bucket, Key)] = {"Body": Body, "ContentType": ContentType}
+                s3.puts.append(Key)
+
+            def head_object(self, Bucket, Key):
+                o = s3.objects.get((Bucket, Key))
+                if o is None:
+                    raise botocore.exceptions.ClientError({"Error": {"Code": "404"}}, "HeadObject")
+                return {"ContentLength": len(o["Body"]), "ContentType": o["ContentType"],
+                        "ETag": f'"{hashlib.md5(o["Body"]).hexdigest()}"'}
+
+        class Public(Client):
+            def head_object(self, Bucket, Key):
+                if not s3.public_read:
+                    raise botocore.exceptions.ClientError({"Error": {"Code": "403"}}, "HeadObject")
+                return super().head_object(Bucket, Key)
+
+        self.client, self.public = Client(), Public()
+
+    def identity(self):
+        return "account 000000000000, test"
+
+    def list_objects(self, bucket, prefix):
+        for (b, k), o in sorted(self.objects.items()):
+            if b == bucket and k.startswith(prefix):
+                yield k, len(o["Body"]), hashlib.md5(o["Body"]).hexdigest()
+
+
+def _built(tmp_path, monkeypatch, uncommitted=False):
+    """A package built from a known commit, with or without uncommitted changes."""
+    monkeypatch.setattr(release_package, "_git_state",
+                        lambda: {"commit": "0123456789abcdef", "uncommitted_changes": uncommitted})
+    return release_package.build(_with_data(tmp_path), tmp_path / "comparison_plots")
+
+
+def test_a_publishing_plan_names_the_release_prefix_and_changes_nothing(tmp_path, monkeypatch):
+    out = _built(tmp_path, monkeypatch)
+    s3 = _FakeS3()
+    report = release_package.publish(out, store=s3)
+    assert report["destination"] == "s3://oedi-data-lake/" + OEDI_PREFIX
+    assert report["problems"] == [] and s3.puts == []
+    files = {f["path"]: f for f in report["files"]}
+    assert files["comparison_dashboard.html"]["content_type"] == "text/html; charset=utf-8"
+    assert files["data/annual_vs_cbecs.csv"]["content_type"] == "text/csv; charset=utf-8"
+    assert files["data_dictionary.tsv"]["content_type"] == "text/tab-separated-values; charset=utf-8"
+    assert files["provenance.json"]["key"] == OEDI_PREFIX + "provenance.json"
+    assert {f["state"] for f in report["files"]} == {"new"}
+
+
+def test_an_upload_writes_each_file_with_its_type_provenance_last_and_verifies(tmp_path, monkeypatch):
+    out = _built(tmp_path, monkeypatch)
+    s3 = _FakeS3()
+    report = release_package.publish(out, mode="upload", store=s3)
+    assert report["problems"] == []
+    # An upload that stops part way leaves no provenance.json.
+    assert s3.puts[-1] == OEDI_PREFIX + "provenance.json"
+    assert len(s3.puts) == len(report["files"]) == len(set(s3.puts))
+    page = s3.objects[("oedi-data-lake", OEDI_PREFIX + "comparison_dashboard.html")]
+    assert page["ContentType"] == "text/html; charset=utf-8"
+    assert page["Body"] == (out / "comparison_dashboard.html").read_bytes()
+    assert release_package.publish(out, mode="verify", store=s3)["problems"] == []
+    assert {f["state"] for f in release_package.publish(out, store=s3)["files"]} == {"same"}
+
+
+def test_an_upload_stops_before_writing_when_the_package_is_not_what_was_built(tmp_path, monkeypatch):
+    out = _built(tmp_path, monkeypatch)
+    readme = out / "README.md"
+    readme.write_text(readme.read_text(encoding="utf-8") + "an edit", encoding="utf-8")
+    (out / "notes.txt").write_text("a draft", encoding="utf-8")
+    problems = release_package.package_problems(out)
+    assert any(p.startswith("README.md changed after the build") for p in problems)
+    assert any("notes.txt" in p for p in problems)
+    s3 = _FakeS3()
+    with pytest.raises(RuntimeError, match="nothing uploaded"):
+        release_package.publish(out, mode="upload", store=s3)
+    assert s3.puts == []
+
+
+def test_an_upload_stops_on_uncommitted_code_or_files_already_at_the_destination(tmp_path, monkeypatch):
+    out = _built(tmp_path, monkeypatch, uncommitted=True)
+    s3 = _FakeS3({("oedi-data-lake", OEDI_PREFIX + "old_plot.png"): {"Body": b"png", "ContentType": "image/png"}})
+    with pytest.raises(RuntimeError, match="uncommitted changes") as err:
+        release_package.publish(out, mode="upload", store=s3)
+    assert "old_plot.png" in str(err.value)
+    assert s3.puts == []
+    # A trial upload to a private prefix may take a package built from changed code.
+    report = release_package.publish(out, mode="upload", store=s3, allow_uncommitted=True,
+                                     destination="s3://eulp/tmp/package_trial/")
+    assert report["problems"] == []
+    assert s3.puts and all(k.startswith("tmp/package_trial/") for k in s3.puts)
+
+
+def test_verify_reads_the_published_files_as_a_reader_does(tmp_path, monkeypatch):
+    out = _built(tmp_path, monkeypatch)
+    s3 = _FakeS3()
+    release_package.publish(out, mode="upload", store=s3)
+    s3.objects[("oedi-data-lake", OEDI_PREFIX + "comparison_dashboard.html")]["ContentType"] = "binary/octet-stream"
+    del s3.objects[("oedi-data-lake", OEDI_PREFIX + "README.md")]
+    problems = release_package.publish(out, mode="verify", store=s3)["problems"]
+    assert any(p.startswith("comparison_dashboard.html is served as 'binary/octet-stream'") for p in problems)
+    assert "README.md is missing" in problems
+    s3.public_read = False
+    problems = release_package.publish(out, mode="verify", store=s3)["problems"]
+    assert any(p.startswith("data_dictionary.tsv cannot be read by anyone") for p in problems)
+
+
+def test_a_run_that_is_not_a_published_release_needs_a_destination(tmp_path, monkeypatch):
+    monkeypatch.setattr(release_package, "_git_state",
+                        lambda: {"commit": "0123456789abcdef", "uncommitted_changes": False})
+    assess = _with_data(tmp_path)
+    man = json.loads((assess / "manifest.json").read_text(encoding="utf-8"))
+    man["runs"][0].update(md_table="sdr_2026_r1_combined_md_agg_national_by_state_parquet",
+                          ts_table="sdr_2026_r1_combined_timeseries")
+    (assess / "manifest.json").write_text(json.dumps(man), encoding="utf-8")
+    out = release_package.build(assess, tmp_path / "comparison_plots")
+    assert release_package.publish_destination(out) is None
+    with pytest.raises(ValueError, match="give `destination`"):
+        release_package.publish(out, store=_FakeS3())

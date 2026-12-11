@@ -3,10 +3,12 @@
 """Build a self-contained results dashboard from an assessment directory.
 
     dashboard.build(<assessment dir>, <dashboard.html>)    # called by cspp.ResultsDashboard
+    dashboard.build(<assessment dir>, <comparison_dashboard.html>, release=True)
 
 Reads metrics/*.csv + coverage.json + manifest.json and writes one HTML file with
 no external dependencies (charts are hand-rolled SVG). Open it in any browser; no
-server needed.
+server needed. The release page is the same assessment drawn for readers outside
+the team: see build(). release_package.build() publishes it with its data files.
 """
 
 from __future__ import annotations
@@ -14,12 +16,16 @@ from __future__ import annotations
 import html
 import json
 import math
+import re
+from collections import Counter
 from pathlib import Path, PurePath
 
 import pandas as pd
 
 from ._version import __version__
-from .distributions import DIST_DIMENSIONS, SIZE_BIN_LABELS
+from .ami_shapes import REGIONS as AMI_REGION_DEFS
+from .ami_shapes import daily_shape_comparison, published_daily_shape
+from .distributions import DIST_DIMENSIONS, SIZE_BIN_LABELS, THIN_MODELS
 from .measures import MEASURE_SEASONS
 from .metrics_def import (
     BLDG_TYPE_TO_SNAKE,
@@ -270,6 +276,9 @@ def build_payload(assess: Path) -> dict:
             ["p05", "p25", "p50", "p75", "p95", "mean", "n_models",
              "weighted_total", "thin"]),
         "distDims": {k: {"label": v["label"]} for k, v in DIST_DIMENSIONS.items()},
+        # The sample size below which a box is drawn faded (`thin` in the quantiles). The page
+        # gives it in the legend key and in the note of a faded box.
+        "distThinModels": THIN_MODELS,
         "sizeBinOrder": SIZE_BIN_LABELS,
         "histograms": _read(m / "eui_histograms.csv"),
         "amiProfiles": {k: v for k, v in
@@ -321,21 +330,23 @@ CSS = """
 :root{
   --surface:#fcfcfb; --panel:#ffffff; --ink:#1a1d1f; --ink-2:#4a5157; --ink-3:#767f87;
   --line:#e3e6e8; --grid:#eef1f2;
-  --cb:#009E73; --ami:#CC79A7;
+  --cb:#009E73; --ami:#CC79A7; --total:#0B2F55;
   --good:#1a7f5a; --bad:#a8412a;
 }
 :root:not([data-theme="light"]){ @media (prefers-color-scheme: dark){
   --surface:#16191c; --panel:#1e2225; --ink:#eef1f3; --ink-2:#b9c1c7; --ink-3:#8b949b;
   --line:#2e3438; --grid:#262b2f;
-  --cb:#3fbf98; --ami:#e59ec4;
+  --cb:#3fbf98; --ami:#e59ec4; --total:#A9D3F2;
   --good:#4cbf90; --bad:#e0765c;
 }}
 :root[data-theme="dark"]{
   --surface:#16191c; --panel:#1e2225; --ink:#eef1f3; --ink-2:#b9c1c7; --ink-3:#8b949b;
   --line:#2e3438; --grid:#262b2f;
-  --cb:#3fbf98; --ami:#e59ec4;
+  --cb:#3fbf98; --ami:#e59ec4; --total:#A9D3F2;
   --good:#4cbf90; --bad:#e0765c;
 }
+/* --total: the ink of a run's total line where it is drawn over its end-use stack
+   (the AMI tab). Its light value is TOTAL_INK in the page script. */
 *{box-sizing:border-box}
 body{margin:0;background:var(--surface);color:var(--ink);
   font:15px/1.55 ui-sans-serif,-apple-system,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;}
@@ -353,7 +364,23 @@ h3{font-size:13px;margin:16px 0 7px;color:var(--ink-2);font-weight:600;
 .sub{color:var(--ink-3);font-size:13px;margin:0 0 16px}
 .controls{position:sticky;top:0;z-index:20;background:var(--surface);
   border-bottom:1px solid var(--line);padding:10px 0 11px;margin-bottom:18px;
-  display:flex;gap:10px;align-items:center;flex-wrap:wrap}
+  display:flex;gap:0 10px;align-items:center;flex-wrap:wrap}
+/* The filters, on their own row under the page's tabs: which building type the tab
+   shows and which releases it is compared with. Their names are in full ink and
+   the controls are outlined, so a reader finds them before the charts. */
+.filters{flex-basis:100%;display:flex;flex-wrap:wrap;gap:8px 26px;align-items:center;
+  margin-top:10px}
+.field{display:inline-flex;align-items:center;gap:8px;flex-wrap:wrap}
+.field>label,.field>.lab{font-size:13px;font-weight:650;color:var(--ink)}
+.field select{font-weight:600;border-color:var(--ink-3);min-width:210px}
+.chip{display:inline-flex;align-items:center;gap:6px;font-size:13px;font-weight:600;
+  color:var(--ink);background:var(--panel);border:1px solid var(--ink-3);border-radius:7px;
+  padding:5px 10px;cursor:pointer;user-select:none}
+.chip:hover{border-color:var(--ink)}
+.chip input{margin:0;accent-color:var(--ink);cursor:inherit}
+.chip.on{border-color:var(--ink);box-shadow:inset 0 0 0 1px var(--ink)}
+.chip.disabled{opacity:.45;cursor:default}
+.chip.disabled:hover{border-color:var(--ink-3)}
 select,button{font:inherit;font-size:13px;color:var(--ink);background:var(--panel);
   border:1px solid var(--line);border-radius:7px;padding:6px 10px;cursor:pointer}
 select:focus-visible,button:focus-visible{outline:2px solid var(--ink-2);outline-offset:1px}
@@ -361,6 +388,23 @@ select:focus-visible,button:focus-visible{outline:2px solid var(--ink-2);outline
   border-radius:8px;padding:3px}
 .tab{border:0;background:transparent;border-radius:6px;padding:6px 12px;color:var(--ink-2)}
 .tab[aria-selected="true"]{background:var(--ink);color:var(--surface);font-weight:600}
+/* A selector inside a tab is a strip of tabs on a rule, one level below the page's
+   own tabs: the option in use is in full ink with a bar under it. `.ctl` pairs a
+   strip or a dropdown with its name, and `.ctls` is a row of them under a title. */
+.tabs[role="group"]{gap:0;flex-wrap:wrap;background:none;border:0;border-radius:0;padding:0;
+  border-bottom:1px solid var(--line)}
+.tabs[role="group"] .tab{border-radius:0;padding:6px 12px 5px;margin-bottom:-1px;
+  border-bottom:3px solid transparent}
+.tabs[role="group"] .tab:hover{color:var(--ink);border-bottom-color:var(--ink-3)}
+.tabs[role="group"] .tab[aria-selected="true"]{background:none;color:var(--ink);
+  font-weight:650;border-bottom-color:var(--ink)}
+.ctl{display:inline-flex;align-items:center;gap:10px;flex-wrap:wrap}
+.ctl>.lab,.ctl>label{font-size:12.5px;font-weight:650;color:var(--ink-2);white-space:nowrap}
+.ctl select{border-color:var(--ink-3)}
+.ctls{display:flex;flex-wrap:wrap;gap:8px 26px;align-items:center;margin:8px 0 10px}
+.ctl.check{gap:6px;font-size:12.5px;font-weight:650;color:var(--ink-2);cursor:pointer}
+.ctl.check input{margin:0;accent-color:var(--ink)}
+.head>.legend-title{font-size:12.5px;font-weight:650;color:var(--ink-2)}
 .spacer{flex:1}
 .panel{background:var(--panel);border:1px solid var(--line);border-radius:11px;
   padding:16px 18px;margin-bottom:16px}
@@ -475,10 +519,11 @@ a.jump:hover{color:var(--ink);border-color:var(--ink-3)}
   .chart-side .legend{flex-direction:row;flex-wrap:wrap;gap:5px 12px}
 }
 /* clickable series keys: dim the swatch and strike the label when hidden */
-.key[data-eu],.key[data-fe]{cursor:pointer;user-select:none}
-.key[data-eu]:hover,.key[data-fe]:hover{color:var(--ink)}
+.key[data-eu],.key[data-fe],.key[data-amiline]{cursor:pointer;user-select:none}
+.key[data-eu]:hover,.key[data-fe]:hover,.key[data-amiline]:hover{color:var(--ink)}
 .key[data-eu][aria-pressed="false"],
-.key[data-fe][aria-pressed="false"]{opacity:.42;text-decoration:line-through}
+.key[data-fe][aria-pressed="false"],
+.key[data-amiline][aria-pressed="false"]{opacity:.42;text-decoration:line-through}
 /* other runs on the AMI tab: off by default and shaded, not struck through --
    an undrawn run is an option to add, not a series that was removed */
 .key[data-amirun]{cursor:pointer;user-select:none}
@@ -519,6 +564,29 @@ svg{display:block;width:100%;height:auto;overflow:visible}
 .hidden{display:none}
 ul.caveats{margin:6px 0 0;padding-left:18px;color:var(--ink-2);font-size:13px}
 ul.caveats li{margin-bottom:5px}
+/* the release page's tab intros */
+.intro{border-left:3px solid var(--ink-3);font-size:13px;color:var(--ink-2);line-height:1.55}
+.intro p{margin:0 0 8px}
+.intro p:last-child,.intro ul.caveats li:last-child{margin-bottom:0}
+.intro ul.caveats+p{margin-top:8px}
+.intro b{color:var(--ink)}
+.intro a[data-goto]{color:var(--ink);text-decoration:underline;text-underline-offset:2px}
+/* the release page's two AMI tables: one shaded value per cell, ticked releases beneath */
+table.shape-match td.pick{cursor:pointer}
+table.shape-match td.pick:hover .cell,table.shape-match td.pick:focus-visible .cell{
+  outline:2px solid var(--ink-2);outline-offset:1px}
+table.shape-match td.na{color:var(--ink-3)}
+table.shape-match .med{border-left:1px solid var(--line)}
+table.shape-match td.med .cell{font-weight:650}
+/* on a building type's view: the last row is the mean of the rows above it, and
+   the header marks the region whose profiles are drawn above */
+table.shape-match tr.mean td{border-top:1px solid var(--line)}
+table.shape-match tr.mean td:first-child,table.shape-match tr.mean .cell{font-weight:650}
+table.shape-match th.sel{color:var(--ink);box-shadow:inset 0 -2px 0 var(--ink-2)}
+.was{display:block;font-size:11px;color:var(--ink-3);margin-top:3px;white-space:nowrap}
+.was .sw{width:8px;height:8px;margin-right:4px}
+.ramp{display:inline-block;width:84px;height:10px;border-radius:3px;margin:0 6px;
+  border:1px solid var(--line)}
 """
 
 # The page's behaviour lives in resources/dashboard.js rather than an inline
@@ -540,8 +608,8 @@ HTML = """<!doctype html>
 <style>{css}</style></head>
 <body>
 <div class="wrap">
-  <h1>ComStock results dashboard</h1>
-  <p class="sub">{runs} · generated {created} · {references}</p>
+  <h1>{heading}</h1>
+  <p class="sub">{subtitle}</p>
   <div class="controls">
     <div class="tabs" role="tablist">
       <button class="tab" role="tab" data-tab="overview">Overview</button>
@@ -550,11 +618,14 @@ HTML = """<!doctype html>
       <button class="tab" role="tab" data-tab="ami">Timeseries vs AMI</button>
       <button class="tab" role="tab" data-tab="params" id="paramsTab">Design parameters</button>
     </div>
-    <span id="typeWrap"><label for="type" style="font-size:13px;color:var(--ink-3);margin-right:6px">Building type</label>
-    <select id="type"></select></span>
     <span class="spacer"></span>
     <button id="theme" title="Toggle light/dark">◐</button>
+    <div class="filters" id="filters">
+      <span class="field" id="typeWrap"><label for="type">Building type</label>
+      <select id="type"></select></span>
+    </div>
   </div>
+  <div id="intro"></div>
   <div id="view"></div>
 </div>
 <script>window.__DASHBOARD__ = {payload};</script>
@@ -570,21 +641,267 @@ def _script_safe(text: str) -> str:
             .replace("\u2028", "\\u2028").replace("\u2029", "\\u2029"))
 
 
-def build(assess: Path, out: Path) -> Path:
+STATE_NAMES = {
+    "AL": "Alabama", "AK": "Alaska", "AZ": "Arizona", "AR": "Arkansas", "CA": "California",
+    "CO": "Colorado", "CT": "Connecticut", "DE": "Delaware", "DC": "District of Columbia",
+    "FL": "Florida", "GA": "Georgia", "HI": "Hawaii", "ID": "Idaho", "IL": "Illinois",
+    "IN": "Indiana", "IA": "Iowa", "KS": "Kansas", "KY": "Kentucky", "LA": "Louisiana",
+    "ME": "Maine", "MD": "Maryland", "MA": "Massachusetts", "MI": "Michigan",
+    "MN": "Minnesota", "MS": "Mississippi", "MO": "Missouri", "MT": "Montana",
+    "NE": "Nebraska", "NV": "Nevada", "NH": "New Hampshire", "NJ": "New Jersey",
+    "NM": "New Mexico", "NY": "New York", "NC": "North Carolina", "ND": "North Dakota",
+    "OH": "Ohio", "OK": "Oklahoma", "OR": "Oregon", "PA": "Pennsylvania",
+    "RI": "Rhode Island", "SC": "South Carolina", "SD": "South Dakota", "TN": "Tennessee",
+    "TX": "Texas", "UT": "Utah", "VT": "Vermont", "VA": "Virginia", "WA": "Washington",
+    "WV": "West Virginia", "WI": "Wisconsin", "WY": "Wyoming",
+}
+
+
+def ami_region_labels(keys, named: bool = True) -> dict[str, str]:
+    """The name each AMI region goes by on the release page and in its data files.
+
+    A region is the county or counties around one utility or city, never a
+    whole state, so it goes by that utility or city and its states: "Pepco
+    (DC, MD)", "EPB (TN)". named=False names it by its states alone ("District
+    of Columbia and Maryland"), for a publication that may not name the
+    utilities.
+    """
+    keys = sorted(set(keys))
+    base = {}
+    for k in keys:
+        d = AMI_REGION_DEFS.get(k) or {}
+        states = d.get("states") or []
+        if named:
+            name = d.get("name") or k
+            base[k] = f"{name} ({', '.join(states)})" if states else name
+        else:
+            base[k] = " and ".join(STATE_NAMES.get(s, s) for s in states) or "Region"
+    # Two regions under one name take a number each (none do today).
+    shared, seen, labels = Counter(base.values()), Counter(), {}
+    for k in keys:
+        if shared[base[k]] > 1:
+            seen[base[k]] += 1
+            labels[k] = f"{base[k]} {seen[base[k]]}"
+        else:
+            labels[k] = base[k]
+    return labels
+
+
+def _payload_regions(p: dict) -> set[str]:
+    """Every AMI region key the payload carries, wherever it carries it."""
+    cov = p.get("coverage") or {}
+    keys = set(p.get("amiProfiles") or {}) | set(p.get("amiLdc") or {}) | set(p.get("amiShape") or {})
+    keys |= set(cov.get("regions") or {}) | set(cov.get("ami_regions_compared") or [])
+    keys |= {r.get("region") for r in p.get("amiAgreement") or []}
+    keys |= {cov.get("region"), cov.get("ami_headline_region"), p.get("amiRegion")}
+    # "all" is the driver's region argument, not a region.
+    return {k for k in keys if isinstance(k, str) and k and k != "all"}
+
+
+def label_order(label) -> tuple[str, str]:
+    """Sort key for region names: alphabetical as a reader reads it ("Pepco"
+    before "PGE"), whatever their case."""
+    s = str(label)
+    return s.casefold(), s
+
+
+def _relabel_regions(p: dict, labels: dict[str, str]) -> None:
+    """Re-key every AMI region in the payload by its label, in place.
+
+    Keys, not just displayed text: the page source, its URL and its data files
+    would otherwise still carry the keys the labels replace.
+    """
+    lab = lambda k: labels.get(k, k)  # noqa: E731
+    by_label = lambda d: dict(sorted(((lab(k), v) for k, v in (d or {}).items()),  # noqa: E731
+                                     key=lambda kv: label_order(kv[0])))
+    p["amiProfiles"] = by_label(p.get("amiProfiles"))
+    p["amiLdc"] = by_label(p.get("amiLdc"))
+    p["amiShape"] = by_label(p.get("amiShape"))
+    # Lists go in the order of the labels too: the order of the keys would spell them out.
+    p["amiAgreement"] = sorted(({**r, "region": lab(r.get("region"))} for r in p.get("amiAgreement") or []),
+                               key=lambda r: (str(r.get("building_type")), label_order(r.get("region"))))
+    cov = dict(p.get("coverage") or {})
+    cov["regions"] = by_label({k: ({**v, "region": lab(k)} if isinstance(v, dict) else v)
+                               for k, v in (cov.get("regions") or {}).items()})
+    if "ami_regions_compared" in cov:
+        cov["ami_regions_compared"] = sorted((lab(k) for k in cov["ami_regions_compared"]), key=label_order)
+    for key in ("region", "ami_headline_region"):
+        if key in cov:
+            cov[key] = lab(cov[key])
+    if isinstance(cov.get("ami_headline_region_note"), str) and labels:
+        # One pass, so a name that holds another region's key is not renamed again.
+        keys = re.compile(r"\b(" + "|".join(re.escape(k) for k in sorted(labels, key=len, reverse=True)) + r")\b")
+        cov["ami_headline_region_note"] = keys.sub(lambda m: labels[m.group(1)], cov["ami_headline_region_note"])
+    p["coverage"] = cov
+    p["amiRegion"] = lab(p.get("amiRegion"))
+    p["manifest"] = {**(p.get("manifest") or {}),
+                     "region": lab((p.get("manifest") or {}).get("region"))}
+
+
+# Where a published release's Athena tables read their files. The rule below
+# reproduces the Glue locations of both releases' three tables (2025 R3 and
+# 2026 R1, looked up 2026-12-09); a table it does not fit has no OEDI location.
+OEDI_DATASETS = "s3://oedi-data-lake/nrel-pds-building-stock/end-use-load-profiles-for-us-building-stock/"
+_PUBLISHED_TABLE = re.compile(
+    r"^(?P<stock>(?:com|res)stock_(?:amy|tmy)\d{4})_r(?P<n>\d+)_(?P<year>\d{4})_(?P<kind>.+)$")
+_PUBLISHED_PATHS = {
+    "md_agg_national_parquet": "metadata_and_annual_results_aggregates/national/full/parquet/",
+    "md_agg_by_state_and_county_parquet":
+        "metadata_and_annual_results_aggregates/by_state_and_county/full/parquet/",
+    "ts_by_state": "timeseries_individual_buildings/by_state/",
+}
+
+
+def oedi_location(table: str | None) -> tuple[str, str] | None:
+    """(dataset prefix, path within it) of a published release's table, else None.
+
+    comstock_amy2018_r1_2026_ts_by_state ->
+        (s3://oedi-data-lake/.../2026/comstock_amy2018_release_1/,
+         timeseries_individual_buildings/by_state/)
+    """
+    m = _PUBLISHED_TABLE.match(str(table or "").split(".")[-1])
+    if not m or m["kind"] not in _PUBLISHED_PATHS:
+        return None
+    return (f"{OEDI_DATASETS}{m['year']}/{m['stock']}_release_{m['n']}/",
+            _PUBLISHED_PATHS[m["kind"]])
+
+
+def run_oedi(run: dict) -> dict | None:
+    """A run's published locations on OEDI, for the About tab; None if unpublished."""
+    found = {role: oedi_location(run.get(col)) for role, col in
+             (("annual", "md_table"), ("counties", "md_county_table"), ("hourly", "ts_table"))}
+    found = {k: v for k, v in found.items() if v}
+    datasets = {v[0] for v in found.values()}
+    if len(datasets) != 1:
+        return None
+    return {"dataset": datasets.pop(), **{k: v[1] for k, v in found.items()}}
+
+
+# Coverage entries that only the internal Coverage tab reads.
+_QA_COVERAGE_KEYS = ("category_audit", "failures_notes")
+
+
+def _release_payload(payload: dict, name_ami_regions: bool = True) -> dict:
+    """The release page's payload: the same assessment, minus what that page
+    does not show, plus the AMI region facts its About tab states."""
+    p = dict(payload)
+    p["release"] = True
+    # No measure tabs on the release page, whatever the assessment carries.
+    p["measures"] = None
+    # Nor the internal quality tables: model completion, the AMI statistics
+    # table, the cross-region consistency table (the AMI tab's all-types view is
+    # amiShapeMatch here), the fuel-mix lookup no figure draws, and the design
+    # parameters' unweighted spread. Emptied rather than removed, so the page's
+    # lookups of them still find an empty value.
+    p["failures"], p["amiShape"], p["fuelByDim"], p["sources"] = [], {}, {}, {}
+    p["amiAgreement"] = []
+    dp = p.get("designParams") or {}
+    if dp.get("nCols"):
+        keep = [i for i, c in enumerate(dp["nCols"]) if c not in ("p10", "p50", "p90")]
+        p["designParams"] = {**dp, "nCols": [dp["nCols"][i] for i in keep],
+                             "v": [dp["v"][i] for i in keep]}
+    cov = {k: v for k, v in (p.get("coverage") or {}).items() if k not in _QA_COVERAGE_KEYS}
+    # Only the regions the page compares; a region with no profiles is not on it.
+    compared = cov.get("ami_regions_compared") or list(p.get("amiProfiles") or {})
+    cov["regions"] = {k: v for k, v in (cov.get("regions") or {}).items() if k in compared}
+    p["coverage"] = cov
+    # The release under review is the far-right dataset; the others keep the
+    # driver's order to its left.
+    primary = p["primaryRun"]
+    p["displayOrder"] = [k for k in p["displayOrder"] if k != primary] + [primary]
+    # Published releases are named by where readers can get them, not by the
+    # Athena tables this assessment happened to query.
+    p["runs"] = [{**r, "oedi": run_oedi(r)} for r in p.get("runs") or []]
+    # The states each AMI region's counties fall in, how many counties it has
+    # (none is a whole state) and the year its meters cover: ComStock is
+    # AMY2018 throughout, and most meter data are not 2018.
+    info = {k: {"states": AMI_REGION_DEFS[k]["states"], "counties": len(AMI_REGION_DEFS[k]["counties"]),
+                "year": AMI_REGION_DEFS[k]["year"]}
+            for k in compared if k in AMI_REGION_DEFS}
+    labels = ami_region_labels(_payload_regions(p), named=name_ami_regions)
+    _relabel_regions(p, labels)
+    p["amiRegionInfo"] = dict(sorted(((labels.get(k, k), v) for k, v in info.items()),
+                                     key=lambda kv: label_order(kv[0])))
+    p["amiRegionsNamed"] = bool(name_ami_regions)
+    # The AMI tab's all-types view: one number per release, building type and
+    # region, the share of the day's electricity in different hours than metered.
+    p["amiShapeMatch"] = shape_match(p.get("amiProfiles") or {}, p.get("primaryRun"))
+    # The same measures for each season and day type, for the two tables on a
+    # building type's view.
+    p["amiShapeByDayType"] = shape_match(p.get("amiProfiles") or {}, p.get("primaryRun"), by_day_type=True)
+    return p
+
+
+def shape_match(profiles: dict, primary: str | None, by_day_type: bool = False) -> list[dict]:
+    """ami_shapes.daily_shape_comparison over every region's profile rows, as
+    payload records: the mean over season and day types, or each of them on its
+    own row. Rows with no run (an assessment that ran the AMI leg for the
+    primary run only) are the primary run's."""
+    frames = [pd.DataFrame(rows).assign(region=region) for region, rows in profiles.items() if rows]
+    if not frames:
+        return []
+    df = pd.concat(frames, ignore_index=True)
+    df["run"] = df["run"].fillna(primary) if "run" in df.columns else primary
+    # Rounded as release_package rounds them, so the page and its CSV agree.
+    return _records(published_daily_shape(daily_shape_comparison(df, by_day_type=by_day_type)))
+
+
+def _release_text(payload: dict) -> tuple[str, str]:
+    """The release page's heading and subtitle, plain text (escaped by the caller)."""
+    runs = {r["key"]: r["label"] for r in payload["runs"]}
+    primary = runs.get(payload["primaryRun"], payload["primaryRun"])
+    refs = payload.get("manifest", {}).get("references") or {}
+    has_cbecs = any("cbecs" in k.lower() for k in refs)
+    regions = (payload.get("coverage") or {}).get("ami_regions_compared") or []
+    against = " and ".join((["CBECS 2018"] if has_cbecs else [])
+                           + (["metered data"] if regions else []))
+    heading = f"ComStock {primary}" + (f": comparison with {against}" if against else "")
+    parts = []
+    if has_cbecs:
+        parts.append("Annual energy against CBECS 2018")
+    if regions:
+        parts.append("hourly electricity against AMI data from "
+                     + (f"{len(regions)} regions" if len(regions) > 1 else regions[0]))
+    sub = "; ".join(parts)
+    sub = sub[:1].upper() + sub[1:]
+    return heading, sub
+
+
+def build(assess: Path, out: Path, release: bool = False, name_ami_regions: bool = True) -> Path:
+    """Write the page for one assessment directory and return its path.
+
+    release=True writes the release comparison page (release_package.build puts
+    it in the folder published with the release): the run under review against
+    CBECS 2018 and AMI, drawn to the right of every other run; the other runs
+    are offered in the header but start unchecked; no measure tabs and none of
+    the internal QA tables; and an "About these comparisons" tab, with what the
+    two references can and cannot show and where they come from, in place of
+    Coverage. Its AMI regions go by their utility or city and states ("Pepco
+    (DC, MD)"), or by their states alone when not name_ami_regions.
+    """
     payload = build_payload(assess)
+    if release:
+        payload = _release_payload(payload, name_ami_regions=name_ami_regions)
     # Labels are driver-supplied, not user input, but they land in HTML: a run
     # name with '<' in it must read as a name, not as markup. The JS side
     # escapes the same labels where it builds innerHTML (esc(), runLabel).
-    runs = html.escape(" vs ".join(r["label"] for r in payload["runs"]) or "ComStock")
-    page = HTML.format(
-        title=f"ComStock results dashboard — {runs}",
-        css=CSS, js=_js(),
-        payload=_script_safe(json.dumps(payload, allow_nan=False)),
-        runs=runs,
-        created=html.escape((payload["created"] or "")[:10]),
+    # Named in the order the page draws them, so the subtitle reads like the bars.
+    rank = {k: i for i, k in enumerate(payload["displayOrder"])}
+    shown = sorted(payload["runs"], key=lambda r: rank.get(r["key"], len(rank)))
+    runs = html.escape(" vs ".join(r["label"] for r in shown) or "ComStock")
+    created = html.escape((payload["created"] or "")[:10])
+    if release:
+        heading, sub = (html.escape(s) for s in _release_text(payload))
+        title, subtitle = heading, f"{sub} · generated {created}" if sub else f"generated {created}"
+    else:
+        heading, title = "ComStock results dashboard", f"ComStock results dashboard — {runs}"
         # region="all" used to print literally as "AMI all"; name the count of
         # regions actually compared instead of the argument.
-        references=html.escape(_references_label(payload)),
+        subtitle = f"{runs} · generated {created} · {html.escape(_references_label(payload))}"
+    page = HTML.format(
+        title=title, heading=heading, subtitle=subtitle,
+        css=CSS, js=_js(),
+        payload=_script_safe(json.dumps(payload, allow_nan=False)),
     )
     out.write_text(page, encoding="utf-8")
     return out

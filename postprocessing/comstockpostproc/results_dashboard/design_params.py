@@ -181,20 +181,20 @@ def _metrics() -> list[Metric]:
         return (f"{col} >= (SELECT MIN({col}) FROM {TABLE_TOKEN}"
                 f" WHERE {WHERE_TOKEN} AND {nal} = 1 AND {col} > 0)")
     fan_ok = f"{sp} > 0 AND {eff} > 0 AND {undiluted(sp)} AND {undiluted(eff)}"
-    FAN_NOTE = ("Fans on an air loop whose fan the reporting measure reads directly "
-                "(VAV, PVAV, DOAS and similar). Fans inside packaged/unitary "
-                "systems and zone equipment are in the 'Unitary / zone-equipment' "
-                "rows. Where a building also has an air loop whose fan the measure "
-                "cannot read, that loop's airflow enters this average at zero; a "
-                "value below the lowest value any single-air-loop building in the "
-                "run reports is excluded as such a blend.")
-    FAN_ABSENT = ("no model of this type has an air-loop fan the reporting measure "
-                  "reads directly; see the unitary / zone-equipment rows")
-    ZFAN_NOTE = ("Fans inside packaged/unitary systems (PSZ, RTU, residential "
-                 "furnace) and zone equipment (PTAC/PTHP, fan coils, water-source "
-                 "heat pumps), weighted within a building by design airflow.")
+    FAN_NOTE = ("Fans on the air loops whose fan the reporting measure reads directly "
+                "(VAV, PVAV, DOAS and similar). The 'Unitary / zone-equipment' rows "
+                "give the fans in packaged or unitary systems and in zone equipment. "
+                "Some buildings also have an air loop whose fan the measure cannot "
+                "read. The airflow of that loop enters the building average as zero. "
+                "To exclude such averages, a value below the lowest value of the "
+                "buildings with one air loop is left out.")
+    FAN_ABSENT = ("no model of this type has an air-loop fan that the reporting "
+                  "measure reads directly. See the unitary / zone-equipment rows")
+    ZFAN_NOTE = ("Fans in packaged or unitary systems (PSZ, RTU, residential furnace) "
+                 "and in zone equipment (PTAC/PTHP, fan coils, water-source heat "
+                 "pumps). In a building, the weighting is by design airflow.")
     ZFAN_ABSENT = ("no model of this type has a packaged, unitary or zone-equipment "
-                   "fan; see the air-loop rows")
+                   "fan. See the air-loop rows")
 
     M = []
     a = M.append
@@ -202,7 +202,7 @@ def _metrics() -> list[Metric]:
     # ---- Loads -------------------------------------------------------------
     a(Metric("lpd", "Lighting power density", "Loads", "W/ft²",
              lpd, area, f"{lpd} > 0",
-             note="Normalized by whole-building floor area."))
+             note="Divided by the floor area of the whole building."))
     # Metered energy over connected load, not the reporting measure's EFLH
     # column: that column divides two LightingSummary figures that carry zone
     # multipliers inconsistently, so for every multiplied model it disagrees
@@ -210,30 +210,32 @@ def _metrics() -> list[Metric]:
     a(Metric("light_eflh", "Lighting EFLH", "Loads", "hr/yr",
              f"({light_kwh} * 1000.0 / NULLIF({lpd} * {SQFT}, 0))",
              f"{area} * {lpd}", f"{lpd} > 0 AND {light_kwh} > 0",
-             note="Metered interior-lighting energy over connected load (density x "
-                  "floor area), so density x EFLH reproduces the metered lighting "
-                  "energy. Weighted by connected lighting load.",
+             note="Equivalent full-load hours (EFLH): the metered interior-lighting "
+                  "energy divided by the connected load (density x floor area). "
+                  "Density x EFLH thus gives the metered lighting energy. The "
+                  "weighting is by connected lighting load.",
              weight_label="connected lighting load"))
     a(Metric("epd", "Plug-load power density", "Loads", "W/ft²",
              epd, area, f"{epd} > 0",
-             note="Normalized by the floor area of zones that carry plug loads, "
-                  "which the prototypes keep close to whole-building area. "
-                  "Weighted by floor area."))
+             note="Divided by the floor area of the zones that have plug loads. In "
+                  "the prototypes, that area is almost the floor area of the whole "
+                  "building. The weighting is by floor area."))
     a(Metric("epd_eflh", "Plug-load EFLH", "Loads", "hr/yr",
              e_eflh, f"{area} * {epd}", f"{e_eflh} > 0 AND {epd} > 0",
-             note="Building-meter plug energy over connected plug load, weighted "
-                  "by connected load. Where the meter includes loads outside the "
-                  "zone-summed power it exceeds the hours in a year; read such a "
-                  "value as an upper bound.",
+             note="Equivalent full-load hours (EFLH): the plug energy on the building "
+                  "meter divided by the connected plug load. The weighting is by "
+                  "connected load. Where the meter includes loads that are not in "
+                  "the connected load of the zones, the value is more than the hours "
+                  "in a year. Read such a value as an upper limit.",
              weight_label="connected plug load"))
     a(Metric("occ", "Occupant density", "Loads", "people/1000 ft²",
              f"({occ} * {PPL_M2_TO_PER_1000FT2})", area, f"{occ} IS NOT NULL",
-             note="Models with no occupants are kept at zero: no occupants is a "
-                  "modelled property, not a missing value."))
+             note="A model with no occupants stays in the mean as zero. No occupants "
+                  "is a property of the model, not a missing value."))
     a(Metric("occ_eflh", "Occupant EFLH", "Loads", "hr/yr",
              occ_eflh, area, f"{occ_eflh} > 0 AND {occ} > 0",
-             note="Models with no occupants are excluded: there are no occupant "
-                  "hours to average."))
+             note="Equivalent full-load hours (EFLH) of occupancy. Models with no "
+                  "occupants are excluded, because they have no occupant hours."))
     a(Metric("wk_hours", "Weekday operating hours", "Loads", "hr/day",
              wk, W, f"{wk} > 0"))
     a(Metric("we_hours", "Weekend operating hours", "Loads", "hr/day",
@@ -242,27 +244,29 @@ def _metrics() -> list[Metric]:
     # ---- Ventilation and setpoints ----------------------------------------
     a(Metric("oa_flow", "Design outdoor air", "Ventilation & setpoints", "cfm/ft²",
              f"({oa} * {M_S_TO_CFM_FT2})", area, f"{oa} > 0",
-             note="Per OA-SERVED floor area, not whole-building area."))
+             note="Outdoor air divided by the floor area that receives outdoor air, "
+                  "not by the floor area of the whole building."))
     a(Metric("oa_frac", "Air-loop outdoor air fraction", "Ventilation & setpoints", "%",
              f"({oaf} * 100)", area, f"{nal} > 0 AND {oaf} IS NOT NULL",
              needs=("out.params.num_air_loops",),
-             note="Outdoor-air share of air-loop supply flow. An air loop with no "
-                  "outdoor-air intake counts as zero; a dedicated outdoor-air "
-                  "system is nearly all outdoor air by design. Buildings with no "
-                  "air loop (zone equipment only) are excluded: the reporting "
-                  "measure does not record zone-equipment outdoor air.",
-             absent_note="no model of this type has an air loop; zone-equipment "
-                         "outdoor air is not recorded by the reporting measure"))
+             note="The outdoor-air share of the supply airflow of the air loops. An "
+                  "air loop with no outdoor-air intake counts as zero. A dedicated "
+                  "outdoor-air system is almost all outdoor air by design. Buildings "
+                  "with no air loop (zone equipment only) are excluded, because the "
+                  "reporting measure does not record the outdoor air of zone "
+                  "equipment.",
+             absent_note="no model of this type has an air loop, and the reporting "
+                         "measure does not record the outdoor air of zone equipment"))
     a(Metric("htg_sp", "Heating setpoint, occupied", "Ventilation & setpoints", "°F",
              f"({h_max} * 1.8 + 32)", heated, f"{h_max} IS NOT NULL",
-             note="Weighted by heated floor area. The schedule MAX is the "
-                  "occupied setpoint; the min is the setback.",
+             note="The weighting is by heated floor area. The maximum of the "
+                  "schedule is the occupied setpoint, and the minimum is the setback.",
              weight_label="heated floor area"))
     a(Metric("htg_setback", "Heating setback depth", "Ventilation & setpoints", "°F",
              f"(({h_max} - {h_min}) * 1.8)", heated,
              f"{h_max} IS NOT NULL AND {h_min} IS NOT NULL",
-             note="A temperature DIFFERENCE, so 1.8 with no +32 offset. A flat "
-                  "schedule is a setback of zero and is kept.",
+             note="The maximum of the heating schedule minus its minimum. A constant "
+                  "schedule has a setback of zero and stays in the mean.",
              weight_label="heated floor area"))
     # The reporting measure averages the cooling schedule over EVERY zone with
     # a cooling thermostat, weighted by zone area -- including zones that are
@@ -273,43 +277,45 @@ def _metrics() -> list[Metric]:
     # below says how much of the type that is.
     real_clg = f"{c_min} IS NOT NULL AND {c_min} < {COOLING_OFF_C}"
     CLG_ABSENT = ("every model of this type exports a cooling value that averages "
-                  "uncooled zones with cooled ones; see 'Share of floor area cooled'")
+                  "uncooled zones with cooled zones. See 'Share of floor area cooled'")
     a(Metric("clg_sp", "Cooling setpoint, occupied", "Ventilation & setpoints", "°F",
              f"({c_min} * 1.8 + 32)", cooled, real_clg,
-             note="Weighted by cooled floor area. The schedule MIN is the occupied "
-                  "setpoint; the max is the unoccupied setup, reported separately "
-                  "as the setup depth. The reporting measure averages every zone "
-                  "with a cooling schedule, cooled or not; a building whose "
-                  "average sits above any occupied setpoint is such a blend and is "
-                  "excluded rather than shown as a setpoint.",
+             note="The weighting is by cooled floor area. The minimum of the "
+                  "schedule is the occupied setpoint. The maximum is the unoccupied "
+                  "setup, which the setup depth row gives. The reporting measure "
+                  "averages every zone that has a cooling schedule, cooled or not. "
+                  "A building whose average is above every occupied setpoint is "
+                  "such a mix of zones, and it is excluded.",
              weight_label="cooled floor area", absent_note=CLG_ABSENT))
     a(Metric("clg_setup", "Cooling setup depth", "Ventilation & setpoints", "°F",
              f"(({c_max} - {c_min}) * 1.8)", cooled,
              f"{real_clg} AND {c_max} IS NOT NULL AND {c_max} < {COOLING_OFF_C}",
-             note="A temperature DIFFERENCE (schedule max minus min), so 1.8 with "
-                  "no +32 offset. A flat schedule is a setup of zero and is kept, "
-                  "so this averages like the heating setback beside it. Buildings "
-                  "whose exported schedule blends uncooled zones are excluded, as "
-                  "for the cooling setpoint.",
+             note="The maximum of the cooling schedule minus its minimum. A constant "
+                  "schedule has a setup of zero and stays in the mean, as for the "
+                  "heating setback. Buildings whose exported schedule includes "
+                  "uncooled zones are excluded, as for the cooling setpoint.",
              weight_label="cooled floor area", absent_note=CLG_ABSENT))
     a(Metric("fr_cooled", "Share of floor area cooled", "Ventilation & setpoints", "%",
              f"({fr_cool} * 100)", area, f"{fr_cool} IS NOT NULL",
-             note="Cooled zone area over total zone area, from the model. Where "
-                  "much of a type's area is uncooled, the exported cooling-setpoint "
-                  "averages blend uncooled zones and are not shown as setpoints."))
+             note="Cooled zone area divided by total zone area, from the model. "
+                  "Where much of the area of a building type is uncooled, the "
+                  "exported cooling-setpoint averages include uncooled zones. Those "
+                  "averages are not shown as setpoints."))
     a(Metric("unmet_htg", "Unmet heating hours", "Comfort", "hr/yr",
              unmet_h, W, f"{unmet_h} IS NOT NULL",
-             note="Zeros KEPT: a model that meets setpoint all year is the "
-                  "good case. All hours, not occupied hours, so the ASHRAE "
-                  "90.1 App. G 300-hour screen does not apply."))
+             note="Zeros stay in the mean: a model that meets its setpoint all year "
+                  "is the best case. The count is of all hours, not only occupied "
+                  "hours. The 300-hour limit of ASHRAE 90.1 Appendix G thus does "
+                  "not apply."))
     a(Metric("unmet_clg", "Unmet cooling hours", "Comfort", "hr/yr",
              unmet_c, W, f"{unmet_c} IS NOT NULL",
-             note="Zeros KEPT, as for heating."))
+             note="Zeros stay in the mean, and the count is of all hours, as for "
+                  "heating."))
 
     # ---- Fans and pumps ----------------------------------------------------
     a(Metric("fan_wcfm", "Air-loop (AHU) fan power", "Fans & pumps", "W/cfm",
              f"(({sp} * {INWC_TO_W_PER_CFM}) / NULLIF({eff}, 0))", area, fan_ok,
-             note="Static pressure x 0.117547 / total efficiency. " + FAN_NOTE,
+             note="Calculated as static pressure x 0.117547 / total efficiency. " + FAN_NOTE,
              absent_note=FAN_ABSENT))
     a(Metric("fan_sp", "Air-loop (AHU) fan static pressure", "Fans & pumps", "in. w.c.",
              sp, area, fan_ok, note=FAN_NOTE, absent_note=FAN_ABSENT))
@@ -321,22 +327,23 @@ def _metrics() -> list[Metric]:
              f"({minflow} * 100)", area,
              f"{fan_ok} AND {minflow} > 0 AND {minflow} < 0.999 AND {vav} > {SENTINEL}",
              needs=("out.params.air_system_vav_avg_flow_ratio",),
-             note="Variable-volume air-loop fans only: a constant-volume fan's "
-                  "minimum flow equals its design flow by definition and is left out rather than "
-                  "averaged with turndowns. " + FAN_NOTE,
+             note="Variable-volume fans on air loops only. The minimum flow of a "
+                  "constant-volume fan is its design flow by definition, so those "
+                  "fans are left out. " + FAN_NOTE,
              absent_note="no model of this type has a VAV fan on an air loop"))
     a(Metric("vav_flow", "VAV average flow ratio", "Fans & pumps", "%",
              f"({vav} * 100)", area, f"{vav} > {SENTINEL} AND {vav} > 0",
              needs=("out.params.air_system_vav_avg_flow_ratio",),
-             note="Average operating airflow over design airflow, VAV loops only. "
-                  "Buildings with no VAV loop are excluded, not averaged as zero.",
+             note="Average operating airflow divided by design airflow, for VAV "
+                  "loops only. Buildings with no VAV loop are excluded. They are "
+                  "not in the mean as zero.",
              absent_note="no model of this type has a VAV loop"))
     a(Metric("zfan_wcfm", "Unitary / zone-equipment fan power", "Fans & pumps", "W/cfm",
              f"(({zsp} * {INWC_TO_W_PER_CFM}) / NULLIF({zeff}, 0))", area,
              f"{zsp} > 0 AND {zeff} > 0",
              needs=("out.params.zone_hvac_fan_static_pressure..inwc",
                     "out.params.zone_hvac_fan_total_efficiency"),
-             note="Static pressure x 0.117547 / total efficiency. " + ZFAN_NOTE,
+             note="Calculated as static pressure x 0.117547 / total efficiency. " + ZFAN_NOTE,
              absent_note=ZFAN_ABSENT))
     a(Metric("zfan_sp", "Unitary / zone-equipment fan static pressure", "Fans & pumps",
              "in. w.c.", zsp, area, f"{zsp} > 0 AND {zeff} > 0",
@@ -353,38 +360,40 @@ def _metrics() -> list[Metric]:
     # reads 100% for every building whose only "pump" is that placeholder, and
     # is pulled toward 100% wherever the placeholder shares a building with real
     # pumps. Only the separable populations are shown.
-    PUMP_NOTE = ("Rated-flow-weighted motor efficiency within a building, building-"
-                 "count weighted across buildings. A hot-water loop with no real "
-                 "pump carries a zero-head placeholder pump whose motor efficiency is "
-                 "reported as a perfect 1.0; buildings where that placeholder would "
-                 "be blended into this figure are excluded, as is any exact 1.0.")
+    PUMP_NOTE = ("In a building, the motor efficiency is weighted by rated flow. "
+                 "Across buildings, the weighting is by building count. A hot-water "
+                 "loop with no real pump has a placeholder pump with zero head and a "
+                 "reported motor efficiency of exactly 1.0. Buildings in which that "
+                 "placeholder would be part of this value are excluded. A value of "
+                 "exactly 1.0 is also excluded.")
     a(Metric("pump_eff_swh", "SWH circulation pump motor efficiency", "Fans & pumps", "%",
              f"({ec} * 100)", W,
              f"{sc} > 0 AND {hc} = 0 AND {ec} > 0 AND {ec} < 1",
              needs=("out.params.pump_flow_weighted_avg_motor_efficiency_const_spd",
                     "out.params.pump_count_swh_const_spd", "out.params.pump_count_hvac_const_spd"),
-             note="Constant-speed pumps in buildings whose constant-speed pumps are "
-                  "all on service-hot-water loops. " + PUMP_NOTE,
+             note="Constant-speed pumps in buildings in which all constant-speed "
+                  "pumps are on service-hot-water loops. " + PUMP_NOTE,
              absent_note="no model of this type has a service-hot-water circulation "
-                         "pump separable from the placeholder pump"))
+                         "pump that can be separated from the placeholder pump"))
     a(Metric("pump_eff_hvac_c", "HVAC constant-speed pump motor efficiency", "Fans & pumps",
              "%", f"({ec} * 100)", W,
              f"{hc} > 0 AND {sc} = 0 AND {ec} > 0 AND {ec} < 1",
              needs=("out.params.pump_flow_weighted_avg_motor_efficiency_const_spd",
                     "out.params.pump_count_hvac_const_spd", "out.params.pump_count_swh_const_spd"),
-             note="Constant-speed pumps in buildings whose constant-speed pumps are "
-                  "all on HVAC plant loops. " + PUMP_NOTE,
-             absent_note="no model of this type has an HVAC constant-speed pump "
-                         "separable from service-hot-water pumps"))
+             note="Constant-speed pumps in buildings in which all constant-speed "
+                  "pumps are on HVAC plant loops. " + PUMP_NOTE,
+             absent_note="no model of this type has an HVAC constant-speed pump that "
+                         "can be separated from the service-hot-water pumps"))
     a(Metric("pump_eff_hvac_v", "HVAC variable-speed pump motor efficiency", "Fans & pumps",
              "%", f"({ev} * 100)", W,
              f"{hv} > 0 AND {sv} = 0 AND {ev} > 0 AND {ev} < 1",
              needs=("out.params.pump_flow_weighted_avg_motor_efficiency_var_spd",
                     "out.params.pump_count_hvac_var_spd", "out.params.pump_count_swh_var_spd"),
              note="Variable-speed pumps in buildings with no variable-speed pump on "
-                  "a service-hot-water loop (where the placeholder lives). " + PUMP_NOTE,
+                  "a service-hot-water loop, which is where the placeholder pump "
+                  "is. " + PUMP_NOTE,
              absent_note="every model of this type with an HVAC variable-speed pump "
-                         "also carries the placeholder hot-water pump, so the two "
+                         "also has the placeholder hot-water pump, so the two "
                          "cannot be separated"))
     a(Metric("pump_w_ft2", "Rated pump power density", "Fans & pumps", "W/ft²",
              f"((COALESCE({pc}, 0) + COALESCE({pv}, 0)) / NULLIF({SQFT}, 0))", area,
@@ -392,9 +401,9 @@ def _metrics() -> list[Metric]:
              needs=("out.params.pump_total_constant_speed_pump_power_w..w",
                     "out.params.pump_total_variable_speed_pump_power_w..w"),
              note="Rated power of every real pump (constant and variable speed, HVAC "
-                  "and service hot water) over floor area. Buildings whose only "
-                  "pump is the zero-power placeholder are excluded; the placeholder "
-                  "itself has no rated power to add.",
+                  "and service hot water) divided by floor area. Buildings whose "
+                  "only pump is the placeholder are excluded. The placeholder has "
+                  "no rated power.",
              absent_note="no model of this type has a real pump"))
 
     # ---- Envelope ----------------------------------------------------------
@@ -418,8 +427,8 @@ def _metrics() -> list[Metric]:
     a(Metric("wwr", "Window-to-wall ratio", "Envelope", "%",
              f"({wwr} * 100)",
              f"{W} * (COALESCE({wall_a}, 0) + COALESCE({win_a}, 0))", f"{wwr} > 0",
-             note="Window area over gross exterior wall area (opaque wall plus "
-                  "window), weighted by that gross area.",
+             note="Window area divided by gross exterior wall area (opaque wall plus "
+                  "window). The weighting is by that gross area.",
              weight_label="gross exterior wall area"))
 
     # ---- Water heating -----------------------------------------------------
@@ -431,8 +440,8 @@ def _metrics() -> list[Metric]:
              f"({hw} * {M3_TO_GAL} / 365.0"
              f" / NULLIF({occ} * {SQFT} / {M2_TO_FT2}, 0))",
              area, f"{hw} > 0 AND {occ} > 0",
-             note="Design occupant count from occupant density x floor area. "
-                  "Buildings with no hot water or no occupants are excluded.",
+             note="The occupant count is the design value: occupant density x floor "
+                  "area. Buildings with no hot water or no occupants are excluded.",
              absent_note="no model of this type has both service hot water and occupants"))
     return M
 
@@ -643,5 +652,10 @@ def assess_design_params(md_table: str, run_key: str,
                  + (" x building type" if by_bt else ""))
         df = athena.query(build_params_sql(md_table, mets, dim_col, by_bt),
                           no_cache=no_cache, label=label)
+        # Athena returns the groups in no fixed order. Sorted here, two builds of one
+        # dataset write the same rows in the same order.
+        by = [c for c in ("btype", "category") if c in df.columns]
+        if by:
+            df = df.sort_values(by, kind="stable")
         rows += rows_from_result(df, mets, run_key, dim_key, dim_col, by_bt)
     return pd.DataFrame(rows)

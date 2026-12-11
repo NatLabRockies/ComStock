@@ -107,6 +107,25 @@ def test_savings_distribution_counts_a_straddling_model_in_each_dimension_catego
     assert by_cz == {"5A": 2, "6A": 1}                                      # model 1 in BOTH zones
 
 
+def test_weighted_quantile_puts_equal_values_heaviest_first():
+    # Equal values with different weights: the buildings with no gas, or one model's rows in
+    # two divisions. Their order moves a quantile that falls beside them, and a sort by value
+    # alone leaves that order to numpy. The zeros here hold 10 of the 18, so the median is
+    # zero; with the lightest zero first it is 1.23.
+    v = np.array([0.0, 0.0, 0.0, 2.0, 2.0, 5.0, 9.0])
+    w = np.array([1.0, 6.0, 3.0, 4.0, 0.5, 2.0, 1.5])
+    qs = [0.05, 0.25, 0.5, 0.75, 0.95]
+    want = dist.weighted_quantile(v, w, qs)
+    rng = np.random.default_rng(7)
+    for _ in range(50):
+        p = rng.permutation(v.size)
+        assert dist.weighted_quantile(v[p], w[p], qs) == want
+    heaviest_first = np.array([6.0, 3.0, 1.0, 4.0, 0.5, 2.0, 1.5])
+    cdf = (np.cumsum(heaviest_first) - 0.5 * heaviest_first) / 18.0
+    assert want == pytest.approx(list(np.interp(qs, cdf, np.sort(v))))
+    assert want[:4] == [0.0, 0.0, 0.0, 2.0]
+
+
 def _two_state_models():
     # model 1 is apportioned to two states with different tariffs; model 2 to one
     return pd.DataFrame({
@@ -225,3 +244,40 @@ def test_ami_membership_probe_joins_at_the_timeseries_grain():
     assert '" AS s' not in crawled and "t.s = m.state" not in crawled
     assert "ON t.b = m.bldg_id\n" in crawled
 
+
+def test_distributions_have_every_building_type_together():
+    """With no building type selected, the histogram is of every type together
+    (it used to be of the first type in the list). Its quartiles are in the
+    quantile table under the same name, so the two agree on a median."""
+    rng = np.random.default_rng(7)
+    types, n = ["Hospital", "SmallOffice", "Warehouse"], 240
+    shared = {"weight": rng.uniform(1, 5, n), "site_energy": rng.gamma(4, 5, n),
+              "electricity": rng.gamma(3, 4, n), "natural_gas": rng.gamma(2, 3, n)}
+    run = pd.DataFrame({"bldg_id": range(n), "building_type": rng.choice(types, n),
+                        "census_division": "Mountain", "vintage": "1990s",
+                        "sqft": rng.uniform(2e3, 9e4, n), **shared})
+    run.loc[0, "building_type"] = None           # a model with no building type is in no row
+    cbecs = pd.DataFrame({dist.BLDG_TYPE_COL: rng.choice(types, n), dist.CEN_DIV_COL: "Mountain",
+                          dist.VINTAGE_COL: "1990s", dist.SQFT_COL: rng.uniform(2e3, 9e4, n),
+                          "weight": shared["weight"],
+                          **{col: shared[m] for m, col in dist.EUI_METRICS.items()}})
+    quantiles, hists = dist.build_distributions({"run": run}, cbecs)
+
+    by_type = quantiles[(quantiles["dimension"] == "building_type") & (quantiles["btype"] == "All")]
+    every = by_type[by_type["category"] == dist.ALL_TYPES]
+    assert len(every) == 2 * len(dist.EUI_METRICS) * len(dist.BASES)      # each dataset, fuel, weighting
+    assert set(every["dataset"]) == {"run", "CBECS 2018"}
+    keys = ["dataset", "metric", "basis"]
+    parts = by_type[by_type["category"] != dist.ALL_TYPES].groupby(keys)
+    whole = every.set_index(keys)
+    # the same buildings as the building types added up, and a median among theirs
+    assert np.allclose(whole["weighted_total"], parts["weighted_total"].sum().reindex(whole.index))
+    assert (whole["n_models"] == parts["n_models"].sum().reindex(whole.index)).all()
+    assert (whole["p50"] >= parts["p50"].min().reindex(whole.index)).all()
+    assert (whole["p50"] <= parts["p50"].max().reindex(whole.index)).all()
+    assert whole.loc[("run", "site_energy", "count"), "n_models"] == n - 1
+
+    assert list(hists["building_type"].drop_duplicates()) == [*sorted(types), dist.ALL_TYPES]
+    together = hists[hists["building_type"] == dist.ALL_TYPES].groupby(keys)["weighted_share"]
+    assert (together.size() == dist.N_BINS).all() and np.allclose(together.sum(), 1.0)
+    assert len(together) == 2 * len(dist.EUI_METRICS) * len(dist.BASES)

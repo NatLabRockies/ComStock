@@ -41,19 +41,34 @@ stack unconditionally fails that run, so every query is built from the columns
 the table actually has.
 
 PUBLISHED TIMESTAMPS ARE IN EASTERN STANDARD TIME, FOR EVERY BUILDING. The
-publication pipeline converts each building's local standard time to EST "to
-prevent issues when aggregating across time zones" (ComStock FAQ,
+publication pipeline converts each model's own clock to EST "to prevent issues
+when aggregating across time zones" (ComStock FAQ,
 https://nrel.github.io/ComStock.github.io/docs/faq.html), wrapping the last
-hours of the year to the front for western zones. A crawled table's `time` is
-the building's LOCAL standard time (the weather file's clock), and so is every
-AMI meter. Left as published, a Pacific building's profile sits 3 hours late
+hours of the year to the front for western zones. A model's own clock is the
+standard time of the weather station it was simulated with: ChangeBuildingLocation
+sets the Site time zone from the EPW LOCATION line. A crawled table's `time` is
+that clock. Left as published, a Pacific region's profile sits 3 hours late
 against its AMI truth while an Eastern one looks fine -- which is how it was
 noticed: the 2025 R3 overlay against baseline_10k was +3 h in pge (Portland)
 and +2 h in fort_collins, with exterior lighting switching on at 22:00.
-time_expr() therefore converts a published table back to local standard time,
-by state. State-level is an approximation for the split-zone states (TN, KY,
-FL, TX, ID, ND, SD, NE, KS, MI, IN, OR): the majority zone is used, and a
-crawled table, where there is one, is the exact reference.
+
+There are two ways back to a local clock, for two uses.
+
+  A region compared with meters (the AMI leg). The models of the region are
+  summed in EST, and the total is then moved to the time zone of the meters:
+  hour_trunc(local=False) here, and the region's offset in
+  ami_shapes.fetch_comstock_profiles. The owner set this rule on 2026-12-10. It
+  is what a user of the published dataset gets. Apportionment puts models in a
+  region that were simulated with a weather station in another time zone, and
+  the hours of those models are off by the difference. That error is accepted
+  until the sampling regions change. On the 2026 R1 tables it is one hour for
+  about 82% of the weight in cherryland (Wisconsin stations) and for about half
+  of the weight in epb (stations on Central time).
+
+  The whole stock (the measure leg). No one zone fits, so time_expr() moves
+  each row by the zone of its state before the sum. State-level is an
+  approximation for the split-zone states (TN, KY, FL, TX, ID, ND, SD, NE, KS,
+  MI, IN, OR): the majority zone is used.
 """
 
 from __future__ import annotations
@@ -76,6 +91,14 @@ EST_TO_LOCAL_HOURS = {
                        "LA", "WI", "IL", "MS", "AL", "TN")},
     "AK": -4, "HI": -5,
 }
+
+# The fixed zone of a published table's timestamps, in hours from UTC.
+EST_UTC_OFFSET = -5
+
+
+def est_shift_hours(utc_offset: int) -> int:
+    """Hours to add to an EST timestamp for the standard time of the zone at `utc_offset`."""
+    return int(utc_offset) - EST_UTC_OFFSET
 
 KBTU_TO_KWH = 0.2930710701722222
 
@@ -187,8 +210,7 @@ def ts_dialect(ts_table: str, no_cache: bool = False) -> dict:
         d["missing"].append("a state column, needed to convert published EST "
                             "timestamps back to local standard time")
     if d["tz"] == "est":
-        logger.info("%s: published table, timestamps are EST for every building; "
-                    "converting to local standard time by state", ts_table)
+        logger.info("%s: published table, timestamps are EST for every building", ts_table)
     return d
 
 
@@ -221,25 +243,27 @@ def est_to_local_case(dialect: dict | None, alias: str = "t") -> str:
     return f"CASE {whens} ELSE 0 END"
 
 
-def time_expr(dialect: dict | None, alias: str = "t") -> str:
-    """The time column as a LOCAL-standard-time timestamp expression.
+def time_expr(dialect: dict | None, alias: str = "t", local: bool = True) -> str:
+    """The time column as a timestamp expression.
 
-    A published table is stored in EST for every building (module docstring);
-    it is shifted back to the building's local standard time by state here, so
-    every consumer -- hour buckets, day types, seasons -- sees the same clock
-    the AMI meters and the crawled tables use.
+    A published table is stored in EST for every building (module docstring).
+    With `local`, each row is moved to local standard time by its state, for a
+    sum over the whole stock. Without it the stamp stays as stored, EST for a
+    published table, so that a region can be summed in EST and its total moved
+    to the time zone of its meters afterwards. A crawled table is on each
+    model's own clock either way.
     """
     d = _d(dialect)
     col = f'{alias}."{d["time"]}"'
     expr = f"from_unixtime({col} / 1000000000)" if d["epoch_ns"] else col
-    if d.get("tz") == "est" and d["state"]:
+    if local and d.get("tz") == "est" and d["state"]:
         expr = f"date_add('hour', {est_to_local_case(d, alias)}, {expr})"
     return expr
 
 
-def hour_trunc(dialect: dict | None, alias: str = "t") -> str:
+def hour_trunc(dialect: dict | None, alias: str = "t", local: bool = True) -> str:
     """Hour bucket. The -15 minutes puts a period-ENDING timestep in its own hour."""
-    return f"date_trunc('hour', date_add('minute', -15, {time_expr(dialect, alias)}))"
+    return f"date_trunc('hour', date_add('minute', -15, {time_expr(dialect, alias, local)}))"
 
 
 def duplicate_hours_sql(ts_table: str, dialect: dict | None = None) -> str:

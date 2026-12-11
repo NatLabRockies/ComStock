@@ -85,3 +85,30 @@ def test_rows_keep_the_spread_on_per_type_national_rows_only():
     assert "p10" not in cross and cross["category"] == "1990s"
     pooled = dp.rows_from_result(df, [m], "run", "vintage", "in.vintage", by_bt=False)[0]
     assert pooled["p10"] == 0.5 and pooled["btype"] == "All"
+
+
+def test_rows_come_in_one_order_whatever_order_athena_returns_the_groups(monkeypatch):
+    # Athena returns the groups of a query in no fixed order. Two builds of one dataset
+    # must write the same rows in the same order.
+    m = dp.METRICS[0]
+    have = {c.strip('"') for c in _cols(m)} | {dp.BTYPE_COL, "in.vintage"}
+    groups = [(b, c) for b in ("Hospital", "Warehouse") for c in ("1990s", "2000s", "Before 1946")]
+    reverse = {"on": False}
+
+    def query(sql, no_cache=False, label=""):
+        by_bt, has_dim = label.endswith("x building type"), " by none" not in label
+        keys = sorted({(b if by_bt else "", c if has_dim else "") for b, c in groups})
+        rows = [{**({"btype": b} if by_bt else {}), **({"category": c} if has_dim else {}),
+                 f"{m.key}__wmean": float(10 * len(b) + len(c)), f"{m.key}__n": 3,
+                 f"{m.key}__wcov": 1.0, f"{m.key}__wall": 2.0} for b, c in keys]
+        return pd.DataFrame(rows[::-1] if reverse["on"] else rows)
+
+    monkeypatch.setattr(dp.athena, "table_columns", lambda *a, **k: have)
+    monkeypatch.setattr(dp.athena, "baseline_where", lambda *a, **k: "upgrade = 0")
+    monkeypatch.setattr(dp.athena, "query", query)
+    first = dp.assess_design_params("rel_md_agg_national", "r1")
+    reverse["on"] = True
+    again = dp.assess_design_params("rel_md_agg_national", "r1")
+    pd.testing.assert_frame_equal(first, again)
+    cross = first[(first["dimension"] == "vintage") & (first["btype"] != "All") & (first["metric"] == m.key)]
+    assert list(zip(cross["btype"], cross["category"])) == groups

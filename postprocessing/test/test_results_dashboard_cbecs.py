@@ -62,3 +62,31 @@ def test_multi_fuel_record_splits_its_area_and_counts_district_once():
     assert nat["n"].to_dict() == {"Natural gas": 2.0, "Electricity": 1.0, "District heating": 1.0,
                                   "Fuel oil": 0.0, "Propane": 0.0, "Wood": 0.0}
     assert (nat["cell_n"] == 3.0).all()                        # three buildings, each counted once
+
+
+def test_national_comstock_fuel_counts_are_distinct_models(monkeypatch):
+    # One of the gas models has weight in two census divisions. It is in a cell
+    # of each division, and it is one model in the national rows.
+    cells = pd.DataFrame({
+        "btype_col": ["SmallOffice"] * 3, "division": ["Pacific", "Mountain", "Pacific"],
+        "fuel_raw": ["NaturalGas", "NaturalGas", "Electricity"],
+        "area": [100.0, 50.0, 30.0], "n": [2, 2, 1]})
+    models = pd.DataFrame({"btype_col": ["SmallOffice"] * 2, "fuel_raw": ["NaturalGas", "Electricity"],
+                           "n": [3, 1]})
+    monkeypatch.setattr(hf.athena, "baseline_where", lambda *a, **k: "upgrade = 0")
+    monkeypatch.setattr(hf.athena, "query",
+                        lambda sql, no_cache=False, label="": (models if " models " in label else cells).copy())
+    out = hf.comstock_heating_fuel("rel_md_agg_national", "r1")
+
+    def row(btype, dim, cat, fuel):
+        return out[(out["btype"] == btype) & (out["dimension"] == dim)
+                   & (out["category"] == cat) & (out["fuel"] == fuel)].iloc[0]
+
+    for btype in ("All", "SmallOffice"):
+        gas = row(btype, "none", "National", "Natural gas")
+        assert (gas["n"], gas["cell_n"]) == (3, 4)             # not 4 and 5, the sum of the division cells
+        assert gas["area"] == 150.0 and abs(gas["area_share_pct"] - 100.0 * 150 / 180) < 1e-9
+        assert row(btype, "none", "National", "Wood")["n"] == 0
+        pacific = row(btype, "census_division", "Pacific", "Natural gas")
+        assert (pacific["n"], pacific["cell_n"]) == (2, 3)     # a division counts each model that is in it
+        assert row(btype, "census_division", "Mountain", "Natural gas")["cell_n"] == 2
