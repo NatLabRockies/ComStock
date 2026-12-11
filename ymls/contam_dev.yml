@@ -26,8 +26,8 @@ baseline:
   n_buildings_represented: 3
   custom_gems: True
 
-os_version: 3.10.0
-os_sha: 86d7e215a1
+os_version: 3.11.0
+os_sha: 241b8abb4d
 # Generous: a coupled year at 4 steps per hour is minutes, but the 60 s arm (contam_arm_timestep60.yml) is hours.
 max_minutes_per_sim: 600
 

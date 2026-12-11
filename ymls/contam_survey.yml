@@ -28,8 +28,8 @@ baseline:
   n_buildings_represented: 1000
   custom_gems: True
 
-os_version: 3.10.0
-os_sha: 86d7e215a1
+os_version: 3.11.0
+os_sha: 241b8abb4d
 max_minutes_per_sim: 120
 
 workflow_generator:

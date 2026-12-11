@@ -181,11 +181,13 @@ def campaign(args):
 
     def pick(candidates, count):
         """Greedy: each pick adds the most secondary-axis values not yet represented
-        (OA band, exposure, fan mode, and — for spread only — building type)."""
+        (OA band, exposure, fan mode, which kinds of stack join the storeys, and — for
+        spread only — building type). A survey from before vertical_shafts existed reads
+        it as one empty value, so the spread is unchanged there."""
         candidates = list(candidates)
         rng.shuffle(candidates)
         chosen, seen = [], collections.defaultdict(set)
-        axes = ("oa_bin", "exposure_bin", "fan_mode", "building_type")
+        axes = ("oa_bin", "exposure_bin", "fan_mode", "vertical_shafts", "building_type")
         while candidates and len(chosen) < count:
             best = max(candidates, key=lambda b: sum(b.get(a) not in seen[a] for a in axes))
             candidates.remove(best)
@@ -245,8 +247,8 @@ def campaign(args):
                         sample_path, batch, len(members), args.prefix)
 
     manifest_fields = ["Building", "arm", "batch", "cell", "imbalance_bin", "height_bin",
-                       "climate_bin", "oa_bin", "exposure_bin", "fan_mode", "building_type",
-                       "climate_zone", "airtightness_sampled"]
+                       "climate_bin", "oa_bin", "exposure_bin", "fan_mode", "vertical_shafts",
+                       "building_type", "climate_zone", "airtightness_sampled"]
     write_csv(out / "selection.csv", manifest_fields, selected)
 
     counts = collections.Counter(s["cell"] for s in selected if s["arm"] == "main")
