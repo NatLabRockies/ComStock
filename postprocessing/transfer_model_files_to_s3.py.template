@@ -1,7 +1,12 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """Uploads a release's building energy models from its runs on Kestrel to S3 and checks that every model of
-the release got there. README, "NREL Staff - Uploading a release's building energy models", has the steps.
+the release got there. README, "NREL Staff - Uploading a release's building energy models", has the steps:
+copy this file to transfer_model_files_to_s3.py, fill in its settings and set KESTREL_JOB = STEP_JOB, then
+submit each STEP in turn, on a Kestrel login node, in this folder:
+
+    source hpc/activate.sh
+    python transfer_model_files_to_s3.py
 
 The models mirror the published dataset: each row of its metadata gets the model behind its numbers. For
 each run: a plan (the model of each row, the simulation it comes from, and why others have none), the
@@ -37,19 +42,44 @@ RELEASE_METADATA = (f'{RELEASE}/metadata_and_annual_results_aggregates/national/
 INCLUDE_NOT_APPLICABLE = True  # True: a row the dataset gives the building's baseline results (the upgrade did
                                # not apply, or its simulation failed) gets the building's baseline model, the
                                # same bytes as its upgrade=00 file. False: such rows get no model
-MODE = 'transfer'              # 'plan': count and log, upload nothing; 'transfer': upload what is missing from
-                               # S3, then verify; 'verify': hold S3 against the plan, upload nothing
-TARS = None                    # None: every tar. [1]: only simulations_job1.tar.gz of each run, as a first test
 LOG_DIR = None                 # None: output/model_transfer/<release name>/ in this postprocessing folder
 
-# Kestrel (README, "Running on Kestrel")
-# On your own computer or a compute node, leave KESTREL_JOB = None: the file runs where you start it.
-# On Kestrel, put your HPC project (allocation) here and run `python <this file>` on a login node; it then
-# submits itself as a Slurm job. array=f'1-{len(RUNS)}' makes one job per run, each on its own node: task i
-# uploads RUNS[i - 1]. aws='machine' gives the jobs the buildstock machine keys
-# (/kfs2/shared-projects/buildstock/aws_credentials.sh), which do not expire, instead of your own. For example:
-#   KESTREL_JOB = dict(account='eusscom', aws='machine', array=f'1-{len(RUNS)}')   # every run, 12 h each
-#   KESTREL_JOB = dict(account='eusscom', aws='machine', array='3')                # run 3 only, e.g. again
+# The step to submit. Go on to the next once the previous step's jobs have ended and their logs look right: a
+# job reads this file when it starts, and one that has not started yet when the file changes stops (README,
+# "Running on Kestrel").
+#   'plan'    one short job: what each run will upload, by source, and what it leaves out, by reason; uploads
+#             nothing. Each run's plan.txt in the log folder must end with "problems none"
+#   'test'    one short job: uploads and verifies the models of one tar, simulations_job1.tar.gz of the first
+#             run. Its first upload checks that the keys can write to the destination and that the models are
+#             public
+#   'upload'  one job per run, all at once, each on a whole node; the last to end verifies the release
+#   'verify'  one short job: holds S3 against the plans and the logs again; uploads nothing
+STEP = 'plan'
+
+# What each step runs: (MODE, TARS, STEP_JOB).
+# - MODE: 'plan' counts and logs, uploads nothing; 'transfer' uploads what is missing from S3, then verifies;
+#   'verify' holds S3 against the plan, uploads nothing.
+# - TARS: None reads every tar; [1] only simulations_job1.tar.gz of each run the step covers.
+# - STEP_JOB: the step's Slurm job, for KESTREL_JOB below (README, "Running on Kestrel"); task i of
+#   array=f'1-{len(RUNS)}' uploads RUNS[i - 1]. Put your HPC project (allocation) in JOB. aws='machine' gives
+#   the jobs the buildstock machine keys (/kfs2/shared-projects/buildstock/aws_credentials.sh), which do not
+#   expire, instead of your own. The short jobs run on the debug partition: whole nodes that start within
+#   minutes, at most 4 h each and one job at a time per user. The upload's jobs run on the standard partition,
+#   a whole node each, 12 h at most; a 2026 R1 run took about 2 h. When the queue is long, another account or
+#   qos='high' (twice the node-hours) can start the upload sooner. array='3' uploads run 3 only, for example
+#   again after it reached its time limit.
+JOB = dict(account='eusscom', aws='machine')
+STEPS = {
+    'plan': ('plan', None, dict(JOB, partition='debug', time='1:00:00', job_name='cspp_models_plan')),
+    'test': ('transfer', [1], dict(JOB, partition='debug', time='2:00:00', array='1', job_name='cspp_models_test')),
+    'upload': ('transfer', None, dict(JOB, array=f'1-{len(RUNS)}', job_name='cspp_models_upload')),
+    'verify': ('verify', None, dict(JOB, partition='debug', time='2:00:00', job_name='cspp_models_verify')),
+}
+MODE, TARS, STEP_JOB = STEPS[STEP]
+
+# Kestrel: with KESTREL_JOB = STEP_JOB, `python <this file>` on a login node submits the step's jobs. Left at
+# None, the file runs the step where you start it, on a compute node or your own computer; on a login node it
+# stops and says so.
 KESTREL_JOB = None
 
 
