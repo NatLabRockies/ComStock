@@ -364,7 +364,7 @@ class SetEnvelopeToCurrentCodeTest < Minitest::Test
     argument_map = OpenStudio::Measure::OSArgumentMap.new
 
     # Modify the initial model to represent an R-value almost high enough
-    ins = model.getMasslessOpaqueMaterialByName('Typical Insulation R-15.06').get
+    ins = model.getMasslessOpaqueMaterialByName('Typical Insulation R-5.17 1').get
     bef_r_si = ins.thermalResistance
     ins.setThermalResistance(ins.thermalResistance * 1.2)
     aft_r_si = ins.thermalResistance
@@ -396,7 +396,7 @@ class SetEnvelopeToCurrentCodeTest < Minitest::Test
     argument_map = OpenStudio::Measure::OSArgumentMap.new
 
     # Modify the initial model to represent an R-value already high enough
-    ins = model.getMasslessOpaqueMaterialByName('Typical Insulation R-15.06').get
+    ins = model.getMasslessOpaqueMaterialByName('Typical Insulation R-5.17 1').get
     bef_r_si = ins.thermalResistance
     ins.setThermalResistance(ins.thermalResistance * 2.0)
     aft_r_si = ins.thermalResistance

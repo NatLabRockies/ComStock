@@ -87,7 +87,8 @@ class EnvWindowFilmTest < Minitest::Test
 
   def run_dir(test_name)
     # always generate test output in specially named 'output' directory so result files are not made part of the measure
-    return "#{File.dirname(__FILE__)}/output/#{test_name}"
+    # absolute, so paths stay valid after apply_measure_and_run changes into this directory
+    return File.expand_path("output/#{test_name}", __dir__)
   end
 
   def model_output_path(test_name)
@@ -167,8 +168,10 @@ class EnvWindowFilmTest < Minitest::Test
   def models_to_test
     test_sets = []
     test_sets << { model: 'Warehouse_5A', weather: 'MI_DETROIT_725375_12', result: 'Success' }
-    test_sets << { model: 'Retail_7', weather: 'MN_Cloquet_Carlton_Co_726558_16', result: 'Success' }
-    test_sets << { model: 'Small_Office_2A', weather: 'TX_Port_Arthur_Jeffers_722410_16', result: 'Success' }
+    # the measure adds no film to double-pane windows in climate zones 7 and 8
+    test_sets << { model: 'Retail_7', weather: 'MN_Cloquet_Carlton_Co_726558_16', result: 'NA' }
+    # generic 'U 1.22 SHGC 0.54' glazing is not one of the ComStock glazing types in the measure's table
+    test_sets << { model: 'Small_Office_2A', weather: 'TX_Port_Arthur_Jeffers_722410_16', result: 'NA' }
     return test_sets
   end
 
@@ -186,50 +189,51 @@ class EnvWindowFilmTest < Minitest::Test
       # create an instance of the measure
       measure = EnvWindowFilm.new
 
-      # load the model; only used here for populating arguments
+      # load the model to record the original window properties
       model = load_model(osm_path)
-      arguments = measure.arguments(model)
+      # record each window's original SHGC and VLT; the measure has no arguments
+      old_values = window_shgc_vlt(model)
+      refute_empty(old_values)
       argument_map = OpenStudio::Measure::OSArgumentMap.new
-
-      ############### BEGIN CUSTOMIZE ##################
-      old_shgc = nil
-      old_vlt = nil
-      model.getSubSurfaces.each do |sub_surface|
-        if sub_surface.subSurfaceType.include?('Window')
-          old_simple_glazing_obj = sub_surface.construction.get.to_Construction.get.layers[0].to_SimpleGlazing.get
-          old_shgc = old_simple_glazing_obj.solarHeatGainCoefficient
-          old_vlt = old_simple_glazing_obj.visibleTransmittance.get
-        end
-      end
-      ################ END CUSTOMIZE ####################
-
-      # set arguments here; will vary by measure
-      pct_shgc_reduct = arguments[0].clone
-      assert(pct_shgc_reduct.setValue(0.535))
-      argument_map['pct_shgc_reduct'] = pct_shgc_reduct
-
-      # set percent VLT reduction argument
-      pct_vlt_reduct = arguments[1].clone
-      assert(pct_vlt_reduct.setValue(0.53))
-      argument_map['pct_vlt_reduct'] = pct_vlt_reduct
 
       # apply the measure to the model and optionally run the model
       result = apply_measure_and_run(instance_test_name, measure, argument_map, osm_path, epw_path, run_model: false)
+      assert_equal(set[:result], result.value.valueName)
+      next unless result.value.valueName == 'Success'
 
-      ############### BEGIN CUSTOMIZE ##################
-      model = load_model(model_output_path(instance_test_name))
-      model.getSubSurfaces.each do |sub_surface|
-        if sub_surface.subSurfaceType.include?('Window')
-          new_simple_glazing_obj = sub_surface.construction.get.to_Construction.get.layers[0].to_SimpleGlazing.get
-          model_shgc = new_simple_glazing_obj.solarHeatGainCoefficient
-          model_vlt = new_simple_glazing_obj.visibleTransmittance.get
-          expected_shgc = (1 - 0.535) * old_shgc
-          expected_vlt = (1 - 0.53) * old_vlt
-          assert((expected_shgc - model_shgc).abs < 0.001)
-          assert((expected_vlt - model_vlt).abs < 0.001)
-        end
+      # film values come from the measure's table by glazing type and climate zone,
+      # so check that film never raises SHGC or VLT and lowers SHGC on at least one window
+      new_values = window_shgc_vlt(load_model(model_output_path(instance_test_name)))
+      assert_equal(old_values.keys.sort, new_values.keys.sort)
+      shgc_reduced = false
+      old_values.each do |name, (old_shgc, old_vlt)|
+        new_shgc, new_vlt = new_values[name]
+        assert_operator(new_shgc, :<=, old_shgc + 1e-6, "SHGC increased for #{name}")
+        assert_operator(new_vlt, :<=, old_vlt + 1e-6, "VLT increased for #{name}")
+        shgc_reduced ||= new_shgc < old_shgc - 1e-6
       end
-      ################ END CUSTOMIZE ####################
+      assert(shgc_reduced, "No window SHGC was reduced in #{instance_test_name}")
     end
+  end
+
+  # Returns { window name => [SHGC, VLT] } for windows with simple glazing constructions.
+  # A blank VLT falls back to SHGC, as EnergyPlus does.
+  def window_shgc_vlt(model)
+    values = {}
+    model.getSubSurfaces.each do |sub_surface|
+      next unless sub_surface.subSurfaceType.include?('Window')
+      next unless sub_surface.construction.is_initialized
+
+      construction = sub_surface.construction.get.to_Construction
+      next unless construction.is_initialized
+
+      glazing = construction.get.layers[0].to_SimpleGlazing
+      next unless glazing.is_initialized
+
+      shgc = glazing.get.solarHeatGainCoefficient
+      vlt = glazing.get.visibleTransmittance.is_initialized ? glazing.get.visibleTransmittance.get : shgc
+      values[sub_surface.name.get] = [shgc, vlt]
+    end
+    values
   end
 end

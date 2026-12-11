@@ -93,7 +93,16 @@ the reports are available in the `measure-test-reports` artifact, even if tests 
 The run summary includes tests without classified outcomes alongside passes, failures, and skips.
 Percentage ranges account for those unknown outcomes when test discovery is complete.
 
-To run one test from the repository root (with your test bundle configured):
+To run one test from the repository root, first point Bundler at the Gemfile in `.custom_gems`
+(the repository root has no Gemfile) and include the `test` gem group, which the developer
+setup above excludes. CI uses the same settings. In Git Bash:
+
+```bash
+export BUNDLE_GEMFILE="$PWD/.custom_gems/Gemfile" BUNDLE_WITHOUT=
+bundle install  # first time only, to install the test gems
+```
+
+Then run the test file, using `-n` to select a single test method:
 
 ```bash
 bundle exec ruby -r /c/openstudio-3.10.0/Ruby/openstudio.rb measures/utility_bills/tests/utility_bills_test.rb -n test_elec_rate_states_match_rate_files

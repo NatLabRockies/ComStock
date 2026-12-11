@@ -361,10 +361,11 @@ class ExteriorWallInsulationTest < Minitest::Test
     arguments = measure.arguments(model)
     argument_map = OpenStudio::Measure::OSArgumentMap.new
 
-    # Modify the initial model to represent an R-value almost high enough
-    ins = model.getMasslessOpaqueMaterialByName('Typical Insulation R-15.06').get
+    # Modify the initial model to represent an R-value almost high enough:
+    # the wall assembly is R-6.5 with R-5.17 insulation, so x3.5 gives R-19.4, needing < 0.5 in. of XPS to reach R-21
+    ins = model.getMasslessOpaqueMaterialByName('Typical Insulation R-5.17 1').get
     bef_r_si = ins.thermalResistance
-    ins.setThermalResistance(ins.thermalResistance * 1.2)
+    ins.setThermalResistance(ins.thermalResistance * 3.5)
     aft_r_si = ins.thermalResistance
     assert(aft_r_si > bef_r_si)
 
@@ -393,10 +394,11 @@ class ExteriorWallInsulationTest < Minitest::Test
     arguments = measure.arguments(model)
     argument_map = OpenStudio::Measure::OSArgumentMap.new
 
-    # Modify the initial model to represent an R-value already high enough
-    ins = model.getMasslessOpaqueMaterialByName('Typical Insulation R-15.06').get
+    # Modify the initial model to represent an R-value already high enough:
+    # the wall assembly is R-6.5 with R-5.17 insulation, so x4.0 gives R-22.0, above the R-21 target
+    ins = model.getMasslessOpaqueMaterialByName('Typical Insulation R-5.17 1').get
     bef_r_si = ins.thermalResistance
-    ins.setThermalResistance(ins.thermalResistance * 2.0)
+    ins.setThermalResistance(ins.thermalResistance * 4.0)
     aft_r_si = ins.thermalResistance
     assert(aft_r_si > bef_r_si)
 
