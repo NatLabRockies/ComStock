@@ -924,6 +924,21 @@ def package_problems(folder, allow_uncommitted: bool = False) -> list[str]:
     return problems
 
 
+def _holds(body: bytes, size, etag, read: Callable[[], bytes]) -> bool:
+    """Whether a published object with this size and tag holds exactly `body`.
+
+    The tag of an object that was written in one request is the MD5 of its
+    bytes, and publish() writes each file that way. The S3 console and the AWS
+    CLI write a large file in parts. Then the tag has the form <hash>-<parts>
+    and is not a checksum of the bytes, so the object is read (`read()`
+    returns its bytes) and compared.
+    """
+    if size != len(body):
+        return False
+    etag = str(etag or "").strip('"')
+    return read() == body if "-" in etag else etag == hashlib.md5(body).hexdigest()
+
+
 def publish(folder, mode: str = "plan", destination: str | None = None, store=None,
             allow_uncommitted: bool = False) -> dict:
     """Upload a built package to its release's OEDI prefix, or check one.
@@ -941,10 +956,12 @@ def publish(folder, mode: str = "plan", destination: str | None = None, store=No
     The destination is publish_destination(folder); `destination` (an s3://
     prefix) replaces it, for example a private prefix to look at the page
     first. An upload also stops when the destination holds files that the
-    package does not have, because they would stay published beside it. It
-    never deletes anything. `store` stands in for S3 in tests (see
-    model_transfer.S3Store). Returns the report: mode, destination, files,
-    other_objects, problems.
+    package does not have, because they would stay published beside it. An
+    empty object whose key ends in "/" is not such a file: the S3 console
+    writes one for each folder that is made in it, and the report names it in
+    folder_placeholders. It never deletes anything. `store` stands in for S3
+    in tests (see model_transfer.S3Store). Returns the report: mode,
+    destination, files, other_objects, folder_placeholders, problems.
     """
     if mode not in PUBLISH_MODES:
         raise ValueError(f"mode is one of {', '.join(PUBLISH_MODES)}, not {mode!r}")
@@ -961,13 +978,18 @@ def publish(folder, mode: str = "plan", destination: str | None = None, store=No
         from ..model_transfer import S3Store
         store = S3Store()
     report = {"mode": mode, "destination": f"s3://{bucket}/{prefix}", "problems": [], "other_objects": [],
+              "folder_placeholders": [],
               "files": [{"path": rel, "key": prefix + rel, "content_type": _content_type(rel),
                          "bytes": (folder / rel).stat().st_size if (folder / rel).is_file() else None}
                         for rel in rels]}
     if mode != "verify":
         report["problems"] += package_problems(folder, allow_uncommitted)
     try:
-        there = {key: etag for key, _size, etag in store.list_objects(bucket, prefix)}
+        listed = list(store.list_objects(bucket, prefix))
+        # The S3 console writes an empty object whose key ends in "/" for each folder that is made in
+        # it. That is a placeholder, not a file that would stay published beside the package.
+        report["folder_placeholders"] = sorted(key for key, size, _etag in listed if key.endswith("/") and not size)
+        there = {key: (size, etag) for key, size, etag in listed if key not in report["folder_placeholders"]}
     except Exception as exc:                                      # noqa: BLE001
         there = None
         report["problems"].append(f"could not list {report['destination']}: {type(exc).__name__}: {exc}")
@@ -984,7 +1006,9 @@ def publish(folder, mode: str = "plan", destination: str | None = None, store=No
         for f in report["files"]:
             p = folder / f["path"]
             f["state"] = ("new" if f["key"] not in there
-                          else "same" if p.is_file() and there[f["key"]] == hashlib.md5(p.read_bytes()).hexdigest()
+                          else "same" if p.is_file() and _holds(
+                              p.read_bytes(), *there[f["key"]],
+                              lambda key=f["key"]: store.client.get_object(Bucket=bucket, Key=key)["Body"].read())
                           else "replaced")
     if mode == "upload":
         if report["problems"]:
@@ -1024,8 +1048,8 @@ def _published_problems(folder: Path, bucket: str, prefix: str, rels: list, stor
                             else f"{rel} cannot be read ({code})")
             continue
         body = (folder / rel).read_bytes()
-        if (head.get("ContentLength") != len(body)
-                or str(head.get("ETag", "")).strip('"') != hashlib.md5(body).hexdigest()):
+        if not _holds(body, head.get("ContentLength"), head.get("ETag"),
+                      lambda key=prefix + rel: client.get_object(Bucket=bucket, Key=key)["Body"].read()):
             problems.append(f"{rel} differs from the file in the folder")
         if head.get("ContentType") != _content_type(rel):
             problems.append(f"{rel} is served as {head.get('ContentType')!r}, not {_content_type(rel)!r}")
@@ -1036,6 +1060,8 @@ def _log_publish(report: dict) -> None:
     logger.info("release package, %s: %s", report["mode"], report["destination"])
     for f in report["files"]:
         logger.info("  %-50s %10s bytes  %-42s %s", f["path"], f["bytes"], f["content_type"], f.get("state", ""))
+    for key in report.get("folder_placeholders", []):
+        logger.info("  folder placeholder at the destination (an empty object, not a file): %s", key)
     for p in report["problems"]:
         logger.warning("  problem: %s", p)
     if not report["problems"]:

@@ -12,6 +12,7 @@ provenance agree.
 
 import base64
 import hashlib
+import io
 import json
 import re
 
@@ -391,8 +392,10 @@ class _FakeS3:
     `public` reads them as an anonymous reader does."""
 
     def __init__(self, objects=None):
-        self.objects = dict(objects or {})        # (bucket, key) -> {"Body", "ContentType"}
+        # (bucket, key) -> {"Body", "ContentType"}, and "ETag" for an object that was uploaded in parts
+        self.objects = dict(objects or {})
         self.puts = []
+        self.gets = []
         self.public_read = True
         s3 = self
 
@@ -407,7 +410,11 @@ class _FakeS3:
                 if o is None:
                     raise botocore.exceptions.ClientError({"Error": {"Code": "404"}}, "HeadObject")
                 return {"ContentLength": len(o["Body"]), "ContentType": o["ContentType"],
-                        "ETag": f'"{hashlib.md5(o["Body"]).hexdigest()}"'}
+                        "ETag": f'"{o.get("ETag") or hashlib.md5(o["Body"]).hexdigest()}"'}
+
+            def get_object(self, Bucket, Key):
+                s3.gets.append(Key)
+                return {"Body": io.BytesIO(s3.objects[(Bucket, Key)]["Body"])}
 
         class Public(Client):
             def head_object(self, Bucket, Key):
@@ -423,7 +430,7 @@ class _FakeS3:
     def list_objects(self, bucket, prefix):
         for (b, k), o in sorted(self.objects.items()):
             if b == bucket and k.startswith(prefix):
-                yield k, len(o["Body"]), hashlib.md5(o["Body"]).hexdigest()
+                yield k, len(o["Body"]), o.get("ETag") or hashlib.md5(o["Body"]).hexdigest()
 
 
 def _built(tmp_path, monkeypatch, uncommitted=False):
@@ -488,6 +495,50 @@ def test_an_upload_stops_on_uncommitted_code_or_files_already_at_the_destination
                                      destination="s3://eulp/tmp/package_trial/")
     assert report["problems"] == []
     assert s3.puts and all(k.startswith("tmp/package_trial/") for k in s3.puts)
+
+
+def test_folder_placeholders_of_the_s3_console_do_not_stop_an_upload(tmp_path, monkeypatch):
+    """The S3 console writes an empty object whose key ends in "/" for each folder that is made in it."""
+    out = _built(tmp_path, monkeypatch)
+    placeholders = [OEDI_PREFIX, OEDI_PREFIX + "data/"]
+    s3 = _FakeS3({("oedi-data-lake", k): {"Body": b"", "ContentType": "application/x-directory"}
+                  for k in placeholders})
+    report = release_package.publish(out, store=s3)
+    assert report["problems"] == [] and report["other_objects"] == []
+    assert report["folder_placeholders"] == placeholders
+    report = release_package.publish(out, mode="upload", store=s3)
+    assert report["problems"] == [] and len(s3.puts) == len(report["files"])
+    assert all(("oedi-data-lake", k) in s3.objects for k in placeholders)        # nothing is deleted
+    # An empty file, and a key that ends in "/" but holds data, are still files beside the package.
+    s3.objects[("oedi-data-lake", OEDI_PREFIX + "empty.txt")] = {"Body": b"", "ContentType": "text/plain"}
+    s3.objects[("oedi-data-lake", OEDI_PREFIX + "odd/")] = {"Body": b"data", "ContentType": "text/plain"}
+    report = release_package.publish(out, store=s3)
+    assert report["other_objects"] == [OEDI_PREFIX + "empty.txt", OEDI_PREFIX + "odd/"]
+    assert report["folder_placeholders"] == placeholders
+    assert len(report["problems"]) == 1 and "holds 2 file(s)" in report["problems"][0]
+    with pytest.raises(RuntimeError, match="nothing uploaded"):
+        release_package.publish(out, mode="upload", store=s3)
+
+
+def test_a_file_that_was_uploaded_in_parts_is_read_and_compared(tmp_path, monkeypatch):
+    """The S3 console and the AWS CLI write a large file in parts. Its tag is then not the MD5 of its bytes."""
+    out = _built(tmp_path, monkeypatch)
+    s3 = _FakeS3()
+    release_package.publish(out, mode="upload", store=s3)
+    assert release_package.publish(out, mode="verify", store=s3)["problems"] == [] and s3.gets == []
+    page = s3.objects[("oedi-data-lake", OEDI_PREFIX + "comparison_dashboard.html")]
+    readme = s3.objects[("oedi-data-lake", OEDI_PREFIX + "README.md")]
+    page["ETag"] = readme["ETag"] = "0123456789abcdef0123456789abcdef-2"
+    states = {f["path"]: f["state"] for f in release_package.publish(out, store=s3)["files"]}
+    assert set(states.values()) == {"same"}
+    assert sorted(s3.gets) == [OEDI_PREFIX + "README.md", OEDI_PREFIX + "comparison_dashboard.html"]
+    assert release_package.publish(out, mode="verify", store=s3)["problems"] == []
+    # The same number of bytes, but not the same bytes.
+    readme["Body"] = readme["Body"][:-1] + (b"?" if readme["Body"][-1:] != b"?" else b"!")
+    states = {f["path"]: f["state"] for f in release_package.publish(out, store=s3)["files"]}
+    assert states.pop("README.md") == "replaced" and set(states.values()) == {"same"}
+    assert (release_package.publish(out, mode="verify", store=s3)["problems"]
+            == ["README.md differs from the file in the folder"])
 
 
 def test_verify_reads_the_published_files_as_a_reader_does(tmp_path, monkeypatch):

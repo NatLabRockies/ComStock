@@ -575,14 +575,18 @@ page describes exactly the published data.
    It changes nothing.
 6. Upload, with the release owner's go: `PUBLISH = 'upload'`. It does the plan's checks and stops on any
    problem: a file changed after the build, a file the build did not write, code with uncommitted
-   changes, or files at the destination that the package does not have. It writes each file with the
+   changes, or files at the destination that the package does not have. An empty folder placeholder,
+   which the S3 console writes for each folder that is made in it, is not such a file: the plan lists
+   it, and it stops nothing. It writes each file with the
    content type a browser needs to open it (`text/html` for the page, where boto3's `upload_file` sends
    `binary/octet-stream`) and with an MD5 that S3 checks, `provenance.json` last. Then it verifies. It
    deletes nothing. The keys must be allowed to write to the OEDI bucket; the model upload uses the
    buildstock machine keys on Kestrel for that ("AWS credentials").
 7. Verify: `PUBLISH = 'verify'` compares the files on OEDI with the folder at any time. It reads them
    anonymously, as a reader does: each file must be there, be the same, have the right content type and
-   be readable by anyone.
+   be readable by anyone. A file that another tool uploaded in parts (the S3 console and the AWS CLI do
+   that for a large file) has no MD5 on S3, so the plan and the verification read it and compare its
+   bytes.
 8. Tag the release at the commit in `provenance.json`, or at a later commit.
 
 `release_package.publish(folder, mode, destination=...)` is the same step from Python. `destination`
