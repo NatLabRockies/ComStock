@@ -48,6 +48,15 @@ class ContamInfiltrationReport < OpenStudio::Measure::ReportingMeasure
     end
   end
 
+  # SQLite puts its temporary files in /var/tmp before /tmp. Under `apptainer --contain`,
+  # as buildstockbatch runs on Kestrel, /var/tmp is a 64 MB tmpfs, and sorting an annual
+  # eplusout.sql overflows it ("database or disk is full"). Point it at the working directory.
+  def osm2contam_env(work)
+    configured = ENV['SQLITE_TMPDIR']
+    return {} if configured && !configured.empty?
+    return { 'SQLITE_TMPDIR' => work }
+  end
+
   def python_command
     configured = ENV['OSM2CONTAM_PYTHON']
     return configured if configured && !configured.empty?
@@ -119,7 +128,7 @@ class ContamInfiltrationReport < OpenStudio::Measure::ReportingMeasure
     command = [python_command, '-m', 'osm2contam', 'comstock-reduce', '--prepared', prepared, '--sql', sql_path]
     runner.registerInfo("Running: #{command.join(' ')}")
     begin
-      stdout, stderr, status = Open3.capture3(*command)
+      stdout, stderr, status = Open3.capture3(osm2contam_env(prepared), *command)
     rescue SystemCallError => e
       runner.registerError("could not start #{python_command}: #{e.message}. Set OSM2CONTAM_PYTHON.")
       return false

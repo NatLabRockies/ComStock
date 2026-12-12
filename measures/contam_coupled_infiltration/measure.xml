@@ -3,8 +3,8 @@
   <schema_version>3.1</schema_version>
   <name>contam_coupled_infiltration</name>
   <uid>ede2ed82-f0cf-4781-9746-4300c8a4b519</uid>
-  <version_id>9b1b8174-e581-4676-8a0d-a9d0a001f464</version_id>
-  <version_modified>2026-10-11T19:37:06Z</version_modified>
+  <version_id>0cfe2b65-31aa-4a08-bb93-f15139d2e094</version_id>
+  <version_modified>2026-12-12T00:42:10Z</version_modified>
   <xml_checksum>073AC746</xml_checksum>
   <class_name>ContamCoupledInfiltration</class_name>
   <display_name>CONTAM Coupled Infiltration</display_name>
@@ -37,7 +37,7 @@
     <argument>
       <name>timesteps_per_hour</name>
       <display_name>Timesteps per hour (coupled)</display_name>
-      <description>EnergyPlus timestep and CONTAM synchronization interval in coupled mode. 4 is ComStock's production timestep (900 s); 60 is a 60 s step, CONTAM's minimum. Ignored in attributes mode.</description>
+      <description>EnergyPlus timestep and CONTAM synchronization interval in coupled mode. 60 is a 60 s step, CONTAM's minimum. Ignored in attributes mode.</description>
       <type>Integer</type>
       <required>true</required>
       <model_dependent>false</model_dependent>
@@ -135,7 +135,7 @@
       <filename>measure.rb</filename>
       <filetype>rb</filetype>
       <usage_type>script</usage_type>
-      <checksum>D3E61804</checksum>
+      <checksum>073278D6</checksum>
     </file>
   </files>
 </measure>
