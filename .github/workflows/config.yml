@@ -90,6 +90,8 @@ jobs:
         id: measure-tests
         run: bundle _2.4.10_ exec rake "unit_tests:measure_tests[${{ matrix.group }}]"
 
+      # Failures are reported by the Rake step itself; this only guards against a run in which
+      # no test executed, so a failing job carries one error annotation, not two.
       - name: Check tests actually ran
         if: ${{ !cancelled() && (steps.measure-tests.outcome == 'success' || steps.measure-tests.outcome == 'failure') }}
         run: |
@@ -101,8 +103,6 @@ jobs:
                    for case in ET.parse(report).getroot().iter("testcase")]
           if not any(case.find("skipped") is None for case in cases):
               raise SystemExit("No executed tests in JUnit reports; check Rake worker execution")
-          if any(case.find("failure") is not None or case.find("error") is not None for case in cases):
-              raise SystemExit("JUnit reports contain failures or errors")
           PY
 
       - name: Run helper tests through Rake
