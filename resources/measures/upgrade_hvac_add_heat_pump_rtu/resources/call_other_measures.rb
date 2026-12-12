@@ -94,6 +94,11 @@ def call_roof(model, runner)
   [roof_result, runner]
 end
 
+# TODO: describe what call_windows does.
+#
+# @param model [OpenStudio::Model::Model] OpenStudio model
+# @param runner [OpenStudio::Measure::OSRunner] OpenStudio measure runner
+# @return [TODO] TODO
 def call_windows(model, runner)
   windows_measure_path = File.join(__dir__, '../../upgrade_env_new_aedg_windows/measure.rb')
   unless File.exist?(windows_measure_path)

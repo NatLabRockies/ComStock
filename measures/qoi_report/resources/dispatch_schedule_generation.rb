@@ -40,6 +40,9 @@ require 'openstudio'
 require 'date'
 require 'comstock-typical'
 
+# TODO: describe what cambium_emissions_scenarios does.
+#
+# @return [TODO] TODO
 def cambium_emissions_scenarios
   emissions_scenarios = [
     'AER_95DecarbBy2035',
@@ -67,6 +70,9 @@ def cambium_emissions_scenarios
   return emissions_scenarios
 end
 
+# TODO: describe what grid_regions does.
+#
+# @return [TODO] TODO
 def grid_regions
   grid_regions = [
     'AZNMc',
@@ -896,7 +902,7 @@ def read_emission_factors(model, scenario, year = 2021)
   if [2018, 2019, 2020, 2021].include?(year)
     egrid_co2e_kg_per_mwh = egrid_subregion_hsh[0][:"#{year}"] * lbm_to_kg
   elsif year == 'average'
-    egrid_co2e_kg_per_mwh = (egrid_subregion_hsh[0][:"2018"] + egrid_subregion_hsh[0][:"2019"] + egrid_subregion_hsh[0][:"2020"] + egrid_subregion_hsh[0][:"2021"]) / 4.0 * lbm_to_kg
+    egrid_co2e_kg_per_mwh = (egrid_subregion_hsh[0][:'2018'] + egrid_subregion_hsh[0][:'2019'] + egrid_subregion_hsh[0][:'2020'] + egrid_subregion_hsh[0][:'2021']) / 4.0 * lbm_to_kg
   else
     raise "Unable to find eGRID data for year: #{year}"
   end
@@ -976,6 +982,10 @@ def load_prediction_from_grid_data(model, scenario = 'Load_MidCase_2035')
   return net_load_mwh
 end
 
+# TODO: describe what round_down does.
+#
+# @param number [TODO] TODO
+# @return [TODO] TODO
 def round_down(number)
   number.floor
 end
@@ -1015,6 +1025,9 @@ def find_daily_peak_window(daily_load, peak_len, num_timesteps_in_hr, peak_windo
   return peak_ind
 end
 
+# TODO: describe what seasons does.
+#
+# @return [TODO] TODO
 def seasons
   return {
     'winter' => [-1e9, 55],
@@ -1073,6 +1086,9 @@ def peak_schedule_generation(annual_load, oat, peak_len, num_timesteps_in_hr, pe
   return peak_schedule
 end
 
+# TODO: describe what peak_window_fix_based_on_climate_zone does.
+#
+# @return [TODO] TODO
 def peak_window_fix_based_on_climate_zone
   return {
     '2A' => {
@@ -1190,6 +1206,9 @@ def peak_window_fix_based_on_climate_zone
   }
 end
 
+# TODO: describe what map_cec_to_iecc does.
+#
+# @return [TODO] TODO
 def map_cec_to_iecc
   return {
     1 => '4B',

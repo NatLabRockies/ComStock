@@ -36,6 +36,7 @@
 # OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 # *******************************************************************************
 
+# @todo Describe the OsLib_HelperMethods module.
 module OsLib_HelperMethods
   # populate choice argument from model objects
   def self.populateChoiceArgFromModelObjects(model, modelObject_args_hash, includeBuilding = nil)
@@ -92,11 +93,9 @@ module OsLib_HelperMethods
       end
     end
 
-    if error
-      return false
-    else
-      return result
-    end
+    return false if error
+
+    return result
   end
 
   # check choice argument made from model objects
@@ -205,11 +204,9 @@ module OsLib_HelperMethods
     end
 
     # check for any errors
-    if error
-      return false
-    else
-      return true
-    end
+    return false if error
+
+    return true
   end
 
   # open channel to log info/warning/error messages
@@ -253,6 +250,11 @@ module OsLib_HelperMethods
     @runner.registerInfo("Total Time = #{(Time.new - @start_time).round}sec.")
   end
 
+  # TODO: describe what check_upstream_measure_for_arg does.
+  #
+  # @param runner [OpenStudio::Measure::OSRunner] OpenStudio measure runner
+  # @param arg_name [TODO] TODO
+  # @return [TODO] TODO
   def self.check_upstream_measure_for_arg(runner, arg_name)
     # 2.x methods (currently setup for measure display name but snake_case arg names)
     arg_name_value = {}
@@ -306,10 +308,10 @@ module OsLib_HelperMethods
   def self.neatConvertWithUnitDisplay(double, fromString, toString, digits, unitBefore = false, unitAfter = true, space = true, parentheses = true)
     # convert units
     doubleConverted = OpenStudio.convert(double, fromString, toString)
-    if !doubleConverted.nil?
-      doubleConverted = doubleConverted.get
-    else
+    if doubleConverted.nil?
       puts "Couldn't convert values, check string choices passed in. From: #{fromString}, To: #{toString}"
+    else
+      doubleConverted = doubleConverted.get
     end
 
     # get neat version of converted
@@ -356,10 +358,8 @@ module OsLib_HelperMethods
     objectArray.each do |object|
       object_LCCs = object.lifeCycleCosts
       object_LCCs.each do |object_LCC|
-        if object_LCC.category == category
-          if onlyYearFromStartZero == false || object_LCC.yearsFromStart == 0
-            counter += object_LCC.totalCost
-          end
+        if object_LCC.category == category && (onlyYearFromStartZero == false || object_LCC.yearsFromStart == 0)
+          counter += object_LCC.totalCost
         end
       end
     end
@@ -374,17 +374,17 @@ module OsLib_HelperMethods
 
     spaceTypeArray.each do |spaceType|
       # get standards building
-      if !spaceType.standardsBuildingType.empty?
-        standardsBuilding = spaceType.standardsBuildingType.get
-      else
+      if spaceType.standardsBuildingType.empty?
         standardsBuilding = nil
+      else
+        standardsBuilding = spaceType.standardsBuildingType.get
       end
 
       # get standards space type
-      if !spaceType.standardsSpaceType.empty?
-        standardsSpaceType = spaceType.standardsSpaceType.get
-      else
+      if spaceType.standardsSpaceType.empty?
         standardsSpaceType = nil
+      else
+        standardsSpaceType = spaceType.standardsSpaceType.get
       end
 
       # populate hash

@@ -15,6 +15,9 @@ require 'time'
 
 # start the measure
 class TimeseriesCSVExport < OpenStudio::Measure::ReportingMeasure
+  # TODO: describe what os does.
+  #
+  # @return [TODO] TODO
   def os
     @os ||= begin
       host_os = RbConfig::CONFIG['host_os']
@@ -48,6 +51,9 @@ class TimeseriesCSVExport < OpenStudio::Measure::ReportingMeasure
     'Exports all available hourly timeseries enduses to csv, and uses them for utility bill calculations.'
   end
 
+  # TODO: describe what fuel_types does.
+  #
+  # @return [TODO] TODO
   def fuel_types
     ['Electricity',
      'ElectricityNet',
@@ -61,6 +67,9 @@ class TimeseriesCSVExport < OpenStudio::Measure::ReportingMeasure
      'Propane']
   end
 
+  # TODO: describe what end_uses does.
+  #
+  # @return [TODO] TODO
   def end_uses
     ['Heating',
      'Cooling',
@@ -79,12 +88,19 @@ class TimeseriesCSVExport < OpenStudio::Measure::ReportingMeasure
      'Facility']
   end
 
+  # TODO: describe what end_use_subcats does.
+  #
+  # @return [TODO] TODO
   def end_use_subcats
     ['ResPublicArea:InteriorEquipment:Electricity',
      'ResPublicArea:InteriorLights:Electricity',
      'Elevators:InteriorEquipment:Electricity']
   end
 
+  # TODO: describe what header_line_edits does.
+  #
+  # @param line [TODO] TODO
+  # @return [TODO] TODO
   def header_line_edits(line)
     new_line = line
     new_line = new_line.gsub('Timestep', '')
@@ -157,6 +173,14 @@ class TimeseriesCSVExport < OpenStudio::Measure::ReportingMeasure
     new_line.gsub('time', 'Time,TimeDST,TimeUTC')
   end
 
+  # TODO: describe what datetime_edits does.
+  #
+  # @param line [TODO] TODO
+  # @param year [TODO] TODO
+  # @param utc_offset_hr_float [TODO] TODO
+  # @param dst_start_datetime [TODO] TODO
+  # @param dst_end_datetime [TODO] TODO
+  # @return [TODO] TODO
   def datetime_edits(line, year, utc_offset_hr_float, dst_start_datetime, dst_end_datetime)
     new_line = "#{year}-#{line.lstrip.gsub('/', '-')}"
     new_line = new_line.gsub('  ', ' ')
@@ -179,9 +203,12 @@ class TimeseriesCSVExport < OpenStudio::Measure::ReportingMeasure
     dt_utc = dt - (utc_offset_hr_float / 24.0)
     dt_utc_str = dt_utc.strftime('%Y-%m-%d %H:%M:%S')
 
-    "#{dt_str},#{dt_dst_str},#{dt_utc_str}," + new_line.split(',')[1..-1].join(',')
+    "#{dt_str},#{dt_dst_str},#{dt_utc_str}," + new_line.split(',')[1..].join(',')
   end
 
+  # TODO: describe what output_vars does.
+  #
+  # @return [TODO] TODO
   def output_vars
     ['Zone Mean Air Temperature',
      'Zone Mean Air Humidity Ratio',
@@ -240,7 +267,7 @@ class TimeseriesCSVExport < OpenStudio::Measure::ReportingMeasure
     end
 
     # add outputs for PV
-    #result << OpenStudio::IdfObject.load("Output:Meter,#{subcat},#{reporting_frequency};").get
+    # result << OpenStudio::IdfObject.load("Output:Meter,#{subcat},#{reporting_frequency};").get
 
     # Request the output for each variable
     if inc_output_variables

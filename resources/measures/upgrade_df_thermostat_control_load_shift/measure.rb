@@ -106,14 +106,31 @@ class DfThermostatControlLoadShift < OpenStudio::Measure::ModelMeasure
     args
   end
 
+  # TODO: describe what day_of_year does.
+  #
+  # @param year [TODO] TODO
+  # @param month [TODO] TODO
+  # @param day [TODO] TODO
+  # @return [TODO] TODO
   def day_of_year(year, month, day)
     (Date.new(year, month, day) - Date.new(year, 1, 1)).to_i + 1
   end
 
+  # TODO: describe what temp_setp_adjust_hourly_based_on_sch does.
+  #
+  # @param peak_sch [TODO] TODO
+  # @param sp_adjustment [TODO] TODO
+  # @return [TODO] TODO
   def temp_setp_adjust_hourly_based_on_sch(peak_sch, sp_adjustment)
     peak_sch.map { |a| sp_adjustment * a }
   end
 
+  # TODO: describe what get_interval_schedule_from_schedule_ruleset does.
+  #
+  # @param model [OpenStudio::Model::Model] OpenStudio model
+  # @param schedule_ruleset [TODO] TODO
+  # @param size [TODO] TODO
+  # @return [TODO] TODO
   def get_interval_schedule_from_schedule_ruleset(model, schedule_ruleset, size)
     # https://github.com/NREL/openstudio-standards/blob/9e6bdf751baedfe73567f532007fefe6656f5abf/lib/openstudio-standards/standards/Standards.ScheduleRuleset.rb#L696
     # https://github.com/NREL/openstudio-standards/blob/8f948207d6af73165a2a8232559804b93d8e50c2/lib/openstudio-standards/schedules/information.rb#L338
@@ -195,6 +212,12 @@ class DfThermostatControlLoadShift < OpenStudio::Measure::ModelMeasure
     values
   end
 
+  # TODO: describe what get_reference_schedule_from_schedule_ruleset does.
+  #
+  # @param model [OpenStudio::Model::Model] OpenStudio model
+  # @param schedule_ruleset [TODO] TODO
+  # @param size [TODO] TODO
+  # @return [TODO] TODO
   def get_reference_schedule_from_schedule_ruleset(model, schedule_ruleset, size)
     yd = model.getYearDescription
     start_date = yd.makeDate(1, 1)
@@ -297,6 +320,13 @@ class DfThermostatControlLoadShift < OpenStudio::Measure::ModelMeasure
     values
   end
 
+  # TODO: describe what assign_clgsch_to_thermostats does.
+  #
+  # @param model [OpenStudio::Model::Model] OpenStudio model
+  # @param applicable_clg_thermostats [TODO] TODO
+  # @param runner [OpenStudio::Measure::OSRunner] OpenStudio measure runner
+  # @param clgsp_adjustment_values [TODO] TODO
+  # @return [TODO] TODO
   def assign_clgsch_to_thermostats(model, applicable_clg_thermostats, runner, clgsp_adjustment_values)
     clg_set_schs = {}
     nts = 0
@@ -372,6 +402,13 @@ class DfThermostatControlLoadShift < OpenStudio::Measure::ModelMeasure
     nts
   end
 
+  # TODO: describe what assign_heatsch_to_thermostats does.
+  #
+  # @param model [OpenStudio::Model::Model] OpenStudio model
+  # @param applicable_htg_thermostats [TODO] TODO
+  # @param runner [OpenStudio::Measure::OSRunner] OpenStudio measure runner
+  # @param heatsp_adjustment_values [TODO] TODO
+  # @return [TODO] TODO
   def assign_heatsch_to_thermostats(model, applicable_htg_thermostats, runner, heatsp_adjustment_values)
     heat_set_schs = {}
     nts = 0
@@ -426,6 +463,12 @@ class DfThermostatControlLoadShift < OpenStudio::Measure::ModelMeasure
     nts
   end
 
+  # TODO: describe what isapplicable_buildingtype does.
+  #
+  # @param model [OpenStudio::Model::Model] OpenStudio model
+  # @param runner [OpenStudio::Measure::OSRunner] OpenStudio measure runner
+  # @param applicable_building_types [TODO] TODO
+  # @return [TODO] TODO
   def isapplicable_buildingtype(model, runner, applicable_building_types)
     model_building_type = nil
     if model.getBuilding.additionalProperties.getFeatureAsString('building_type').is_initialized
@@ -446,6 +489,10 @@ class DfThermostatControlLoadShift < OpenStudio::Measure::ModelMeasure
     end
   end
 
+  # TODO: describe what applicable_thermostats does.
+  #
+  # @param model [OpenStudio::Model::Model] OpenStudio model
+  # @return [TODO] TODO
   def applicable_thermostats(model)
     applicable_clg_thermostats = []
     applicable_htg_thermostats = []
