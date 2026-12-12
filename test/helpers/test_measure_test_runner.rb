@@ -321,7 +321,7 @@ class MeasureTestRunnerTest < Minitest::Test
     File.write('test/helpers/test_helper_fixture.rb', body)
   end
 
-  def test_helper_tests_summarize_passes_and_failures
+  def test_helper_tests_report_failures_in_the_log_only
     original_step_summary = ENV.fetch('GITHUB_STEP_SUMMARY', nil)
     with_test_groups do
       ENV['GITHUB_STEP_SUMMARY'] = File.expand_path('step-summary.md')
@@ -337,19 +337,13 @@ class MeasureTestRunnerTest < Minitest::Test
       _, stderr = capture_io { assert_raises(SystemExit) { Rake::Task['unit_tests:helper_tests'].invoke } }
       assert_includes(stderr, 'Helper test failures (1):')
       assert_includes(stderr, 'FixtureTest#test_helper_failure: helper test failed')
-      summary = File.read('step-summary.md')
-      assert_includes(summary, '## Helper tests passed (1)')
-      assert_includes(summary, "    PASS: test/helpers/test_helper_fixture.rb\n      FixtureTest#test_passes")
-      assert_includes(summary, '## Helper tests failed (1)')
-      assert_includes(summary, 'helper test failed')
-      assert_includes(summary, '## Helper tests skipped (0)')
-      refute_includes(summary, '## Measure tests')
+      refute(File.exist?('step-summary.md'), 'helper tests should write nothing to the step summary')
     end
   ensure
     ENV['GITHUB_STEP_SUMMARY'] = original_step_summary
   end
 
-  def test_helper_tests_report_crash_in_summary
+  def test_helper_tests_report_crash_in_the_log_only
     original_step_summary = ENV.fetch('GITHUB_STEP_SUMMARY', nil)
     with_test_groups do
       ENV['GITHUB_STEP_SUMMARY'] = File.expand_path('step-summary.md')
@@ -357,9 +351,7 @@ class MeasureTestRunnerTest < Minitest::Test
 
       _, stderr = capture_io { assert_raises(SystemExit) { Rake::Task['unit_tests:helper_tests'].invoke } }
       assert_includes(stderr, 'test_helper_fixture.rb (exit 42')
-      summary = File.read('step-summary.md')
-      assert_includes(summary, '## Helper tests passed (0)')
-      assert_includes(summary, 'test_helper_fixture.rb (exit 42')
+      refute(File.exist?('step-summary.md'), 'helper tests should write nothing to the step summary')
     end
   ensure
     ENV['GITHUB_STEP_SUMMARY'] = original_step_summary
@@ -372,10 +364,7 @@ class MeasureTestRunnerTest < Minitest::Test
       write_helper_fixture(passing_test)
 
       capture_io { Rake::Task['unit_tests:helper_tests'].invoke }
-      summary = File.read('step-summary.md')
-      assert_includes(summary, '## Helper tests passed (1)')
-      assert_includes(summary, '## Helper tests failed (0)')
-      refute_includes(summary, 'FAIL:')
+      refute(File.exist?('step-summary.md'), 'helper tests should write nothing to the step summary')
     end
   ensure
     ENV['GITHUB_STEP_SUMMARY'] = original_step_summary

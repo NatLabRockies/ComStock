@@ -107,8 +107,9 @@ def bold_group_names(group_failures)
   end.join("\n\n")
 end
 
-# Runs the test runner's own tests in test/helpers, writes a helper test section to the
-# GitHub step summary, and aborts if any of them failed.
+# Runs the test runner's own tests in test/helpers and aborts if any of them failed. Unlike the
+# measure tests, they write nothing to the GitHub step summary; a failure is reported in the log.
+# The summary is still collected so every discovered helper test is checked to have reported.
 def run_helper_tests(files)
   puts 'Running all helper tests:'
   summary = { passes: {}, failed_count: 0, skipped_count: 0, discovered_counts: [], reported_count: 0, completed: false }
@@ -119,19 +120,6 @@ def run_helper_tests(files)
   end
 
   errors = summary.fetch(:errors, [])
-  step_summary = ENV.fetch('GITHUB_STEP_SUMMARY', nil)
-  if step_summary
-    File.open(step_summary, 'a') do |file|
-      file.puts "\n## Helper tests passed (#{summary[:passes].values.sum(&:length)})\n"
-      summary[:passes].each do |test_file, names|
-        file.puts "\n    PASS: #{test_file}"
-        names.each { |name| file.puts "      #{name}" }
-      end
-      file.puts "\n## Helper tests failed (#{summary[:failed_count]})\n"
-      file.puts "\n#{errors.join("\n\n").gsub(/^/, '    ')}\n" unless errors.empty?
-      file.puts "\n## Helper tests skipped (#{summary[:skipped_count]})\n"
-    end
-  end
   abort "Helper test failures (#{errors.length}):\n#{errors.join("\n\n")}" unless errors.empty?
 end
 
