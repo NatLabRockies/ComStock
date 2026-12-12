@@ -337,6 +337,14 @@ class LoadSummary(EnergyPlusPlugin):
                     f'{component}_{mode}_glob'
                 )
 
+        # The timestep length and zone multipliers are also needed before the first warmup
+        # completes: a model with no design days goes straight into the run period's warmup,
+        # whose timesteps already run the calculations.
+        self.num_ts = self.api.exchange.num_time_steps_in_hour(state)
+        self.sec_per_ts = (60 * 60) / self.num_ts
+        if self.need_to_get_mult_handles:
+            self.get_mult_handles(state)
+
         # set handles flag to false
         self.need_to_get_handles = False
 
