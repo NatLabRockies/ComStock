@@ -4,11 +4,16 @@
 
 import numpy as np
 import pandas as pd
+import pytest
 
-from comstockpostproc.results_dashboard import annual, heating_fuel as hf
+from comstockpostproc.results_dashboard import annual, cbecs_ref, heating_fuel as hf
 from comstockpostproc.results_dashboard.jackknife import grouped_totals_with_ci
+from comstockpostproc.results_dashboard.metrics_def import ALL_KWH_METRICS, BLDG_TYPE_COL, SQFT_COL, VINTAGE_COL
 
 REP = "Unknown Eligibility and Nonresponse Adjusted Replicate Weight {}"
+ELEC_COL = ALL_KWH_METRICS["electricity.total"][0]
+KBTU_PER_KWH = 3.412141633
+EUI_INTERVAL = ["cbecs_eui_se", "cbecs_eui_rse_pct", "cbecs_eui_ci95_low", "cbecs_eui_ci95_high"]
 
 
 def _cbecs(**cols):
@@ -60,6 +65,151 @@ def test_percent_of_the_same_total_added_in_another_order_is_zero_not_rounding_n
     comp = annual.build_comparison(cs, cb, "building_type")
     assert len(comp) == 2 and (comp["metric"] == "sqft").all()
     assert (comp["pct_diff"] == 0.0).all() and not np.signbit(comp["pct_diff"]).any()
+
+
+def _ratio_groups():
+    """Groups for the interval of an intensity. Each building has its own weight in each of the
+    two replicates, so a ratio of two totals changes from one replicate to the other."""
+    df = pd.DataFrame({
+        "grp": ["a", "a", "one", "gone", "gone", "none", "none", "wide", "wide"],
+        "energy": [10.0, 60.0, 5.0, 8.0, 30.0, np.nan, np.nan, 1.0, 100.0],
+        "area": [100.0, 200.0, 50.0, 80.0, 100.0, 70.0, 30.0, 100.0, 100.0],
+        "propane": [np.nan] * 9,
+        REP.format(1): [2.0, 1.0, 2.0, 0.0, 0.0, 2.0, 1.0, 2.0, 0.1],
+        REP.format(2): [1.0, 2.0, 1.0, 1.0, 2.0, 1.0, 2.0, 0.1, 2.0]})
+    df["weight"] = 1.0
+    return df
+
+
+def test_an_intensity_has_the_jackknife_interval_of_its_ratio():
+    """Energy over floor area, calculated again with each replicate weight (kappa is 1/2 here)."""
+    df = _ratio_groups()
+    r = grouped_totals_with_ci(df, ["area", "energy", "propane"], by="grp", ratio_to="area")
+    r = r.set_index(["grp", "metric_col"])
+    a = r.loc[("a", "energy")]
+    ratio = 70.0 / 300.0
+    se = np.sqrt(0.5 * ((80.0 / 400.0 - ratio) ** 2 + (130.0 / 500.0 - ratio) ** 2))
+    assert a["ratio"] == pytest.approx(ratio, rel=1e-12)
+    assert a["ratio_se"] == pytest.approx(se, rel=1e-12)
+    assert a["ratio_rse_pct"] == pytest.approx(100.0 * se / ratio, rel=1e-12)
+    assert a["ratio_ci95_low"] == pytest.approx(ratio - 1.96 * se, rel=1e-12)
+    assert a["ratio_ci95_high"] == pytest.approx(ratio + 1.96 * se, rel=1e-12)
+    # It is narrower than the interval of the total, relative to the estimate: part of the
+    # sampling error is in the floor area too, and cancels.
+    assert a["ratio_rse_pct"] < a["rse_pct"]
+    # The lower end is not below 0, as for a total.
+    wide = r.loc[("wide", "energy")]
+    assert wide["ratio"] - 1.96 * wide["ratio_se"] < 0 and wide["ratio_ci95_low"] == 0.0
+    # The totals and their intervals are the ones a call with no ratio gives.
+    plain = grouped_totals_with_ci(df, ["area", "energy", "propane"], by="grp")
+    assert list(plain.columns) == ["grp", "metric_col", "estimate", "se", "rse_pct", "ci95_low", "ci95_high"]
+    pd.testing.assert_frame_equal(r.reset_index()[list(plain.columns)], plain)
+
+
+def test_an_intensity_has_no_interval_where_the_replicates_cannot_give_one():
+    r = grouped_totals_with_ci(_ratio_groups(), ["area", "energy", "propane"], by="grp", ratio_to="area")
+    r = r.set_index(["grp", "metric_col"])
+    interval = ["ratio_se", "ratio_rse_pct", "ratio_ci95_low", "ratio_ci95_high"]
+
+    # One building: its intensity is the same with every replicate weight. Its total has an
+    # interval, because the weight itself changes.
+    one = r.loc[("one", "energy")]
+    assert one["ratio"] == pytest.approx(0.1) and one[interval].isna().all()
+    assert one["se"] > 0 and one["ci95_high"] > one["estimate"]
+
+    # A replicate that gives the group no floor area gives no ratio.
+    gone = r.loc[("gone", "energy")]
+    assert gone["ratio"] == pytest.approx(38.0 / 180.0) and gone[interval].isna().all()
+
+    # No building of the group uses the fuel: an intensity of 0 and no interval, as for the total.
+    none = r.loc[("none", "energy")]
+    assert none["ratio"] == 0.0 and none[interval].isna().all()
+
+    # A column that is not published has no intensity. The floor area has none of itself.
+    for key in (("a", "propane"), ("a", "area")):
+        assert r.loc[key, ["ratio", *interval]].isna().all(), key
+
+
+def _cbecs_buildings():
+    """Five surveyed buildings of three types, in one vintage. SmallOffice and RetailStandalone
+    have the same two buildings; Warehouse has one."""
+    return pd.DataFrame({
+        BLDG_TYPE_COL: ["SmallOffice", "SmallOffice", "Warehouse", "RetailStandalone", "RetailStandalone"],
+        VINTAGE_COL: "1970 to 1979",
+        SQFT_COL: [100.0, 200.0, 50.0, 100.0, 200.0],
+        ELEC_COL: [1000.0, 6000.0, 500.0, 1000.0, 6000.0],
+        "weight": 1.0,
+        REP.format(1): [2.0, 1.0, 2.0, 2.0, 1.0],
+        REP.format(2): [1.0, 2.0, 1.0, 1.0, 2.0]})
+
+
+def test_the_comparison_tests_each_intensity_against_its_own_interval():
+    """In kBtu/ft2, the unit of the EUI columns, and as the last columns of the comparison."""
+    totals, _ = cbecs_ref.aggregate_cbecs(_cbecs_buildings(), "building_type")
+    # ComStock: 25 kWh/ft2 in SmallOffice and Warehouse, 40 kWh/ft2 in RetailStandalone.
+    cs = pd.DataFrame({"category": ["SmallOffice", "Warehouse", "RetailStandalone", "All"],
+                       "sqft": [1000.0, 1000.0, 1000.0, 3000.0],
+                       "electricity.total": [25000.0, 25000.0, 40000.0, 90000.0]})
+    comp = annual.build_comparison(cs, totals, "building_type")
+    assert list(comp.columns[-5:]) == [*EUI_INTERVAL, "within_cbecs_eui_ci95"]
+    row = comp.set_index(["category", "metric"])
+
+    # SmallOffice: 7,000 kWh on 300 ft2. The replicates give 8,000 / 400 and 13,000 / 500.
+    ratio = 7000.0 / 300.0
+    se = np.sqrt(0.5 * ((8000.0 / 400.0 - ratio) ** 2 + (13000.0 / 500.0 - ratio) ** 2))
+    office = row.loc[("SmallOffice", "electricity.total")]
+    assert office["cbecs_eui"] == pytest.approx(ratio * KBTU_PER_KWH, rel=1e-9)
+    assert office["cbecs_eui_se"] == pytest.approx(se * KBTU_PER_KWH, rel=1e-9)
+    assert office["cbecs_eui_rse_pct"] == pytest.approx(100.0 * se / ratio, rel=1e-9)
+    assert office["cbecs_eui_ci95_low"] == pytest.approx((ratio - 1.96 * se) * KBTU_PER_KWH, rel=1e-9)
+    assert office["cbecs_eui_ci95_high"] == pytest.approx((ratio + 1.96 * se) * KBTU_PER_KWH, rel=1e-9)
+    # 25 kWh/ft2 is inside 17.4 to 29.2, and 40 is not. The total has its own test: 25,000 kWh
+    # is outside the interval of the 7,000 kWh total, because ComStock has more floor area.
+    within = comp.set_index(["category", "metric"])[["within_cbecs_ci95", "within_cbecs_eui_ci95"]]
+    assert within.loc[("SmallOffice", "electricity.total")].tolist() == [False, True]
+    assert within.loc[("RetailStandalone", "electricity.total")].tolist() == [False, False]
+
+    # One surveyed building: an intensity and an interval of the total, no interval of the intensity.
+    warehouse = row.loc[("Warehouse", "electricity.total")]
+    assert warehouse["cbecs_eui"] == pytest.approx(10.0 * KBTU_PER_KWH, rel=1e-9)
+    assert pd.notna(warehouse["cbecs_ci95_low"])
+    assert warehouse[EUI_INTERVAL].isna().all() and pd.isna(warehouse["within_cbecs_eui_ci95"])
+    # The floor area has no intensity, so no interval of one.
+    area = row.loc[("SmallOffice", "sqft")]
+    assert area[EUI_INTERVAL].isna().all() and pd.isna(area["within_cbecs_eui_ci95"])
+
+    # CBECS totals made before the interval existed, and no CBECS at all: the same columns,
+    # blank, and every column before them as it is with the interval.
+    old = annual.build_comparison(cs, totals.drop(columns=EUI_INTERVAL), "building_type")
+    assert list(old.columns) == list(comp.columns)
+    assert old[EUI_INTERVAL].isna().all().all() and old["within_cbecs_eui_ci95"].isna().all()
+    pd.testing.assert_frame_equal(old.iloc[:, :-5], comp.iloc[:, :-5])
+    alone = annual.build_comparison(cs, None, "building_type")
+    assert list(alone.columns) == list(comp.columns)
+    assert alone[EUI_INTERVAL].isna().all().all() and alone["within_cbecs_eui_ci95"].isna().all()
+
+
+def test_a_building_type_by_breakdown_cell_has_the_interval_of_its_intensity():
+    pair = cbecs_ref.aggregate_cbecs_pair(_cbecs_buildings(), "vintage")
+    cs = pd.DataFrame({"building_type": ["SmallOffice", "Warehouse"], "category": "1970 to 1979",
+                       "sqft": [1000.0, 1000.0], "electricity.total": [25000.0, 25000.0]})
+    comp = annual.build_pair_comparison(cs, pair, "vintage")
+    assert list(comp.columns[-2:]) == ["cbecs_eui_ci95_low", "cbecs_eui_ci95_high"]
+    row = comp.set_index(["building_type", "category", "metric"])
+    ratio = 7000.0 / 300.0
+    se = np.sqrt(0.5 * ((8000.0 / 400.0 - ratio) ** 2 + (13000.0 / 500.0 - ratio) ** 2))
+    office = row.loc[("SmallOffice", "1970 to 1979", "electricity.total")]
+    assert office["cbecs_eui"] == pytest.approx(ratio * KBTU_PER_KWH, rel=1e-9)
+    assert office["cbecs_eui_ci95_low"] == pytest.approx((ratio - 1.96 * se) * KBTU_PER_KWH, rel=1e-9)
+    assert office["cbecs_eui_ci95_high"] == pytest.approx((ratio + 1.96 * se) * KBTU_PER_KWH, rel=1e-9)
+    # The cell with one surveyed building, and the floor area rows, have none.
+    for key in (("Warehouse", "1970 to 1979", "electricity.total"), ("SmallOffice", "1970 to 1979", "sqft")):
+        assert row.loc[key, ["cbecs_eui_ci95_low", "cbecs_eui_ci95_high"]].isna().all(), key
+    assert pd.notna(row.loc[("Warehouse", "1970 to 1979", "electricity.total"), "cbecs_ci95_low"])
+    # No CBECS: the same columns, blank.
+    alone = annual.build_pair_comparison(cs, None, "vintage")
+    assert list(alone.columns) == list(comp.columns)
+    assert alone[["cbecs_eui_ci95_low", "cbecs_eui_ci95_high"]].isna().all().all()
 
 
 def test_multi_fuel_record_splits_its_area_and_counts_district_once():

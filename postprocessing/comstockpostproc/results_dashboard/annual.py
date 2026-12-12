@@ -204,6 +204,37 @@ def _add_derived(long_df: pd.DataFrame, value_col: str) -> pd.DataFrame:
     return pd.concat([long_df, *extra], ignore_index=True)
 
 
+# The CBECS interval of an energy use intensity, from cbecs_ref.aggregate_cbecs.
+# It arrives in kWh/ft2 and leaves in kBtu/ft2, the unit of the EUI columns: the
+# standard error and the two ends of the interval are scaled, the relative
+# standard error is a percentage. Kept as the last columns of a comparison, so
+# the columns before them are in the order they always had.
+EUI_SCALED = ["cbecs_eui_se", "cbecs_eui_ci95_low", "cbecs_eui_ci95_high"]
+EUI_INTERVAL = ["cbecs_eui_se", "cbecs_eui_rse_pct", "cbecs_eui_ci95_low", "cbecs_eui_ci95_high"]
+KWH_PER_FT2_TO_KBTU_PER_FT2 = KWH_TO_TBTU * 1e9
+
+
+def _within(value: pd.Series, low: pd.Series, high: pd.Series) -> pd.Series:
+    """True where value is inside [low, high]; missing where there is no interval or no value."""
+    inside = ((value >= low) & (value <= high)).astype("boolean")
+    inside[low.isna() | high.isna() | value.isna()] = pd.NA
+    return inside
+
+
+def _eui_interval_last(comp: pd.DataFrame, cols: list[str]) -> pd.DataFrame:
+    """The intensity interval in kBtu/ft2, as the last columns. A CBECS frame
+    without it (no CBECS at all, or one made before it existed) gives blanks."""
+    for c in cols:
+        if c not in comp.columns:
+            comp[c] = np.nan
+    scaled = [c for c in cols if c in EUI_SCALED]
+    comp[scaled] = comp[scaled] * KWH_PER_FT2_TO_KBTU_PER_FT2
+    # An intensity that is blank has no interval: the floor area row, and a metric
+    # with no CBECS value (the all-fuel site total is ComStock only).
+    comp.loc[comp["cbecs_eui"].isna(), cols] = np.nan
+    return comp[[c for c in comp.columns if c not in cols] + cols]
+
+
 def build_comparison(
     comstock_agg: pd.DataFrame,
     cbecs_totals: pd.DataFrame | None,
@@ -225,7 +256,8 @@ def build_comparison(
     else:
         cb_long = _add_derived(cbecs_totals[["category", "metric", "cbecs_value"]], "cbecs_value")
         cb_ci = cbecs_totals[["category", "metric", "cbecs_se", "cbecs_rse_pct",
-                              "cbecs_ci95_low", "cbecs_ci95_high"]]
+                              "cbecs_ci95_low", "cbecs_ci95_high",
+                              *(c for c in EUI_INTERVAL if c in cbecs_totals.columns)]]
         comp = cs_long.merge(cb_long.merge(cb_ci, on=["category", "metric"], how="left"),
                              on=["category", "metric"], how="outer")
 
@@ -264,6 +296,13 @@ def build_comparison(
         & (comp["comstock_value"] <= comp["cbecs_ci95_high"])
     ).astype("boolean")
     comp.loc[comp["cbecs_ci95_low"].isna() | comp["comstock_value"].isna(), "within_cbecs_ci95"] = pd.NA
+
+    # The same test on the intensities, each side on its own floor area. It is the
+    # stricter one where the floor areas agree: the interval of an intensity is
+    # usually narrower than the interval of its total.
+    comp = _eui_interval_last(comp, EUI_INTERVAL)
+    comp["within_cbecs_eui_ci95"] = _within(
+        comp["comstock_eui"], comp["cbecs_eui_ci95_low"], comp["cbecs_eui_ci95_high"])
 
     order = ORDERED_CATEGORIES.get(dim)
     if order:
@@ -321,6 +360,7 @@ def build_pair_comparison(cs_agg: pd.DataFrame, cbecs_pair: pd.DataFrame | None,
             energy & area.notna() & (area > 0), comp[f"{side}_value"] * 1e9 / area, np.nan)
     comp["eui_pct_diff"] = _pct_of(comp["comstock_eui"], comp["cbecs_eui"])
     comp["pct_diff"] = _pct_of(comp["comstock_value"], comp["cbecs_value"])
+    comp = _eui_interval_last(comp, ["cbecs_eui_ci95_low", "cbecs_eui_ci95_high"])
 
     order = ORDERED_CATEGORIES.get(dim)
     if order:

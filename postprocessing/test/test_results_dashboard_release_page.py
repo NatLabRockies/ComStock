@@ -15,6 +15,7 @@ import hashlib
 import io
 import json
 import re
+from pathlib import Path
 
 import botocore.exceptions
 import pandas as pd
@@ -378,6 +379,165 @@ def test_the_release_package_publishes_what_the_page_shows_and_documents_it(tmp_
     # The percentile rule, so that a reader can calculate the same percentiles and
     # knows why some natural gas percentiles are exactly 0.
     assert "Buildings with the same EUI are sorted heaviest first" in readme
+    # This assessment has no interval of the CBECS intensities (it was made before they
+    # existed): the columns are left out, not published blank, and the README does not name them.
+    assert not [c for c in written["annual_vs_cbecs.csv"].columns if c.startswith(("cbecs_eui_", "within_cbecs_eui"))]
+    assert "EUI confidence intervals" not in readme
+
+
+EUI_INTERVAL_COLUMNS = ["cbecs_eui_standard_error", "cbecs_eui_rse_pct", "cbecs_eui_ci95_low",
+                        "cbecs_eui_ci95_high", "within_cbecs_eui_ci95"]
+
+
+def _with_eui_intervals(tmp_path):
+    """_with_data, with the interval of each CBECS intensity as the annual leg now writes it."""
+    assess = _with_data(tmp_path)
+    m = assess / "metrics"
+    one = pd.read_csv(m / "annual_vs_cbecs_by_building_type.csv")
+    energy = one["metric"] == "electricity.total"
+    one["cbecs_eui_se"] = [1.5 if e else float("nan") for e in energy]
+    one["cbecs_eui_rse_pct"] = [3.125 if e else float("nan") for e in energy]
+    one["cbecs_eui_ci95_low"] = [45.06 if e else float("nan") for e in energy]
+    one["cbecs_eui_ci95_high"] = [50.94 if e else float("nan") for e in energy]
+    one["within_cbecs_eui_ci95"] = pd.array([True if e else pd.NA for e in energy], dtype="boolean")
+    one.to_csv(m / "annual_vs_cbecs_by_building_type.csv", index=False)
+    pd.DataFrame([
+        dict(run="r1_2026", building_type="LargeOffice", category="Pacific", metric="electricity.total",
+             comstock_value=2.1, cbecs_value=2.0, cbecs_ci95_low=1.5, cbecs_ci95_high=2.5,
+             dimension="building_type_x_census_division", comstock_eui=50.0, cbecs_eui=48.0,
+             eui_pct_diff=4.2, pct_diff=5.0, cbecs_eui_ci95_low=40.0, cbecs_eui_ci95_high=56.0),
+        dict(run="r1_2026", building_type="LargeOffice", category="Pacific", metric="sqft",
+             comstock_value=4e7, cbecs_value=4e7, cbecs_ci95_low=3e7, cbecs_ci95_high=5e7,
+             dimension="building_type_x_census_division", pct_diff=0.0),
+    ]).to_csv(m / "annual_vs_cbecs_by_building_type_and_census_division.csv", index=False)
+    return assess
+
+
+def test_the_package_publishes_the_interval_of_each_cbecs_intensity(tmp_path):
+    out = release_package.build(_with_eui_intervals(tmp_path), tmp_path / "comparison_plots")
+    annual = pd.read_csv(out / "data" / "annual_vs_cbecs.csv")
+    # After the EUI columns that were there, which keep their names and their order.
+    at = list(annual.columns).index("eui_pct_difference")
+    assert list(annual.columns[at + 1:]) == EUI_INTERVAL_COLUMNS
+    row = annual.set_index("metric")
+    assert row.loc["electricity.total", EUI_INTERVAL_COLUMNS].tolist() == [1.5, 3.125, 45.06, 50.94, True]
+    assert row.loc["sqft", EUI_INTERVAL_COLUMNS].isna().all()
+
+    pair = pd.read_csv(out / "data" / "annual_vs_cbecs_by_building_type_and_breakdown.csv")
+    assert list(pair.columns[-2:]) == ["cbecs_eui_ci95_low", "cbecs_eui_ci95_high"]
+    pair = pair.set_index("metric")
+    assert pair.loc["electricity.total", ["cbecs_eui_ci95_low", "cbecs_eui_ci95_high"]].tolist() == [40.0, 56.0]
+    assert pair.loc["sqft", ["cbecs_eui_ci95_low", "cbecs_eui_ci95_high"]].isna().all()
+
+    # The dictionary has each new column once for each file, with its unit.
+    dic = pd.read_csv(out / "data_dictionary.tsv", sep="\t", keep_default_na=False)
+    for name in ("annual_vs_cbecs.csv", "annual_vs_cbecs_by_building_type_and_breakdown.csv"):
+        described = dic.loc[dic["field_location"] == f"data/{name}", "field_name"]
+        assert list(described) == list(pd.read_csv(out / "data" / name).columns), name
+    units = dic[dic["field_location"] == "data/annual_vs_cbecs.csv"].set_index("field_name")["units"]
+    assert units[EUI_INTERVAL_COLUMNS].tolist() == ["kBtu/ft2", "%", "kBtu/ft2", "kBtu/ft2", ""]
+
+    readme = (out / "README.md").read_text(encoding="utf-8")
+    assert "**EUI confidence intervals.**" in readme and "`within_cbecs_eui_ci95`" in readme
+    # The page has the interval too: its whiskers on the intensities are the published columns.
+    payload, _, _ = _page(out / "comparison_dashboard.html")
+    drawn = next(r for r in payload["byDim"]["building_type"] if r["metric"] == "electricity.total")
+    assert (drawn["cbecs_eui_ci95_low"], drawn["cbecs_eui_ci95_high"]) == (45.06, 50.94)
+    cell = next(r for r in payload["byPair"]["census_division"] if r["metric"] == "electricity.total")
+    assert (cell["cbecs_eui_ci95_low"], cell["cbecs_eui_ci95_high"]) == (40.0, 56.0)
+
+
+def test_the_whiskers_have_a_key_and_show_on_the_intensities(tmp_path):
+    """The key of the CBECS whisker is in the legends of the tabs that draw the bars, and the
+    page has one wording for it. The intensities are no longer drawn without whiskers."""
+    assess = _assessment(tmp_path, ["r3_2025", "r1_2026"])
+    for release in (True, False):
+        script = dashboard.build(assess, tmp_path / f"page_{release}.html", release=release).read_text(
+            encoding="utf-8")
+        assert script.count('CI_LABEL="CBECS 95% confidence interval"') == 1
+        # In the legend of the Annual tab and in the legend of the Overview's bars.
+        assert script.count("${ciKey()}") == 2
+        assert script.count("${typeBarsLegend()}") == 2
+        # An interval is read for the total or for the intensity that the bars show.
+        assert script.count("[ciLow, ciHigh]=cbecsInterval(m, mode, scale);") == 2
+        for old in ("whiskers show on totals only", 'if(mode==="total"){ ciLow=', "interval, on totals."):
+            assert old not in script, old
+
+
+def test_the_overview_cards_test_the_total_and_the_intensity(tmp_path):
+    """A national card gives the test of the total and the test of the intensity, and the page
+    and the README say which interval to use where ComStock has the CBECS floor area by design."""
+    assess = _with_eui_intervals(tmp_path)
+    m = assess / "metrics"
+    one = pd.read_csv(m / "annual_vs_cbecs_by_building_type.csv")
+    national = one["category"] == "All"
+    # Inside the interval of the total, outside the interval of the intensity.
+    one.loc[national & (one["metric"] == "electricity.total"), "within_cbecs_eui_ci95"] = False
+    # The floor area of a building type is the CBECS floor area, as the national floor area is.
+    office = one[national & (one["metric"] == "sqft")].assign(category="LargeOffice")
+    pd.concat([one, office], ignore_index=True).to_csv(m / "annual_vs_cbecs_by_building_type.csv", index=False)
+
+    out = release_package.build(assess, tmp_path / "comparison_plots")
+    payload, _, _ = _page(out / "comparison_dashboard.html")
+    card = next(r for r in payload["byDim"]["building_type"]
+                if r["category"] == "All" and r["metric"] == "electricity.total")
+    assert (card["within_cbecs_ci95"], card["within_cbecs_eui_ci95"]) == (True, False)
+    area = next(r for r in payload["byDim"]["building_type"] if r["category"] == "All" and r["metric"] == "sqft")
+    assert area["within_cbecs_eui_ci95"] is None        # no intensity: the card has the total's test alone
+
+    page = (out / "comparison_dashboard.html").read_text(encoding="utf-8")
+    assert 'r.within_cbecs_eui_ci95===true||r.within_cbecs_eui_ci95===false' in page
+    assert '${c.euiTested?"total: ":""}${verdict(c.outside,c.tested)}' in page
+    assert "${verdict(c.euiOutside,true)}" in page
+    assert "totals and ${nEuiOut} of" in page and "To test a difference, use the" in page
+    # The reason is in the floor-area note of the page and of the README, in the same words.
+    reason = "that error changes the ComStock total and the CBECS total together."
+    assert reason in " ".join(page.split())
+    readme = " ".join((out / "README.md").read_text(encoding="utf-8").split())
+    assert ("therefore a difference in energy intensity. To test such a difference, use the confidence "
+            "interval of the intensity (`within_cbecs_eui_ci95`).") in readme
+    assert reason in readme
+
+    # An assessment that predates the interval of the intensity: the README does not name a test.
+    old = tmp_path / "old"
+    old.mkdir()
+    before = _with_data(old)
+    one = pd.read_csv(before / "metrics" / "annual_vs_cbecs_by_building_type.csv")
+    office = one[(one["category"] == "All") & (one["metric"] == "sqft")].assign(category="LargeOffice")
+    pd.concat([one, office], ignore_index=True).to_csv(
+        before / "metrics" / "annual_vs_cbecs_by_building_type.csv", index=False)
+    readme = (release_package.build(before, old / "comparison_plots") / "README.md").read_text(encoding="utf-8")
+    assert "By design, ComStock 2026 R1 has the same floor area as CBECS" in readme
+    assert "To test such a difference" not in readme and reason not in readme
+
+
+def test_the_release_page_says_where_its_code_is(tmp_path, monkeypatch):
+    out = _built(tmp_path, monkeypatch)
+    payload, _, _ = _page(out / "comparison_dashboard.html")
+    assert payload["code"] == {"repository": "https://github.com/NatLabRockies/ComStock",
+                               "folder": "postprocessing/comstockpostproc/results_dashboard",
+                               "commit": "0123456789abcdef", "uncommitted_changes": False}
+    # The same commit as provenance.json, whose `code` entry has the keys it always had.
+    prov = json.loads((out / "provenance.json").read_text(encoding="utf-8"))
+    assert list(prov["code"]) == ["repository", "commit", "uncommitted_changes", "comstockpostproc_version",
+                                  "results_dashboard_version"]
+    assert prov["code"]["commit"] == payload["code"]["commit"]
+    assert prov["code"]["repository"] == payload["code"]["repository"]
+    # The folder that the page names is the folder this code is in.
+    here = Path(release_package.__file__).resolve().parent
+    assert release_package.CODE_FOLDER.split("/")[-2:] == [here.parent.name, here.name]
+    readme = (out / "README.md").read_text(encoding="utf-8")
+    assert f"{release_package.REPOSITORY}, in `{release_package.CODE_FOLDER}`" in readme
+    # The About tab makes its links from these values. The page loads nothing from another site.
+    page = (out / "comparison_dashboard.html").read_text(encoding="utf-8")
+    assert "<tr><td>Code</td>" in page and "${repo}/tree/${sha}/${code.folder}" in page
+    assert not re.search(r"<(script|img|iframe)[^>]+src=[\"']?https?:", page)
+    assert not re.search(r"<link[^>]+href=[\"']?https?:", page) and "@import" not in page
+    # A page that is not the release page has no code entry.
+    (tmp_path / "standard").mkdir()
+    standard, _, _ = _page(dashboard.build(_assessment(tmp_path / "standard", ["r3_2025", "r1_2026"]),
+                                           tmp_path / "standard.html"))
+    assert "code" not in standard
 
 
 # ---------------------------------------------------------------------------

@@ -867,7 +867,8 @@ def _release_text(payload: dict) -> tuple[str, str]:
     return heading, sub
 
 
-def build(assess: Path, out: Path, release: bool = False, name_ami_regions: bool = True) -> Path:
+def build(assess: Path, out: Path, release: bool = False, name_ami_regions: bool = True,
+          code: dict | None = None) -> Path:
     """Write the page for one assessment directory and return its path.
 
     release=True writes the release comparison page (release_package.build puts
@@ -878,10 +879,16 @@ def build(assess: Path, out: Path, release: bool = False, name_ami_regions: bool
     two references can and cannot show and where they come from, in place of
     Coverage. Its AMI regions go by their utility or city and states ("Pepco
     (DC, MD)"), or by their states alone when not name_ami_regions.
+
+    code is where the code that made the page is, for the About tab of the
+    release page: its repository, its folder in it and the commit
+    (release_package.build gives the values it writes to provenance.json).
     """
     payload = build_payload(assess)
     if release:
         payload = _release_payload(payload, name_ami_regions=name_ami_regions)
+        if code:
+            payload["code"] = {k: code.get(k) for k in ("repository", "folder", "commit", "uncommitted_changes")}
     # Labels are driver-supplied, not user input, but they land in HTML: a run
     # name with '<' in it must read as a name, not as markup. The JS side
     # escapes the same labels where it builds innerHTML (esc(), runLabel).

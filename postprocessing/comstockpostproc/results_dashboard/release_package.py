@@ -64,6 +64,11 @@ PAGE_NAME = "comparison_dashboard.html"
 # False names them by their states alone, for a publication that may not name the
 # utilities whose meters were shared.
 NAME_AMI_REGIONS = True
+# Where the code that makes the package is: the public repository, and this
+# module's folder in it. The page's About tab, README.md and provenance.json
+# name them, with the commit of the build (_code).
+REPOSITORY = "https://github.com/NatLabRockies/ComStock"
+CODE_FOLDER = "postprocessing/comstockpostproc/results_dashboard"
 
 SNAKE_TO_TYPE = {v: k for k, v in BLDG_TYPE_TO_SNAKE.items()}
 CBECS = "CBECS 2018"
@@ -313,6 +318,20 @@ EUI = (
     Col("cbecs_eui", "cbecs_eui", "float", "kBtu/ft2", "CBECS energy use intensity."),
     Col("eui_pct_difference", "eui_pct_diff", "float", "%", "100 x (ComStock EUI - CBECS EUI) / CBECS EUI."),
 )
+# The interval of the CBECS intensity. Left out of a package made from an assessment
+# that does not have it (one made before these columns existed).
+NO_EUI_CI = ("Blank where the EUI is blank or zero, and where the replicate weights cannot give an interval: "
+             "a replicate weight gives the group no floor area, or every replicate weight gives the same "
+             "EUI. A group that has one surveyed building is such a group.")
+EUI_CI = (
+    Col("cbecs_eui_ci95_low", "cbecs_eui_ci95_low", "float", "kBtu/ft2",
+        "Lower end of the 95% confidence interval of the CBECS EUI: cbecs_eui minus 1.96 standard errors, "
+        "and not below 0. The EUI is a ratio, energy over floor area. Its standard error comes from the "
+        "ratio calculated again with each of EIA's replicate weights. " + NO_EUI_CI, optional=True),
+    Col("cbecs_eui_ci95_high", "cbecs_eui_ci95_high", "float", "kBtu/ft2",
+        "Upper end of the 95% confidence interval of the CBECS EUI: cbecs_eui plus 1.96 standard errors. "
+        "Blank where cbecs_eui_ci95_low is blank.", optional=True),
+)
 QUANTILES = (
     Col("p05", "p05", "float", "kBtu/ft2", "5th percentile of the buildings' annual EUI."),
     Col("p25", "p25", "float", "kBtu/ft2", "25th percentile."),
@@ -373,7 +392,15 @@ FILES = (
          *CBECS_CI, *DIFFS,
          Col("within_cbecs_ci95", "within_cbecs_ci95", "boolean", "",
              "True where the ComStock value is inside the CBECS 95% confidence interval."),
-         *EUI)),
+         *EUI,
+         Col("cbecs_eui_standard_error", "cbecs_eui_se", "float", "kBtu/ft2",
+             "Standard error of the CBECS EUI, from EIA's replicate weights. " + NO_EUI_CI, optional=True),
+         Col("cbecs_eui_rse_pct", "cbecs_eui_rse_pct", "float", "%", "Relative standard error of the CBECS "
+             "EUI: 100 x cbecs_eui_standard_error / cbecs_eui.", optional=True),
+         *EUI_CI,
+         Col("within_cbecs_eui_ci95", "within_cbecs_eui_ci95", "boolean", "",
+             "True where the ComStock EUI is inside the 95% confidence interval of the CBECS EUI. Blank "
+             "where there is no interval.", optional=True))),
     DataFile(
         "annual_vs_cbecs_by_building_type_and_breakdown.csv",
         "The same, for each building type within each census division, vintage and floor-area bin",
@@ -383,7 +410,7 @@ FILES = (
          Col("breakdown", lambda df, ctx: df["dimension"].str.replace("^building_type_x_", "", regex=True),
              "string", "", "What each building type is divided by: census_division, vintage or size_bin "
              "(floor area).", enum=True),
-         CATEGORY, *ANNUAL, *CBECS_CI, *DIFFS, *EUI)),
+         CATEGORY, *ANNUAL, *CBECS_CI, *DIFFS, *EUI, *EUI_CI)),
     DataFile(
         "eui_distributions.csv",
         "Distribution of building energy use intensity: percentiles by breakdown",
@@ -582,6 +609,14 @@ def _git_state() -> dict:
         return {"commit": None, "uncommitted_changes": None}
 
 
+def _code() -> dict:
+    """The code behind a package: the repository, the commit and the versions.
+    Read once for a build, so the page and provenance.json name the same commit."""
+    return {"repository": REPOSITORY, **_git_state(),
+            "comstockpostproc_version": COMSTOCKPOSTPROC_VERSION,
+            "results_dashboard_version": DASHBOARD_VERSION}
+
+
 def _sha256(path: Path) -> str:
     h = hashlib.sha256()
     with path.open("rb") as fh:
@@ -647,9 +682,17 @@ def _floor_area_text(annual: pd.DataFrame | None, primary: str) -> str:
     if nat.empty:
         return ""
     if not typ.empty and max(abs(nat.iloc[0]), typ.abs().max()) < 0.5:
+        # The survey error of the floor area is then in the two totals alike. It is in the interval
+        # of a total, and it cannot make the totals differ: the interval of the EUI is the one to
+        # test a difference with. Said only where the assessment has that interval.
+        test = ("To test such a difference, use the confidence interval of the intensity "
+                "(`within_cbecs_eui_ci95`). The interval of a total also includes the survey error of the "
+                "floor area, and that error changes the ComStock total and the CBECS total together. "
+                if "cbecs_eui_ci95_low" in annual.columns else "")
         return (f"By design, ComStock {primary} has the same floor area as CBECS for each building type. Its "
                 "weights are scaled to the CBECS floor area of each building type. A difference in the total "
-                "energy of a building type is therefore a difference in energy intensity. In the other "
+                "energy of a building type, or of the whole stock, is therefore a difference in energy "
+                f"intensity. {test}In the other "
                 "breakdowns, such as vintage or census division, the floor area can differ. For those "
                 "breakdowns, compare the intensity as well as the totals.")
     n = nat.iloc[0]
@@ -690,6 +733,14 @@ def _readme(ctx: _Context, written: dict, published: list[dict], named: bool) ->
           "Energy use intensity (EUI) is in kBtu/ft2 per year.",
           "- **CBECS confidence intervals** (95%) come from the replicate weights that EIA supplies. A "
           "ComStock value inside the interval agrees with the survey within the precision of the survey.",
+          *(["- **EUI confidence intervals.** A CBECS EUI has its own interval (`cbecs_eui_ci95_low`, "
+             "`cbecs_eui_ci95_high`). The EUI is energy over floor area, and it is calculated again with "
+             "each replicate weight, as each total is. This interval is usually narrower than the interval "
+             "of the total: a sample that has more floor area also has more energy, so part of the "
+             "sampling error cancels in the ratio. A ComStock value can therefore be inside the interval "
+             "of the total and outside the interval of the EUI (`within_cbecs_ci95`, "
+             "`within_cbecs_eui_ci95`). A group that has one surveyed building has no EUI interval."]
+            if annual is not None and "cbecs_eui_ci95_low" in annual.columns else []),
           "- **CBECS end uses** are EIA model estimates, not measurements (`cbecs_value_type`). The CBECS "
           "fuel totals come mainly from billing records. Use an end-use difference to find where to "
           "investigate. It is not a measured target that ComStock must match.",
@@ -781,7 +832,8 @@ def _readme(ctx: _Context, written: dict, published: list[dict], named: bool) ->
         L.append(f"{i}. {ref} {url}")
     L += ["", "## Provenance", "",
           f"Made with ComStock's postprocessing (comstockpostproc {COMSTOCKPOSTPROC_VERSION}) from the "
-          f"assessment of {ctx.manifest.get('created', '')[:10]}. `provenance.json` gives the code commit, the "
+          f"assessment of {ctx.manifest.get('created', '')[:10]}. The code is in the ComStock repository on "
+          f"GitHub, {REPOSITORY}, in `{CODE_FOLDER}`. `provenance.json` gives the code commit, the "
           "tables read, and a SHA-256 checksum for each file.", ""]
     return "\n".join(L)
 
@@ -809,7 +861,9 @@ def build(assess: Path, out_dir: Path, name_ami_regions: bool = NAME_AMI_REGIONS
     ctx = _Context(assess, name_ami_regions)
     data = out_dir / "data"
     data.mkdir(parents=True, exist_ok=True)
-    page = dashboard.build(assess, out_dir / PAGE_NAME, release=True, name_ami_regions=name_ami_regions)
+    code = _code()
+    page = dashboard.build(assess, out_dir / PAGE_NAME, release=True, name_ami_regions=name_ami_regions,
+                           code={**code, "folder": CODE_FOLDER})
 
     written = {}
     for f in FILES:
@@ -842,9 +896,7 @@ def build(assess: Path, out_dir: Path, name_ami_regions: bool = NAME_AMI_REGIONS
         # results cached on the machine that built it. None: an older assessment.
         "assessment_fresh_queries": ctx.manifest.get("fresh_queries"),
         "publish_folder": PUBLISH_FOLDER,
-        "code": {"repository": "https://github.com/NatLabRockies/ComStock", **_git_state(),
-                 "comstockpostproc_version": COMSTOCKPOSTPROC_VERSION,
-                 "results_dashboard_version": DASHBOARD_VERSION},
+        "code": code,
         "releases": published,
         "references": {"cbecs": "EIA 2018 CBECS public-use microdata",
                        "ami": {"regions": [ctx.regions[k] for k in ctx.compared],

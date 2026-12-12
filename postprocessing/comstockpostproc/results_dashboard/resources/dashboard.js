@@ -346,6 +346,9 @@ function groupedBar(host, rows, series, opts={}){
                         transform:`rotate(-90 12 ${padT+plotH/2})`});
   yl.textContent = opts.yLabel||"TBtu"; svg.appendChild(yl);
 
+  // The series that has the interval (the CBECS bars), and the rows that have one to draw.
+  const ciIdx = series.findIndex(s=>s.ci);
+  const hasWhisker = r => r.ciLow!==null&&r.ciLow!==undefined&&!!r.ciHigh;
   rows.forEach((r,i)=>{
     const x0 = padL+i*catSlot+(catSlot-slot)/2;   // centred in its slot
     // Significance dimming: fade groups whose primary-run value sits inside the
@@ -371,8 +374,7 @@ function groupedBar(host, rows, series, opts={}){
       rect.addEventListener("mouseleave", hideTip);
       svg.appendChild(rect);
     });
-    if(r.ciLow!==null&&r.ciLow!==undefined&&r.ciHigh){
-      const ciIdx = series.findIndex(s=>s.ci);
+    if(hasWhisker(r)){
       if(ciIdx>=0){
         const cx = x0+ciIdx*(bw+inner)+bw/2;
         const g = el("g",{stroke:"var(--ink-2)","stroke-width":1.5,fill:"none"});
@@ -387,7 +389,10 @@ function groupedBar(host, rows, series, opts={}){
   });
   svg.appendChild(el("line",{x1:padL-6,y1:y(0),x2:width-padR,y2:y(0),class:"zero"}));
   plotFrame(svg, padL, padT, width-padR-padL, H-padT-padB);
-  host.innerHTML=""; attachChart(host, svg, opts.copy);
+  // A chart that draws whiskers has their key in its expanded and its copied legend.
+  const copy = opts.copy && ciIdx>=0 && rows.some(hasWhisker)
+    ? {...opts.copy, legend:(opts.copy.legend||[]).concat([CI_ITEM])} : opts.copy;
+  host.innerHTML=""; attachChart(host, svg, copy);
 }
 
 /* mount a chart with right-aligned Fullscreen + Copy buttons above it */
@@ -457,6 +462,20 @@ const fadedSwatch=color=>`<svg viewBox="0 0 11 11" style="width:11px;height:11px
   aria-hidden="true"><rect x="0.5" y="0.5" width="10" height="10" rx="2" fill="${color}"
   fill-opacity=".35" stroke="${color}" stroke-width="1" stroke-dasharray="3 2"/></svg>`;
 const fadedKey=()=>`<span class="key">${fadedSwatch("var(--ink-2)")}${esc(FADED_LABEL)}</span>`;
+/* The whisker on a CBECS bar is the 95% confidence interval of the survey. Its key is in the
+   legend of every tab that draws those bars (the Overview and Annual vs CBECS), so a reader
+   does not have to find its meaning in the text of another tab. The key is grey, as the
+   whisker is. It is not there when the assessment has no CBECS interval. */
+const CI_LABEL="CBECS 95% confidence interval";
+const CI_ITEM={color:"#4a5157",label:CI_LABEL,ci:true};
+const HAS_CBECS_CI=Object.values(D.byDim||{}).some(rows=>rows.some(r=>isNum(r.cbecs_ci95_low)));
+// The interval of an intensity. An assessment that was made before it existed has none.
+const HAS_EUI_CI=Object.values(D.byDim||{}).some(rows=>rows.some(r=>isNum(r.cbecs_eui_ci95_low)));
+const ciSwatch=color=>`<svg viewBox="0 0 12 13" style="width:12px;height:13px;flex:none"
+  aria-hidden="true"><g stroke="${color}" stroke-width="1.5" fill="none"><line x1="6" y1="1.5"
+  x2="6" y2="11.5"/><line x1="1.5" y1="1.5" x2="10.5" y2="1.5"/><line x1="1.5" y1="11.5"
+  x2="10.5" y2="11.5"/></g></svg>`;
+const ciKey=()=>HAS_CBECS_CI?`<span class="key">${ciSwatch("var(--ink-2)")}${esc(CI_LABEL)}</span>`:"";
 
 /* One legend renderer for the fullscreen overlay and the side rail, taking the
    same items the PNG export already receives — so a chart's on-screen legend,
@@ -471,6 +490,8 @@ function legendHTML(items, opts={}){
       ? dashDotSwatch(col)
       : i.faded
       ? fadedSwatch("var(--ink-2)")
+      : i.ci
+      ? ciSwatch("var(--ink-2)")
       : i.line
       ? `<span style="width:16px;height:0;border-top:${i.dash?"3px dashed":"3px solid"} ${
           col};display:inline-block;flex:none"></span>`
@@ -1220,6 +1241,14 @@ async function copyCharts(charts, cols, title, legendItems){
       r.setAttribute("fill-opacity",.35); r.setAttribute("stroke",it.color);
       r.setAttribute("stroke-width",1); r.setAttribute("stroke-dasharray","3 2");
       out.appendChild(r);
+    } else if(it.ci){
+      // The whisker of a CBECS bar, as ciSwatch draws it on the page.
+      [[x+5,y,x+5,y+11],[x+.5,y,x+9.5,y],[x+.5,y+11,x+9.5,y+11]].forEach(([x1,y1,x2,y2])=>{
+        const l=document.createElementNS(NS,"line");
+        l.setAttribute("x1",x1); l.setAttribute("y1",y1); l.setAttribute("x2",x2); l.setAttribute("y2",y2);
+        l.setAttribute("stroke",it.color); l.setAttribute("stroke-width",1.5);
+        out.appendChild(l);
+      });
     } else {
       const r=document.createElementNS(NS,"rect");
       r.setAttribute("x",x); r.setAttribute("y",y); r.setAttribute("width",11);
@@ -1379,7 +1408,12 @@ function annualLegend(withEnduseHatch=true){
   return `<div class="legend">${swatch(D.cbecsColor,"CBECS 2018")}
     ${withEnduseHatch?`<span class="key"><span class="sw" style="background:repeating-linear-gradient(45deg,${D.cbecsColor},${D.cbecsColor} 2px,transparent 2px,transparent 4px)"></span>${HATCH_LABEL}</span>`:""}
     ${RUNS.map(r=>swatch(r.color,r.label)).join("")}
+    ${ciKey()}
   </div>`;
+}
+/* The legend of the Overview's bars by building type: the datasets, then the whisker. */
+function typeBarsLegend(){
+  return `<div class="legend">${datasetLegendItems().map(i=>swatch(i.color,i.label)).join("")}${ciKey()}</div>`;
 }
 function enduseLegend(withAmi=true){
   // Reversed so the legend reads top-of-stack first, matching the plots in the
@@ -1485,6 +1519,17 @@ function verdictStrip(){
     const p=r.pct_diff;
     const tested=r.within_cbecs_ci95===true||r.within_cbecs_ci95===false;
     const outside=r.within_cbecs_ci95===false;
+    /* The intensity, the total over the floor area, has an interval of its own, and a card
+       gives the two tests. Where ComStock has the CBECS floor area by design, the two
+       differences are one number, and the interval of the total is the wider one for a
+       reason that the two totals share: the survey error of that floor area. A card that
+       gave the total's test alone would then give the test that is easier to pass. The
+       floor area has no intensity, and an assessment that predates the interval of the
+       intensity has none: such a card has the total's test alone, as it had before. */
+    const euiTested=r.within_cbecs_eui_ci95===true||r.within_cbecs_eui_ci95===false;
+    const euiOutside=r.within_cbecs_eui_ci95===false;
+    // Half of the 95% interval, in % of the CBECS value. None where the lower end is cut at 0.
+    const half=rse=>isNum(rse)&&1.96*rse<100 ? 1.96*rse : null;
     let dir=null;
     if(delta){
       const o=((annualBy[SECONDARY.key]||{})["All"]||{})[k];
@@ -1493,11 +1538,26 @@ function verdictStrip(){
         dir = d<-0.5?"better" : d>0.5?"worse" : "same";
       }
     }
-    return {k, label:l, p, tested, outside, dir};
+    return {k, label:l, p, tested, outside, euiTested, euiOutside, pe:r.eui_pct_diff,
+            half:half(r.cbecs_rse_pct), euiHalf:half(r.cbecs_eui_rse_pct), dir};
   }).filter(Boolean);
   if(!cards.length) return "";
   const worst=cards.slice().sort((a,b)=>Math.abs(b.p)-Math.abs(a.p))[0];
   const nOut=cards.filter(c=>c.outside).length;
+  const eui=cards.filter(c=>c.euiTested);
+  const nEuiOut=eui.filter(c=>c.euiOutside).length;
+  // The two counts, and which interval to use where the floor area is the same by design.
+  const counts=eui.length
+    ? `Outside the CBECS 95% confidence interval: ${nOut} of ${cards.length} totals and ${nEuiOut} of
+      ${eui.length} intensities (kBtu/ft²). ${sameFloorAreaAsCbecs()
+        ? `By design, ${runShort(PRIMARY)} has the CBECS floor area. To test a difference, use the
+          interval of the intensity.`
+        : "A total and an intensity each have their own interval."}`
+    : `${nOut} of ${cards.length} metrics ${nOut===1?"is":"are"} outside the CBECS 95%
+      confidence interval.`;
+  const verdict=(out,tested)=>out?"outside CBECS 95% CI":tested?"within CBECS 95% CI":"no CBECS interval";
+  const ciTip=(what,h)=>h===null?""
+    : ` title="CBECS 95% confidence interval of the ${what}: ±${fmt(h,1)}% of the CBECS value"`;
   const nUntested=cards.filter(c=>!c.tested).length;
   const nWorse=cards.filter(c=>c.dir==="worse").length;
   const nBetter=cards.filter(c=>c.dir==="better").length;
@@ -1510,16 +1570,16 @@ function verdictStrip(){
       <span class="badge">national totals, whole stock</span>
       <span class="badge">% of CBECS</span></h2>
     <p class="note" style="margin-top:6px">Largest difference: <b>${esc(worst.label)}</b>,
-    <b>${pct(worst.p)}</b> of CBECS. ${nOut} of ${cards.length} metrics ${nOut===1?"is":"are"} outside the CBECS 95%
-    confidence interval.${nUntested?` ${nUntested} ${nUntested===1?"has":"have"} no interval (†).`:""}
+    <b>${pct(worst.p)}</b> of CBECS. ${counts}${nUntested?` ${nUntested} ${nUntested===1?"has":"have"} no interval (†).`:""}
     ${delta?`Relative to <b>${runShort(SECONDARY.key)}</b>, ${nBetter} moved toward CBECS and
       ${nWorse} moved away.`:""}</p>
     <div class="verdict">${cards.map(c=>`<div class="vcard">
       <div class="vlabel">${esc(c.label)}</div>
       <div class="vval" style="color:${Math.abs(c.p)>=25?"var(--bad)":"var(--ink)"}">${pct(c.p)}${
         c.tested?"":'<span class="ci-na" title="CBECS carries no confidence interval for this metric">†</span>'}</div>
-      <div class="vsub">${c.outside?"outside CBECS 95% CI"
-        :c.tested?"within CBECS 95% CI":"no CBECS interval"}</div>
+      <div class="vsub"${ciTip("total",c.half)}>${c.euiTested?"total: ":""}${verdict(c.outside,c.tested)}</div>
+      ${c.euiTested?`<div class="vsub"${ciTip("intensity",c.euiHalf)}>intensity${
+        isNum(c.pe)&&pct(c.pe)!==pct(c.p)?` ${pct(c.pe)}`:""}: ${verdict(c.euiOutside,true)}</div>`:""}
       ${c.dir?`<div class="vsub">${arrow(c.dir)}</div>`:""}
     </div>`).join("")}</div></div>`;
 }
@@ -1633,7 +1693,7 @@ function renderReleaseOverview(){
   const area=floorAreaText();
   $("#view").innerHTML = verdictStrip() + `<div class="panel"><h2>Annual energy and floor area by
       building type <span class="badge">CBECS 2018 vs ${RUNS.map(r=>runShort(r.key)).join(" vs ")}</span></h2>
-    <div class="legend">${datasetLegendItems().map(i=>swatch(i.color,i.label)).join("")}</div>
+    ${typeBarsLegend()}
     <div><h3>Electricity — TBtu</h3><div id="rvr-elec"></div></div>
     <div style="margin-top:10px"><h3>Natural gas — TBtu</h3><div id="rvr-gas"></div></div>
     <div style="margin-top:10px"><h3>Floor area — Mft²</h3><div id="rvr-area"></div>
@@ -1654,7 +1714,7 @@ function renderOverview(){
     h+=`<div class="panel"><h2>Annual energy consumption by building type — TBtu
         <span class="badge">CBECS 2018 vs ${RUNS.map(r=>runShort(r.key)).join(" vs ")}</span></h2>
       <p class="note">Whiskers are the CBECS 95% jackknife confidence interval.</p>
-      <div class="legend">${datasetLegendItems().map(i=>swatch(i.color,i.label)).join("")}</div>
+      ${typeBarsLegend()}
       <div><h3>Electricity — TBtu</h3><div id="rvr-elec"></div></div>
       <div style="margin-top:10px"><h3>Natural gas — TBtu</h3><div id="rvr-gas"></div></div></div>`;
   }
@@ -1815,6 +1875,19 @@ function annualSeries(){
     .concat(RUNS.map(r=>({key:r.key,label:r.label,color:r.color})));
 }
 
+/* The CBECS 95% interval of one comparison row, as [low, high] in the unit drawn: of the
+   total, or of the intensity (mode "eui"). An intensity is a ratio of two survey estimates,
+   energy over floor area, and it has an interval of its own from the same replicate weights
+   (jackknife.py). [null, null] where the row has no interval: a missing end multiplied by a
+   scale is 0, and a [0, 0] interval read "CBECS 95% CI 0.00–0.00" in the tooltip. An
+   assessment made before the intensity interval existed has none, and draws no whiskers on
+   the intensities. */
+function cbecsInterval(m, mode, scale=1){
+  const lo = mode==="eui" ? m.cbecs_eui_ci95_low : m.cbecs_ci95_low;
+  const hi = mode==="eui" ? m.cbecs_eui_ci95_high : m.cbecs_ci95_high;
+  return isNum(lo)&&isNum(hi) ? [lo*scale, hi*scale] : [null, null];
+}
+
 /* rows for one metric of one dimension, in either total or EUI terms */
 function crossRows(dim, metric, mode){
   const src=D.byDim[dim]||[];
@@ -1833,9 +1906,7 @@ function crossRows(dim, metric, mode){
       if(m){ prov=m.provenance;
         if(values.cbecs===undefined&&m[cb]!==null&&m[cb]!==undefined){
           values.cbecs=m[cb]*scale;
-          // Confidence intervals are published for totals; an EUI interval would
-          // need the covariance with floor area, so whiskers show on totals only.
-          if(mode==="total"){ ciLow=m.cbecs_ci95_low*scale; ciHigh=m.cbecs_ci95_high*scale; }
+          [ciLow, ciHigh]=cbecsInterval(m, mode, scale);
         } }
     });
     return {label:String(cat), values, ciLow, ciHigh, hatched:(prov||"").startsWith("disagg")};
@@ -1880,7 +1951,7 @@ function pairRows(dim, bt, metric, mode){
       values[r.key]=m&&m[cs]!==null&&m[cs]!==undefined?m[cs]*scale:null;
       if(m&&values.cbecs===undefined&&m[cb]!==null&&m[cb]!==undefined){
         values.cbecs=m[cb]*scale;
-        if(mode==="total"){ ciLow=m.cbecs_ci95_low*scale; ciHigh=m.cbecs_ci95_high*scale; }
+        [ciLow, ciHigh]=cbecsInterval(m, mode, scale);
       }
     });
     return {label:String(cat), values, ciLow, ciHigh, hatched:false};
@@ -2109,7 +2180,8 @@ function renderCross(){
       <span class="badge">CBECS 2018 vs ${RUNS.map(r=>runShort(r.key)).join(" vs ")}</span>
       <span class="badge">whole stock, all building types</span></h2></div>
     ${annualLegend(false)}
-    ${RELEASE?"":`<p class="note">Whiskers are the CBECS 95% confidence interval, on totals.</p>`}</div>`;
+    ${RELEASE?"":`<p class="note">Whiskers are the CBECS 95% confidence interval: of the total, of the
+    intensity or of the floor area that the bar shows.</p>`}</div>`;
 
   /* This tab is ~33 charts in one scroll (every bin, both fuels, three columns
      each) because that full grid was asked for deliberately. An index makes it
@@ -6625,17 +6697,32 @@ const ABOUT_REFS=[
 const cite=(...keys)=>`[${keys.map(k=>ABOUT_REFS.findIndex(r=>r[0]===k)+1).join(", ")}]`;
 const SNAKE_TO_TYPE=Object.fromEntries(Object.entries(D.typeToSnake||{}).map(([k,v])=>[v,k]));
 
-/* Floor area against CBECS, measured on this run: every energy total inherits it. */
-function floorAreaText(){
+/* The floor area of each building type against CBECS, in % of CBECS, with the national
+   value. Measured on this run: every energy total inherits it. */
+function floorAreaDifferences(){
   const by=annualBy[PRIMARY]||{};
   const nat=((by["All"]||{})["sqft"]||{}).pct_diff;
-  if(!isNum(nat)) return "";
   const typ=Object.keys(by).filter(k=>k!=="All").map(k=>((by[k]||{})["sqft"]||{}).pct_diff).filter(isNum);
-  // Weights scaled to CBECS floor area per building type land within rounding of it.
-  if(typ.length&&Math.max(Math.abs(nat),...typ.map(Math.abs))<0.5)
+  return {nat, typ};
+}
+// Weights scaled to CBECS floor area per building type land within rounding of it.
+function sameFloorAreaAsCbecs(){
+  const {nat, typ}=floorAreaDifferences();
+  return isNum(nat)&&typ.length>0&&Math.max(Math.abs(nat),...typ.map(Math.abs))<0.5;
+}
+function floorAreaText(){
+  const {nat, typ}=floorAreaDifferences();
+  if(!isNum(nat)) return "";
+  /* With the same floor area, the survey error of that floor area is in the ComStock total
+     as it is in the CBECS total. It is in the interval of a total, and it cannot make the
+     two totals differ: the interval of the intensity is the one to test a difference with. */
+  if(sameFloorAreaAsCbecs())
     return `By design, ${runShort(PRIMARY)} has the same floor area as CBECS for each building type.
       Its weights are scaled to the CBECS floor area of each building type. A difference in the
-      total energy of a building type is therefore a difference in energy intensity. In the other
+      total energy of a building type, or of the whole stock, is therefore a difference in energy
+      intensity.${HAS_EUI_CI?` To test such a difference, use the confidence interval of the
+      intensity. The interval of a total also includes the survey error of the floor area, and
+      that error changes the ComStock total and the CBECS total together.`:""} In the other
       breakdowns, such as vintage or census division, the floor area can differ. For those
       breakdowns, compare the intensity (kBtu/ft²) as well as the totals.`;
   return `The floor area of ${runShort(PRIMARY)} is ${fmt(Math.abs(nat),1)}% ${nat>=0?"above":"below"} CBECS
@@ -6689,7 +6776,11 @@ function renderAbout(){
       <li><b>Sampling error.</b> Every estimate has a confidence interval. The interval becomes wider
         when fewer responding buildings are behind the estimate. EIA publishes relative standard
         errors and supplies replicate weights to calculate them ${cite("eia")}. The whiskers on this
-        page come from those weights.</li>
+        page come from those weights. An intensity (kBtu/ft²) is energy divided by floor area, and
+        it has its own interval from the same weights. That interval is usually narrower than the
+        interval of the total: a sample that has more floor area also has more energy, so part of
+        the sampling error cancels in the ratio. A ComStock bar can therefore be inside the
+        whiskers of a total and outside the whiskers of the intensity.</li>
       <li><b>Measured totals, estimated end uses.</b> Annual consumption comes mainly from the
         billing records of energy suppliers. About a quarter of the electricity and natural gas
         values are imputed ${cite("eiaMethod")}. End uses such as heating, cooling and lighting are
@@ -6761,6 +6852,17 @@ function renderAbout(){
     return o?`Open Energy Data Initiative (OEDI) data lake, ${esc(o.dataset)}${part("annual results",o.annual)}${
       part("annual results by county, for the AMI regions",o.counties)}${part("time series",o.hourly)}`
       :`${esc(r.md_table)}${r.ts_table?"<br>"+esc(r.ts_table):""}`; };
+  /* Where the code that made the page is, for a reader who wants to see how a figure is
+     calculated or to make the page for other data: the public repository, and the folder of
+     this page's code at the commit of the build (release_package.build; provenance.json has
+     the same commit). */
+  const code=D.code||{}, sha=String(code.commit||""), repo=String(code.repository||"");
+  const extLink=(url,text)=>`<a href="${esc(url)}" target="_blank" rel="noopener">${esc(text)}</a>`;
+  const codeRow=!repo?"":`<tr><td>Code</td><td style="font-size:12px">ComStock repository on GitHub:
+    ${extLink(repo,repo)}${code.folder?`<br>The code that makes this page is in
+    <code>${esc(code.folder)}</code>${sha?`, at commit ${
+      extLink(`${repo}/tree/${sha}/${code.folder}`, sha.slice(0,8))}${
+      code.uncommitted_changes?", with changes that are not committed":""}`:""}.`:""}</td></tr>`;
   h+=`<div class="panel"><h2>Data sources and references</h2>
     <table class="wrap-cells"><tbody>
     ${displayOrder(ALL_RUNS).map(r=>`<tr><td><span class="sw" style="background:${safeColor(r.color)}"></span>
@@ -6770,7 +6872,8 @@ function renderAbout(){
     ${refRow("ami","AMI metered data",`utility meter data assembled for the End-Use Load Profiles
       project ${cite("eulp")}`)}
     <tr><td>Generated</td><td>${esc(String(D.created||"").slice(0,10))} · dashboard version
-      ${esc(D.toolVersion)}</td></tr></tbody></table>
+      ${esc(D.toolVersion)}</td></tr>
+    ${codeRow}</tbody></table>
     <ol class="caveats" style="margin-top:12px">${ABOUT_REFS.map(([,t,u])=>`<li>${t}
       <a href="${u}" target="_blank" rel="noopener">${esc(u)}</a></li>`).join("")}</ol></div>`;
   $("#view").innerHTML=h;
@@ -6921,7 +7024,8 @@ function tabIntro(t){
       (TBtu) and as an intensity (kBtu/ft²·yr).${bt?"":` The climate-zone breakdown is ComStock
       only, because the CBECS data have no climate zone. To see one building type, select it at
       <i>Building type</i> in the header.`}</p>
-    <p>The whiskers on the CBECS totals show the 95% confidence interval of the survey. A ComStock
+    <p>The whiskers on the CBECS bars show the 95% confidence interval of the survey. A total, an
+      intensity and a floor area each have their own interval. A ComStock
       bar that ends inside the whiskers agrees with the survey within the precision of the survey.
       The fuel totals are the firmer comparison. The hatched CBECS end uses are EIA model
       estimates, not measurements. Use an end-use difference to find where to investigate, not as

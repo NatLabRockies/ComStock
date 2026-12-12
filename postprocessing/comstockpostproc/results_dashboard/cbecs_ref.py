@@ -38,6 +38,14 @@ from .metrics_def import (
 
 logger = logging.getLogger(__name__)
 
+# The interval of an energy use intensity: the ratio columns of
+# grouped_totals_with_ci(ratio_to=SQFT_COL), under the names the comparison
+# tables give them. In kWh/ft2 here, as the totals are in kWh;
+# annual.build_comparison converts both. The intensity itself is not carried:
+# the comparison divides the total by the floor area, as it does for ComStock.
+EUI_SE_COLS = {"ratio_se": "cbecs_eui_se", "ratio_rse_pct": "cbecs_eui_rse_pct"}
+EUI_CI_COLS = {"ratio_ci95_low": "cbecs_eui_ci95_low", "ratio_ci95_high": "cbecs_eui_ci95_high"}
+
 
 def load_cbecs_wide(path: str) -> pd.DataFrame:
     # Header names contain embedded commas inside quotes, so this must go through
@@ -59,7 +67,10 @@ def aggregate_cbecs(df: pd.DataFrame, dim: str) -> tuple[pd.DataFrame, pd.DataFr
 
     Returns (totals, diagnostics):
       totals: [category, metric, cbecs_value, cbecs_se, cbecs_rse_pct,
-               cbecs_ci95_low, cbecs_ci95_high]   (kWh; sqft in ft2)
+               cbecs_ci95_low, cbecs_ci95_high]   (kWh; sqft in ft2),
+              and the interval of each energy metric's intensity, its total
+              over the floor area of the group: [cbecs_eui_se, cbecs_eui_rse_pct,
+              cbecs_eui_ci95_low, cbecs_eui_ci95_high]   (kWh/ft2; % for the RSE)
       diagnostics: [category, sqft_weighted, sqft_zero_gas_weighted, zero_gas_share]
     """
     spec = DIMENSIONS[dim]
@@ -82,16 +93,17 @@ def aggregate_cbecs(df: pd.DataFrame, dim: str) -> tuple[pd.DataFrame, pd.DataFr
 
     frames = []
     for scope_df, by in [(df, col), (df.assign(_all="All"), "_all")]:
-        res = grouped_totals_with_ci(scope_df, value_cols, by=by, weight_col="weight")
+        res = grouped_totals_with_ci(scope_df, value_cols, by=by, weight_col="weight", ratio_to=SQFT_COL)
         frames.append(res.rename(columns={by: "category"}))
     res = pd.concat(frames, ignore_index=True)
 
     col_to_key = {c: k for k, c in metric_cols.items()}
     col_to_key[SQFT_COL] = "sqft"
     res["metric"] = res["metric_col"].map(col_to_key)
-    totals = res[["category", "metric", "estimate", "se", "rse_pct", "ci95_low", "ci95_high"]].rename(
+    eui = {**EUI_SE_COLS, **EUI_CI_COLS}
+    totals = res[["category", "metric", "estimate", "se", "rse_pct", "ci95_low", "ci95_high", *eui]].rename(
         columns={"estimate": "cbecs_value", "se": "cbecs_se", "rse_pct": "cbecs_rse_pct",
-                 "ci95_low": "cbecs_ci95_low", "ci95_high": "cbecs_ci95_high"}
+                 "ci95_low": "cbecs_ci95_low", "ci95_high": "cbecs_ci95_high", **eui}
     )
 
     w = pd.to_numeric(df["weight"], errors="coerce").fillna(0.0)
@@ -137,7 +149,10 @@ def aggregate_cbecs_pair(df: pd.DataFrame, dim: str) -> pd.DataFrame:
 
     Cells get small (a few CBECS records each), so the intervals are wide — that
     is honest, and the whiskers carry it. Returns [building_type, category,
-    metric, cbecs_value, cbecs_ci95_low, cbecs_ci95_high] in kWh / ft2.
+    metric, cbecs_value, cbecs_ci95_low, cbecs_ci95_high] in kWh / ft2, and the
+    interval of each energy metric's intensity [cbecs_eui_ci95_low,
+    cbecs_eui_ci95_high] in kWh/ft2. The smallest cells have no intensity
+    interval (jackknife._ratio_se).
     """
     col = DIMENSIONS[dim]["col"]
     metric_cols = {k: ALL_KWH_METRICS[k][0] for k in PAIR_METRIC_KEYS
@@ -151,15 +166,15 @@ def aggregate_cbecs_pair(df: pd.DataFrame, dim: str) -> pd.DataFrame:
             metric_cols[k] = base[k]
     value_cols = [SQFT_COL] + list(metric_cols.values())
     sub["_pair"] = sub[BLDG_TYPE_COL].astype(str) + "||" + sub[col].astype(str)
-    res = grouped_totals_with_ci(sub, value_cols, by="_pair", weight_col="weight")
+    res = grouped_totals_with_ci(sub, value_cols, by="_pair", weight_col="weight", ratio_to=SQFT_COL)
     parts = res["_pair"].str.split("||", regex=False, expand=True)
     res["building_type"], res["category"] = parts[0], parts[1]
     col_to_key = {c: k for k, c in metric_cols.items()}
     col_to_key[SQFT_COL] = "sqft"
     res["metric"] = res["metric_col"].map(col_to_key)
-    return res[["building_type", "category", "metric", "estimate", "ci95_low", "ci95_high"]].rename(
+    return res[["building_type", "category", "metric", "estimate", "ci95_low", "ci95_high", *EUI_CI_COLS]].rename(
         columns={"estimate": "cbecs_value", "ci95_low": "cbecs_ci95_low",
-                 "ci95_high": "cbecs_ci95_high"})
+                 "ci95_high": "cbecs_ci95_high", **EUI_CI_COLS})
 
 
 def observed_categories(df: pd.DataFrame, dim: str) -> set:
