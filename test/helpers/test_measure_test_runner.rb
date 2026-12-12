@@ -47,8 +47,8 @@ class MeasureTestRunnerTest < Minitest::Test
       Rake.with_application do
         namespace :unit_tests do
           original_tasks.each do |original|
-            task original.name.split(':').last => original.prerequisites do
-              original.execute
+            task original.name.split(':').last, original.arg_names => original.prerequisites do |_task, args|
+              original.execute(args)
             end
           end
         end
@@ -289,6 +289,31 @@ class MeasureTestRunnerTest < Minitest::Test
     end
   ensure
     ENV['GITHUB_STEP_SUMMARY'] = original_step_summary
+  end
+
+  def test_measure_tests_runs_only_the_named_group
+    original_step_summary = ENV.fetch('GITHUB_STEP_SUMMARY', nil)
+    with_test_groups do
+      ENV['GITHUB_STEP_SUMMARY'] = File.expand_path('step-summary.md')
+      Rake::Task['unit_tests:measure_tests'].invoke('upgrade')
+
+      summary = File.read('step-summary.md')
+      assert_includes(summary, 'Discovered tests: 1; JUnit results: 1.')
+      assert_includes(summary, '**upgrade_measure_tests:**')
+      refute_includes(summary, '**reporting_measure_tests:**')
+      refute_includes(summary, '**workflow_measure_tests:**')
+      reports = Dir.glob(File.join(ENV.fetch('MINITEST_REPORTERS_REPORTS_DIR'), '*_fixture_test', 'TEST-*.xml'))
+      assert_equal(['upgrade_fixture_test'], reports.map { |report| File.basename(File.dirname(report)) })
+    end
+  ensure
+    ENV['GITHUB_STEP_SUMMARY'] = original_step_summary
+  end
+
+  def test_measure_tests_rejects_an_unknown_group
+    with_test_groups do
+      error = capture_io { assert_raises(SystemExit) { Rake::Task['unit_tests:measure_tests'].invoke('nope') } }
+      assert_match(/Unknown measure test group 'nope'/, error.join)
+    end
   end
 
   def write_helper_fixture(body)

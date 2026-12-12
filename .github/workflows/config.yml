@@ -26,8 +26,14 @@ defaults:
 
 jobs:
   unit-tests:
+    name: unit-tests (${{ matrix.group }})
     runs-on: ubuntu-24.04
     timeout-minutes: 120
+    # One job per measure test group so the groups run in parallel; together they exceeded 2 hours.
+    strategy:
+      fail-fast: false
+      matrix:
+        group: [reporting, workflow, upgrade]
     env:
       BUNDLE_GEMFILE: ${{ github.workspace }}/resources/Gemfile
       BUNDLE_PATH: ${{ github.workspace }}/.custom_gems
@@ -64,14 +70,16 @@ jobs:
           python -m pip install "numpy<2" GHEDesigner==1.0 NREL-PySAM==4.2.0
           bundle _2.4.10_ install
 
+      # RuboCop and the helper tests run once, in the shortest group's job.
       - name: Run RuboCop
+        if: ${{ matrix.group == 'workflow' }}
         run: |
           bundle _2.4.10_ exec rake 'rubocop[true]'
           git diff --exit-code
           bundle _2.4.10_ exec rake rubocop:check_docstrings
 
       - name: Upload RuboCop results
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && matrix.group == 'workflow' }}
         uses: actions/upload-artifact@v7
         with:
           name: rubocop-results
@@ -80,7 +88,7 @@ jobs:
 
       - name: Run measure tests through Rake
         id: measure-tests
-        run: bundle _2.4.10_ exec rake unit_tests:measure_tests
+        run: bundle _2.4.10_ exec rake "unit_tests:measure_tests[${{ matrix.group }}]"
 
       - name: Check tests actually ran
         if: ${{ !cancelled() && (steps.measure-tests.outcome == 'success' || steps.measure-tests.outcome == 'failure') }}
@@ -98,14 +106,14 @@ jobs:
           PY
 
       - name: Run helper tests through Rake
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && matrix.group == 'workflow' }}
         run: bundle _2.4.10_ exec rake unit_tests:helper_tests
 
       - name: Upload measure test reports
         if: ${{ !cancelled() && (steps.measure-tests.outcome == 'success' || steps.measure-tests.outcome == 'failure') }}
         uses: actions/upload-artifact@v7
         with:
-          name: measure-test-reports
+          name: measure-test-reports-${{ matrix.group }}
           path: test/reports/
 
   integration-tests:

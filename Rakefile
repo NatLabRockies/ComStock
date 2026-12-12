@@ -155,13 +155,16 @@ namespace :unit_tests do
     end
   end
 
-  desc 'Run all measure tests'
-  task :measure_tests do
-    puts 'Running all measure tests:'
+  desc 'Run all measure tests, or one group with the step summary: rake "unit_tests:measure_tests[upgrade]"'
+  task :measure_tests, [:group] do |_task, args|
+    groups = args[:group] ? [args[:group].to_sym] : filters.keys
+    abort "Unknown measure test group '#{args[:group]}'; expected one of: #{filters.keys.join(', ')}" unless (groups - filters.keys).empty?
+
+    puts args[:group] ? "Running #{args[:group]} measure tests with summary:" : 'Running all measure tests:'
     step_summary = ENV.fetch('GITHUB_STEP_SUMMARY', nil)
     summaries = {}
     summary_errors = []
-    errors = filters.keys.filter_map do |group|
+    errors = groups.filter_map do |group|
       summaries[group] = { passes: {}, failed_count: 0, skipped_count: 0, discovered_counts: [], reported_count: 0, completed: false } if step_summary
       run_group.call(group, summaries[group])
       nil
