@@ -116,10 +116,17 @@ def _with_data(tmp_path):
 
 def _page(path):
     text = path.read_text(encoding="utf-8")
-    payload = json.loads(re.search(r"window\.__DASHBOARD__ = (\{.*?\});</script>", text, re.S).group(1))
+    payload = dashboard.read_payload(text)
     h1 = re.search(r"<h1>(.*?)</h1>", text).group(1)
     sub = re.search(r'<p class="sub">(.*?)</p>', text).group(1)
     return payload, h1, sub
+
+
+def _text(path):
+    """A file's text as a reader can get it. A page carries its data compressed, so a check
+    of a page's words reads its data unpacked as well."""
+    text = Path(path).read_text(encoding="utf-8")
+    return text + "\n" + dashboard.payload_json(text) if Path(path).suffix == ".html" else text
 
 
 def test_the_release_under_review_is_drawn_last_whatever_the_driver_order(tmp_path):
@@ -176,7 +183,7 @@ def test_a_faded_box_is_explained_with_the_sample_size_the_pipeline_uses(tmp_pat
 
 def test_ami_regions_go_by_utility_and_state_or_by_state_alone(tmp_path):
     assess = _with_data(tmp_path)
-    text = dashboard.build(assess, tmp_path / "release.html", release=True).read_text(encoding="utf-8")
+    text = _text(dashboard.build(assess, tmp_path / "release.html", release=True))
     # Every place the page holds a region, it holds the region's name, never its key.
     assert not RAW_KEYS.search(text), RAW_KEYS.search(text)
     payload, _, _ = _page(tmp_path / "release.html")
@@ -188,8 +195,7 @@ def test_ami_regions_go_by_utility_and_state_or_by_state_alone(tmp_path):
     assert "category_audit" not in payload["coverage"] and "failures_notes" not in payload["coverage"]
     assert payload["amiShape"] == {} and payload["failures"] == []
     # A release that may not name the utilities names the states alone, everywhere.
-    text = dashboard.build(assess, tmp_path / "states.html", release=True,
-                           name_ami_regions=False).read_text(encoding="utf-8")
+    text = _text(dashboard.build(assess, tmp_path / "states.html", release=True, name_ami_regions=False))
     assert not UTILITY_KEYS.search(text), UTILITY_KEYS.search(text)
     states, _, _ = _page(tmp_path / "states.html")
     assert list(states["amiProfiles"]) == ["District of Columbia and Maryland", "Tennessee"]
@@ -354,7 +360,7 @@ def test_the_release_package_publishes_what_the_page_shows_and_documents_it(tmp_
     assert set(written["ami_hourly_profiles.csv"]["region"]) == {"EPB (TN)", "Pepco (DC, MD)"}
     for p in out.rglob("*"):
         if p.is_file():
-            text = p.read_text(encoding="utf-8")
+            text = _text(p)
             assert not RAW_KEYS.search(text), (p.name, RAW_KEYS.search(text))
             for word in ("somewhere", "c:/", "c:\\"):
                 assert word not in text.lower(), (p.name, word)
@@ -538,6 +544,84 @@ def test_the_release_page_says_where_its_code_is(tmp_path, monkeypatch):
     standard, _, _ = _page(dashboard.build(_assessment(tmp_path / "standard", ["r3_2025", "r1_2026"]),
                                            tmp_path / "standard.html"))
     assert "code" not in standard
+
+
+def test_the_page_carries_its_data_compressed_and_unpacks_them_unchanged(tmp_path):
+    """The page carries its data gzip-compressed and base64-encoded, and a short script unpacks
+    them in the browser before dashboard.js runs. The 2026 R1 page was 30 MB, and on a slow
+    connection it showed only its header for about a minute: readers took it for a broken page.
+    The data are the same, and the same assessment gives the same page, byte for byte."""
+    assess = _with_data(tmp_path)
+    for release in (True, False):
+        path = dashboard.build(assess, tmp_path / f"page_{release}.html", release=release)
+        text = path.read_text(encoding="utf-8")
+        found = re.findall(r'<script id="dashboard-data" type="text/plain" data-encoding="gzip, base64">'
+                           r'([A-Za-z0-9+/=]+)</script>', text)
+        assert len(found) == 1
+        assert "window.__DASHBOARD__ = {" not in text
+        expected = dashboard.build_payload(assess)
+        if release:
+            expected = dashboard._release_payload(expected)
+        assert dashboard.read_payload(text) == json.loads(json.dumps(expected, allow_nan=False))
+        assert len(found[0]) < len(dashboard.payload_json(text)) / 2
+        # dashboard.js is in the page as text, and the loader runs it when it has the data.
+        assert '<script id="dashboard-app" type="text/plain">' in text
+        assert (text.index('id="dashboard-data"') < text.index('id="dashboard-app"')
+                < text.index('new DecompressionStream("gzip")'))
+        assert 'app.textContent = document.getElementById("dashboard-app").textContent' in text
+        again = tmp_path / f"again_{release}"
+        again.mkdir()
+        assert dashboard.build(assess, again / path.name, release=release).read_bytes() == path.read_bytes()
+
+
+def test_the_page_says_that_it_is_loading_and_why_it_cannot_open(tmp_path):
+    """Until its first tab replaces the message, the page says that its data are loading. A
+    browser without JavaScript, or too old to unpack the data, gets a message that says why."""
+    assess = _assessment(tmp_path, ["r3_2025", "r1_2026"])
+    release = dashboard.build(assess, tmp_path / "release.html", release=True).read_text(encoding="utf-8")
+    standard = dashboard.build(assess, tmp_path / "standard.html").read_text(encoding="utf-8")
+    loading = '<div id="view"><p class="loading" id="loading" role="status">{}</p></div>'
+    assert loading.format("Loading the comparison data…") in release
+    assert loading.format("Loading the dashboard data…") in standard
+    for text in (release, standard):
+        assert "<noscript>" in text and "This page needs JavaScript." in text
+        # The loader and the About tab name the browsers the README names.
+        words = " ".join(text.split())
+        assert f"This page needs a newer web browser: {release_package.BROWSERS}." in words
+        assert words.count(release_package.BROWSERS) == 2
+
+
+def test_the_release_page_saves_itself_and_says_how_to_download_the_data(tmp_path):
+    """A reader who opened the page from the OEDI file viewer did not know how to keep it. The
+    release page has a link that saves it, and its About tab and the README say how to open the
+    page, save it and download the data."""
+    out = release_package.build(_with_data(tmp_path), tmp_path / "comparison_plots")
+    page = (out / "comparison_dashboard.html").read_text(encoding="utf-8")
+    assert ('<a id="download" class="dl" href="comparison_dashboard.html" download="comparison_dashboard.html"'
+            in page)
+    folder = "s3://oedi-data-lake/" + OEDI_PREFIX
+    viewer = "https://data.openei.org/s3_viewer?bucket=oedi-data-lake&prefix=" + OEDI_PREFIX.replace("/", "%2F")
+    assert release_package.publish_destination(out) == folder
+    assert dashboard.read_payload(page)["oediFolder"] == {"s3": folder, "viewer": viewer}
+    assert "<h2>Download the page and the data</h2>" in page
+    assert "aws s3 cp --no-sign-request --recursive ${esc(s3)} ${esc(folderName)}" in page
+
+    readme = (out / "README.md").read_text(encoding="utf-8")
+    assert readme.index("## How to open and download") < readme.index("## Files")
+    size = (out / "comparison_dashboard.html").stat().st_size
+    assert f"It is one file of {size / 1e6:.1f} MB." in readme
+    assert f"[OEDI file viewer]({viewer})" in readme
+    assert f"aws s3 cp --no-sign-request --recursive {folder} comparison_plots" in readme
+    assert f"The page needs a recent web browser: {release_package.BROWSERS}." in readme
+    # A list, not a table: the table of files stays the only table that lists files.
+    section = readme[readme.index("## How to open and download"):readme.index("## Files")]
+    assert not [line for line in section.splitlines() if line.lstrip().startswith("|")]
+
+    # The standard page is not published: no link that saves it, and no folder.
+    (tmp_path / "standard").mkdir()
+    standard = dashboard.build(_assessment(tmp_path / "standard", ["r3_2025", "r1_2026"]), tmp_path / "standard.html")
+    text = standard.read_text(encoding="utf-8")
+    assert 'id="download"' not in text and "oediFolder" not in dashboard.read_payload(text)
 
 
 # ---------------------------------------------------------------------------

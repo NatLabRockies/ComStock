@@ -6,19 +6,24 @@
     dashboard.build(<assessment dir>, <comparison_dashboard.html>, release=True)
 
 Reads metrics/*.csv + coverage.json + manifest.json and writes one HTML file with
-no external dependencies (charts are hand-rolled SVG). Open it in any browser; no
-server needed. The release page is the same assessment drawn for readers outside
-the team: see build(). release_package.build() publishes it with its data files.
+no external dependencies (charts are hand-rolled SVG). Open it in a recent browser
+(it unpacks its data with DecompressionStream: Chrome or Edge 80, Firefox 113,
+Safari 16.4 or later); no server needed. The release page is the same assessment
+drawn for readers outside the team: see build(). release_package.build() publishes
+it with its data files.
 """
 
 from __future__ import annotations
 
+import base64
+import gzip
 import html
 import json
 import math
 import re
 from collections import Counter
 from pathlib import Path, PurePath
+from urllib.parse import quote
 
 import pandas as pd
 
@@ -587,6 +592,17 @@ table.shape-match th.sel{color:var(--ink);box-shadow:inset 0 -2px 0 var(--ink-2)
 .was .sw{width:8px;height:8px;margin-right:4px}
 .ramp{display:inline-block;width:84px;height:10px;border-radius:3px;margin:0 6px;
   border:1px solid var(--line)}
+/* What #view shows until the page draws its first tab, or why the page cannot open
+   (resources/loader.js). The first tab replaces it. */
+.loading{margin:28px 2px;font-size:14px;color:var(--ink-2)}
+.loading.failed{color:var(--bad);font-weight:600}
+/* The release page's link that saves the page, beside the light/dark switch */
+a.dl{font-size:13px;font-weight:600;color:var(--ink);background:var(--panel);text-decoration:none;
+  border:1px solid var(--ink-3);border-radius:7px;padding:5px 10px;white-space:nowrap}
+a.dl:hover{border-color:var(--ink)}
+a.dl:focus-visible{outline:2px solid var(--ink-2);outline-offset:1px}
+/* a long path or command in a panel wraps rather than widen the panel */
+.panel code{overflow-wrap:anywhere}
 """
 
 # The page's behaviour lives in resources/dashboard.js rather than an inline
@@ -600,6 +616,15 @@ def _js() -> str:
     imported, so a packaging miss fails the dashboard and not
     `import comstockpostproc`."""
     return _JS_PATH.read_text(encoding="utf-8")
+
+
+# Unpacks the page's data and then runs dashboard.js (pack_payload says why).
+_LOADER_PATH = Path(__file__).parent / "resources" / "loader.js"
+
+
+def _loader() -> str:
+    return _LOADER_PATH.read_text(encoding="utf-8")
+
 
 HTML = """<!doctype html>
 <html lang="en"><head><meta charset="utf-8">
@@ -619,26 +644,60 @@ HTML = """<!doctype html>
       <button class="tab" role="tab" data-tab="params" id="paramsTab">Design parameters</button>
     </div>
     <span class="spacer"></span>
-    <button id="theme" title="Toggle light/dark">◐</button>
+    {download}<button id="theme" title="Toggle light/dark">◐</button>
     <div class="filters" id="filters">
       <span class="field" id="typeWrap"><label for="type">Building type</label>
       <select id="type"></select></span>
     </div>
   </div>
   <div id="intro"></div>
-  <div id="view"></div>
+  <div id="view"><p class="loading" id="loading" role="status">{loading}</p></div>
+  <noscript><style>#loading{{display:none}}</style><p class="loading failed">This page needs JavaScript.
+    Turn on JavaScript in your web browser, then open the page again.</p></noscript>
 </div>
-<script>window.__DASHBOARD__ = {payload};</script>
-<script>{js}</script>
+<script id="dashboard-data" type="text/plain" data-encoding="gzip, base64">{payload}</script>
+<script id="dashboard-app" type="text/plain">{js}</script>
+<script>{loader}</script>
 </body></html>
 """
 
 
-def _script_safe(text: str) -> str:
-    """JSON that cannot terminate the <script> it is embedded in: a `</script>`
-    in a run label or category would otherwise end the element early."""
-    return (text.replace("<", "\\u003c").replace(">", "\\u003e").replace("&", "\\u0026")
-            .replace("\u2028", "\\u2028").replace("\u2029", "\\u2029"))
+def pack_payload(payload: dict) -> str:
+    """The payload as the page carries it: the JSON, gzip-compressed, then base64-encoded.
+
+    About a tenth of the size of the JSON. The 2026 R1 release page was 30 MB, 29.8 MB of it
+    the payload; on a slow connection it showed only its header for about a minute, and
+    readers took it for a broken page. resources/loader.js unpacks the data in the browser.
+    Base64 has no "<", so the data cannot end the <script> that holds them. mtime=0: the same
+    payload gives the same page, byte for byte."""
+    text = json.dumps(payload, allow_nan=False)
+    return base64.b64encode(gzip.compress(text.encode("utf-8"), compresslevel=9, mtime=0)).decode("ascii")
+
+
+_DATA_SCRIPT = re.compile(r'<script id="dashboard-data"[^>]*>([^<]*)</script>')
+
+
+def payload_json(page: str) -> str:
+    """The data of a built page (its HTML text) as JSON text. A check that reads the text
+    of a page reads this too: in the page itself, the data are compressed."""
+    m = _DATA_SCRIPT.search(page)
+    if not m:
+        raise ValueError("not a dashboard page: it has no dashboard-data script")
+    return gzip.decompress(base64.b64decode(m.group(1))).decode("utf-8")
+
+
+def read_payload(page: str) -> dict:
+    """The data of a built page (its HTML text), as build() wrote them."""
+    return json.loads(payload_json(page))
+
+
+def _download_link(name: str) -> str:
+    """The release page's link that saves the page: it points at the page itself. A
+    reader who opened the page from the OEDI file viewer did not know how to keep it."""
+    href, label = quote(name), html.escape(name)
+    return (f'<a id="download" class="dl" href="{href}" download="{label}" title="Save this page as one '
+            'HTML file. The saved page works without a network connection."><span aria-hidden="true">'
+            '↓</span> Download this page</a>\n    ')
 
 
 STATE_NAMES = {
@@ -868,7 +927,7 @@ def _release_text(payload: dict) -> tuple[str, str]:
 
 
 def build(assess: Path, out: Path, release: bool = False, name_ami_regions: bool = True,
-          code: dict | None = None) -> Path:
+          code: dict | None = None, oedi_folder: dict | None = None) -> Path:
     """Write the page for one assessment directory and return its path.
 
     release=True writes the release comparison page (release_package.build puts
@@ -883,12 +942,19 @@ def build(assess: Path, out: Path, release: bool = False, name_ami_regions: bool
     code is where the code that made the page is, for the About tab of the
     release page: its repository, its folder in it and the commit
     (release_package.build gives the values it writes to provenance.json).
+
+    oedi_folder is where the release page is published, for its About tab: the
+    folder's s3:// address and its page in the OEDI file viewer
+    (release_package.build gives them). The release page also has a link that
+    saves the page, at the top of the page.
     """
     payload = build_payload(assess)
     if release:
         payload = _release_payload(payload, name_ami_regions=name_ami_regions)
         if code:
             payload["code"] = {k: code.get(k) for k in ("repository", "folder", "commit", "uncommitted_changes")}
+        if oedi_folder:
+            payload["oediFolder"] = {k: oedi_folder.get(k) for k in ("s3", "viewer")}
     # Labels are driver-supplied, not user input, but they land in HTML: a run
     # name with '<' in it must read as a name, not as markup. The JS side
     # escapes the same labels where it builds innerHTML (esc(), runLabel).
@@ -907,8 +973,10 @@ def build(assess: Path, out: Path, release: bool = False, name_ami_regions: bool
         subtitle = f"{runs} · generated {created} · {html.escape(_references_label(payload))}"
     page = HTML.format(
         title=title, heading=heading, subtitle=subtitle,
-        css=CSS, js=_js(),
-        payload=_script_safe(json.dumps(payload, allow_nan=False)),
+        css=CSS, js=_js(), loader=_loader(),
+        loading="Loading the comparison data…" if release else "Loading the dashboard data…",
+        download=_download_link(Path(out).name) if release else "",
+        payload=pack_payload(payload),
     )
     out.write_text(page, encoding="utf-8")
     return out

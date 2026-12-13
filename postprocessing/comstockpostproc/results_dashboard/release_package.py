@@ -8,7 +8,8 @@ writes one folder, uploaded as it is to the release's OEDI prefix under the
 name PUBLISH_FOLDER:
 
     comparison_dashboard.html   the release page: one file, no network requests
-    README.md                   what is compared, the files, sources, limits, citations
+    README.md                   how to open and download, what is compared, the files,
+                                sources, limits, citations
     data/*.csv                  the numbers behind the page's figures
     data_dictionary.tsv         every column of every CSV: type, units, description
     provenance.json             the published tables read, the code, the dates, checksums
@@ -37,6 +38,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 from typing import Callable
+from urllib.parse import urlencode
 
 import pandas as pd
 
@@ -69,6 +71,11 @@ NAME_AMI_REGIONS = True
 # name them, with the commit of the build (_code).
 REPOSITORY = "https://github.com/NatLabRockies/ComStock"
 CODE_FOLDER = "postprocessing/comstockpostproc/results_dashboard"
+# The OEDI file viewer: the page readers open the published folder in.
+OEDI_VIEWER = "https://data.openei.org/s3_viewer"
+# What the page needs from a browser: DecompressionStream, which unpacks its data
+# (dashboard.pack_payload). The page and the README give the same versions.
+BROWSERS = "Chrome or Edge 80 or later, Firefox 113 or later, or Safari 16.4 or later"
 
 SNAKE_TO_TYPE = {v: k for k, v in BLDG_TYPE_TO_SNAKE.items()}
 CBECS = "CBECS 2018"
@@ -656,6 +663,19 @@ def _published(ctx: _Context) -> list[dict]:
     return out
 
 
+def _oedi_folder(published: list[dict]) -> dict | None:
+    """Where the package is published: the s3:// folder (as publish_destination gives it from
+    provenance.json) and its page in the OEDI file viewer. None for a run that is not a
+    published release."""
+    for r in published:
+        dataset = (r.get("oedi") or {}).get("dataset")
+        if r.get("role") == "release under review" and dataset:
+            s3 = f"{dataset.rstrip('/')}/{PUBLISH_FOLDER}/"
+            bucket, _, prefix = s3.removeprefix("s3://").partition("/")
+            return {"s3": s3, "viewer": f"{OEDI_VIEWER}?{urlencode({'bucket': bucket, 'prefix': prefix})}"}
+    return None
+
+
 def _or_list(items) -> str:
     items = [str(i) for i in items]
     return items[0] if len(items) == 1 else f"{', '.join(items[:-1])} or {items[-1]}"
@@ -702,7 +722,30 @@ def _floor_area_text(annual: pd.DataFrame | None, primary: str) -> str:
             "Compare the intensity as well as the totals.")
 
 
-def _readme(ctx: _Context, written: dict, published: list[dict], named: bool) -> str:
+def _how_to_open(page_bytes: int | None, folder: dict | None) -> list[str]:
+    """The README's lines on how to open the page, save it and download the data. A reader
+    who opened the page from the OEDI file viewer took a slow page for a broken one, and did
+    not know how to keep a copy (2026 R1, 12-12). The page's About tab says the same."""
+    size = f" It is one file of {page_bytes / 1e6:.1f} MB." if page_bytes else ""
+    opened = (f"Click `{PAGE_NAME}` in the [OEDI file viewer]({folder['viewer']}). The page opens in your "
+              "web browser." if folder else f"Open `{PAGE_NAME}` in a web browser.")
+    L = ["## How to open and download", "",
+         f"- **Open the page.** {opened}{size} The page shows \"Loading the comparison data…\" until it "
+         "is ready.",
+         f"- **Save the page.** Click *Download this page* at the top of the page. You can also right-click "
+         f"`{PAGE_NAME}` in the file viewer and select *Save link as*. The saved page works without a "
+         "network connection.",
+         f"- **Web browser.** The page needs a recent web browser: {BROWSERS}.",
+         "- **Download the data.** To download a CSV file, click it in `data/` in the file viewer."]
+    if folder:
+        L[-1] += (" To download all the files at once, use the AWS command line interface. It needs no AWS "
+                  "account:")
+        L += ["", "  ```", f"  aws s3 cp --no-sign-request --recursive {folder['s3']} {PUBLISH_FOLDER}", "  ```"]
+    return L + [""]
+
+
+def _readme(ctx: _Context, written: dict, published: list[dict], named: bool,
+            page_bytes: int | None = None, folder: dict | None = None) -> str:
     primary = ctx.release(ctx.primary)
     others = [p["label"] for p in published if p["role"] != "release under review"]
     regions = [ctx.regions[k] for k in ctx.compared]
@@ -720,6 +763,7 @@ def _readme(ctx: _Context, written: dict, published: list[dict], named: bool) ->
           "no network connection. Its About tab describes the references and their limits. The `data/` "
           "folder contains the numbers behind the figures, and `data_dictionary.tsv` describes every "
           "column.", ""]
+    L += _how_to_open(page_bytes, folder)
     L += ["## Files", "", "| File | Contents | Rows |", "|---|---|---|",
           f"| `{PAGE_NAME}` | The comparison dashboard | |"]
     for f in FILES:
@@ -862,8 +906,10 @@ def build(assess: Path, out_dir: Path, name_ami_regions: bool = NAME_AMI_REGIONS
     data = out_dir / "data"
     data.mkdir(parents=True, exist_ok=True)
     code = _code()
+    published = _published(ctx)
+    folder = _oedi_folder(published)
     page = dashboard.build(assess, out_dir / PAGE_NAME, release=True, name_ami_regions=name_ami_regions,
-                           code={**code, "folder": CODE_FOLDER})
+                           code={**code, "folder": CODE_FOLDER}, oedi_folder=folder)
 
     written = {}
     for f in FILES:
@@ -877,8 +923,8 @@ def build(assess: Path, out_dir: Path, name_ami_regions: bool = NAME_AMI_REGIONS
         written[f.name] = df
     _dictionary(written).to_csv(out_dir / "data_dictionary.tsv", sep="\t", index=False, lineterminator="\n")
 
-    published = _published(ctx)
-    (out_dir / "README.md").write_text(_readme(ctx, written, published, name_ami_regions),
+    (out_dir / "README.md").write_text(_readme(ctx, written, published, name_ami_regions,
+                                               page_bytes=page.stat().st_size, folder=folder),
                                        encoding="utf-8", newline="\n")
     files = [page, out_dir / "README.md", *(data / n for n in written), out_dir / "data_dictionary.tsv"]
     # The folder is uploaded as it is: anything else in it would be published too.

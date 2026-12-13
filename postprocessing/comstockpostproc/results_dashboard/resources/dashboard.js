@@ -6876,6 +6876,24 @@ function renderAbout(){
     ${codeRow}</tbody></table>
     <ol class="caveats" style="margin-top:12px">${ABOUT_REFS.map(([,t,u])=>`<li>${t}
       <a href="${u}" target="_blank" rel="noopener">${esc(u)}</a></li>`).join("")}</ol></div>`;
+  /* How to keep the page and get the data behind it. A reader who opened the page from
+     the OEDI file viewer did not know how to download it. The folder is where
+     release_package.build publishes the page (absent for a page that is not published). */
+  const folder=D.oediFolder||{}, s3=String(folder.s3||"");
+  const folderName=s3.split("/").filter(Boolean).pop()||"comparison_plots";
+  h+=`<div class="panel"><h2>Download the page and the data</h2>
+    <ul class="caveats">
+      <li><b>This page</b> is one HTML file. To save a copy, click <i>Download this page</i> at the
+        top of the page. The saved copy opens in a web browser and works without a network
+        connection. The page needs a recent web browser: Chrome or Edge 80 or later, Firefox 113
+        or later, or Safari 16.4 or later.</li>
+      <li><b>The data</b> behind the figures are CSV files in the <code>data</code> folder next to
+        this page.${folder.viewer?` To see the files, open ${extLink(folder.viewer,"the folder of this page on OEDI")}.`:""}
+        <code>data_dictionary.tsv</code> describes every column, and <code>README.md</code>
+        describes the files. To download a file, click it in the OEDI file viewer.</li>
+      ${s3?`<li><b>All the files at once:</b> use the AWS command line interface. It needs no AWS
+        account.<br><code>aws s3 cp --no-sign-request --recursive ${esc(s3)} ${esc(folderName)}</code></li>`:""}
+    </ul></div>`;
   $("#view").innerHTML=h;
 }
 
@@ -7011,7 +7029,7 @@ function tabIntro(t){
       ${DP.length?`<li>${link("params","Design parameters")}: the inputs of the model${
         HF.length?", and the main heating fuel compared with CBECS":""}.</li>`:""}
       <li>${link("about","About these comparisons")}: the data, their limits and their
-        sources.</li>
+        sources, and how to download the page and the data.</li>
     </ul>
     <p><b>Caveats.</b> CBECS is a sample survey, and the whiskers on its bars show its 95%
       confidence interval. The CBECS end uses are EIA model estimates, not measurements. Each AMI
@@ -7174,6 +7192,8 @@ function init(){
   });
   try{ const s=localStorage.getItem("calib-theme");
        if(s) document.documentElement.setAttribute("data-theme", s); }catch(e){}
+  // The release page's link that saves the page: a copy opened from a disk is saved already.
+  if(location.protocol==="file:"){ const d=$("#download"); if(d) d.remove(); }
   parseHash();
   // The release page opens on the release under review alone; the other runs are
   // offered in the header, unchecked, unless the link itself says otherwise.
