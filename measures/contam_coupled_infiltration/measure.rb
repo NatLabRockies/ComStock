@@ -32,7 +32,7 @@ class ContamCoupledInfiltration < OpenStudio::Measure::ModelMeasure
 
   def modeler_description
     return 'Calls osm2contam (python -m osm2contam comstock-prepare) on the model as built. ' \
-           'coupled: removes every SpaceInfiltration object, adds one zero-flow SpaceInfiltrationDesignFlowRate per thermal zone ' \
+           'coupled: removes every SpaceInfiltration object and the ZoneMixing objects osm2contam translated as openings, adds one zero-flow SpaceInfiltrationDesignFlowRate per thermal zone ' \
            'and one zero-flow ZoneMixing per directed zone pair, named as osm2contam\'s coupling.json states, sets the timestep, ' \
            'and adds a PythonPluginInstance whose plugin drives ContamX through contamxpy and actuates those objects. ' \
            'attributes: computes the zone attributes and the building strata axes and registers them, changing nothing. ' \
@@ -216,6 +216,19 @@ class ContamCoupledInfiltration < OpenStudio::Measure::ModelMeasure
     end
     runner.registerValue('nist_objects_removed', removed)
 
+    # The model's own ZoneMixing (transfer air: kitchen make-up drawn from the dining
+    # room) is an opening in the CONTAM project, and CONTAM's flow through it arrives
+    # through the mixing objects added below. Remove exactly the ones osm2contam
+    # translated; one it skipped stays, as it is absent from CONTAM too. The exhaust fan
+    # that balanced the transfer in the source zone stays: it is what pressurises that
+    # zone towards the receiving one.
+    replace = spec.fetch('replace_mixing')
+    found = model.getZoneMixings.select { |m| replace.include?(m.nameString) }
+    missing = replace - found.map(&:nameString)
+    return error(runner, "osm2contam translated ZoneMixing #{missing.inspect}, which the model no longer has") unless missing.empty?
+    found.each(&:remove)
+    runner.registerValue('model_mixing_removed', found.size)
+
     always_on = model.alwaysOnContinuousSchedule
     spec['infiltration'].each do |zone_name, object_name|
       zone = model.getThermalZoneByName(zone_name)
@@ -282,7 +295,7 @@ class ContamCoupledInfiltration < OpenStudio::Measure::ModelMeasure
     runner.registerValue('air_systems_driven', coupling['air_systems'])
     runner.registerValue('expected_coupled_steps', coupling['expected_steps'])
     runner.registerFinalCondition(
-      "Coupled to CONTAM: removed #{removed} infiltration objects, added #{spec['infiltration'].size} actuated infiltration " \
+      "Coupled to CONTAM: removed #{removed} infiltration and #{found.size} transfer-air mixing objects, added #{spec['infiltration'].size} actuated infiltration " \
       "and #{spec['mixing'].size} mixing objects, timestep #{tph}/h, #{coupling['expected_steps']} coupled steps expected."
     )
     return true
