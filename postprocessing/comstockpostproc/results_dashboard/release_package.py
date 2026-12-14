@@ -272,8 +272,8 @@ DATASET = Col("dataset", lambda df, ctx: df["dataset"].map(ctx.dataset), "string
               "Source of the row: CBECS 2018 or a ComStock release.", enum=True)
 BREAKDOWN = Col("breakdown", "dimension", "string", "",
                 "What the stock is divided by: building_type, census_division, vintage, size_bin "
-                "(floor area) or climate_zone (the ASHRAE/IECC 2006 climate zone of the weather file that "
-                "each model is simulated with; ComStock only, because CBECS has no climate zone).", enum=True)
+                "(floor area) or climate_zone (the ASHRAE/IECC 2006 climate zone of the county that "
+                "each model is simulated in; ComStock only, because CBECS has no climate zone).", enum=True)
 CATEGORY = Col("category", "category", "string", "",
                "The group within the breakdown: a building type, census division, vintage, floor-area "
                f"bin ({', '.join(SIZE_BIN_LABELS)} ft2; 1k-5k is over 1,000 and up to 5,000 ft2) or "
@@ -501,8 +501,8 @@ FILES = (
          Col("building_type", "btype", "string", "", BUILDING_TYPE.text, enum=True),
          Col("breakdown", _national, "string", "",
              "national, or what the stock is divided by: building_type, vintage, census_division, state, "
-             "hvac_system or climate_zone (the ASHRAE/IECC 2006 climate zone of the weather file that each "
-             "model is simulated with).", enum=True),
+             "hvac_system or climate_zone (the ASHRAE/IECC 2006 climate zone of the county that each "
+             "model is simulated in).", enum=True),
          Col("category", "category", "string", "", "The group within the breakdown; All for national."),
          Col("parameter", "metric", "string", "", "Parameter key; defined in design_parameter_definitions.csv.",
              enum=True),
@@ -890,8 +890,8 @@ def _readme(ctx: _Context, written: dict, published: list[dict], named: bool,
           "buildings without natural gas (0 kBtu/ft2), in ComStock and in CBECS. Therefore some natural "
           "gas percentiles are exactly 0.",
           *([f"- **Floor area.** {floor_area}"] if floor_area else []),
-          "- **Climate zones** are the ASHRAE/IECC 2006 climate zones of the weather file that each ComStock "
-          "model is simulated with (`in.as_simulated_ashrae_iecc_climate_zone_2006`). CBECS has no climate zone.",
+          "- **Climate zones** are the ASHRAE/IECC 2006 climate zones of the county that each ComStock "
+          "model is simulated in (`in.as_simulated_ashrae_iecc_climate_zone_2006`). CBECS has no climate zone.",
           "- **AMI profiles** are mean hourly electricity per ft2 for each season and day type, in the "
           "local standard time of the region's meters. The dashboard compares normalized profiles: each "
           "profile is divided by its "

@@ -6911,7 +6911,9 @@ function floorAreaText(runs=RUNS){
 }
 /* The climate zones of every climate-zone breakdown: the as-simulated zone of each ComStock
    model (metrics_def.CZ_COL), named on the axis and in About. A reader asked which set of
-   zones the page uses (2026 R1 review, 12-14). */
+   zones the page uses (2026 R1 review, 12-14). The zone is the county's, not the weather
+   file's: in the sampling's tract lookup table each county has one zone, but 109 of the 1,036
+   2018 weather files serve counties in two zones (owner, 12-14). */
 const CZ_SET="ASHRAE/IECC 2006 climate zones";
 // The x-axis title of a breakdown whose categories need a unit or a definition.
 const dimAxis=dim=>dim==="size_bin" ? "Building floor area (ft²)"
@@ -6951,8 +6953,8 @@ function renderAbout(){
       <li><b>Distributions</b> have two weightings. The weighting by building count describes a
         typical building. The weighting by floor area describes where the floor area and most of the
         energy are.</li>
-      <li><b>Climate zones</b> are the ${CZ_SET} of the weather file that each ComStock model is
-        simulated with. CBECS has no climate zone, so the climate-zone figures are ComStock
+      <li><b>Climate zones</b> are the ${CZ_SET} of the county that each ComStock model is
+        simulated in. CBECS has no climate zone, so the climate-zone figures are ComStock
         only.</li>
     </ul></div>`;
 

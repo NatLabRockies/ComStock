@@ -698,8 +698,16 @@ def test_the_readme_names_the_climate_zones_and_the_types_not_modeled(tmp_path):
     that the interval of an end use is the sampling error only (owner, 12-14)."""
     out = release_package.build(_with_data(tmp_path), tmp_path / "comparison_plots")
     readme = " ".join((out / "README.md").read_text(encoding="utf-8").split())
-    assert ("**Climate zones** are the ASHRAE/IECC 2006 climate zones of the weather file that each "
-            "ComStock model is simulated with") in readme
+    assert ("**Climate zones** are the ASHRAE/IECC 2006 climate zones of the county that each "
+            "ComStock model is simulated in") in readme
+    # The zone is the county's, not the weather file's: one weather file can serve counties in two
+    # zones (owner, 12-14). The same words in the dictionary and on the About tab.
+    dictionary = (out / "data_dictionary.tsv").read_text(encoding="utf-8")
+    assert dictionary.count("climate zone of the county that each model is simulated in") == 3
+    flat_page = " ".join((out / "comparison_dashboard.html").read_text(encoding="utf-8").split())
+    assert "of the county that each ComStock model is simulated in." in flat_page
+    for text in (readme, dictionary, flat_page):
+        assert "weather file that each" not in text
     assert f"[building types that ComStock does not model]({release_package.NOT_MODELED_TYPES})" in readme
     assert release_package.END_USE_DIFFERENCE in readme and "where to investigate" not in readme
     assert f"{release_package.END_USE_INTERVAL} {release_package.END_USE_DIFFERENCE}" in readme
