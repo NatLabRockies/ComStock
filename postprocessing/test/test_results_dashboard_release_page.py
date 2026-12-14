@@ -462,6 +462,8 @@ def test_the_package_publishes_the_interval_of_each_cbecs_intensity(tmp_path):
         assert "fewer than 20 responding buildings" in text.loc["cbecs_sample_size", "field_description"]
         for test in ("within_cbecs_ci95", "within_cbecs_eui_ci95"):
             assert text.loc[test, "field_description"].endswith("Blank where there is no interval."), (name, test)
+            # a test against the sampling error only, never the accuracy of an EIA end use (owner, 12-14)
+            assert release_package.SAMPLING_ONLY in text.loc[test, "field_description"], (name, test)
     units = dic[dic["field_location"] == "data/annual_vs_cbecs.csv"].set_index("field_name")["units"]
     assert units[EUI_INTERVAL_COLUMNS].tolist() == ["kBtu/ft2", "%", "kBtu/ft2", "kBtu/ft2", ""]
 
@@ -521,13 +523,12 @@ def test_the_overview_cards_test_the_total_and_the_intensity(tmp_path):
     assert '${c.euiTested?"total: ":""}${verdict(c.outside,c.tested)}' in page
     assert "${verdict(c.euiOutside,true)}" in page
     assert "totals and ${nEuiOut} of" in page and "To test a difference, use the" in page
-    # The reason is in the floor-area note of the page and of the README, in the same words.
-    reason = "that error changes the ComStock total and the CBECS total together."
-    assert reason in " ".join(page.split())
+    # The floor-area note of the page and of the README names that interval, in the same words.
+    test = "Test it with the confidence interval of the intensity"
+    assert test in " ".join(page.split())
     readme = " ".join((out / "README.md").read_text(encoding="utf-8").split())
-    assert ("therefore a difference in energy intensity. To test such a difference, use the confidence "
-            "interval of the intensity (`within_cbecs_eui_ci95`).") in readme
-    assert reason in readme
+    assert ("therefore a difference in intensity. Test it with the confidence interval of the intensity "
+            "(`within_cbecs_eui_ci95`).") in readme
 
     # An assessment that predates the interval of the intensity: the README does not name a test.
     old = tmp_path / "old"
@@ -539,7 +540,7 @@ def test_the_overview_cards_test_the_total_and_the_intensity(tmp_path):
         before / "metrics" / "annual_vs_cbecs_by_building_type.csv", index=False)
     readme = (release_package.build(before, old / "comparison_plots") / "README.md").read_text(encoding="utf-8")
     assert "By design, ComStock 2026 R1 has the same floor area as CBECS" in readme
-    assert "To test such a difference" not in readme and reason not in readme
+    assert test not in readme
 
 
 def test_the_release_page_says_where_its_code_is(tmp_path, monkeypatch):
@@ -627,16 +628,25 @@ def test_the_release_page_saves_itself_and_says_how_to_download_the_data(tmp_pat
     folder = "s3://oedi-data-lake/" + OEDI_PREFIX
     viewer = "https://data.openei.org/s3_viewer?bucket=oedi-data-lake&prefix=" + OEDI_PREFIX.replace("/", "%2F")
     assert release_package.publish_destination(out) == folder
-    assert dashboard.read_payload(page)["oediFolder"] == {"s3": folder, "viewer": viewer}
+    # With the two places that say what changed in the release: its README beside the folder,
+    # and its release notes at the GitHub tag "2026-1".
+    release_readme = ("https://oedi-data-lake.s3.amazonaws.com/" + OEDI_PREFIX.removesuffix("comparison_plots/")
+                      + "README.md")
+    notes = "https://github.com/NatLabRockies/ComStock/releases/tag/2026-1"
+    assert dashboard.read_payload(page)["oediFolder"] == {"s3": folder, "viewer": viewer,
+                                                          "readme": release_readme, "release_notes": notes}
     assert "<h2>Download the page and the data</h2>" in page
-    assert "aws s3 cp --no-sign-request --recursive ${esc(s3)} ${esc(folderName)}" in page
+    # The local folder as a path, so the space before it does not read as a typing error.
+    assert "aws s3 cp --no-sign-request --recursive ${esc(s3)} ./${esc(folderName)}/" in page
 
     readme = (out / "README.md").read_text(encoding="utf-8")
     assert readme.index("## How to open and download") < readme.index("## Files")
     size = (out / "comparison_dashboard.html").stat().st_size
     assert f"It is one file of {size / 1e6:.1f} MB." in readme
     assert f"[OEDI file viewer]({viewer})" in readme
-    assert f"aws s3 cp --no-sign-request --recursive {folder} comparison_plots" in readme
+    assert f"aws s3 cp --no-sign-request --recursive {folder} ./comparison_plots/" in readme
+    assert "The command has two locations: the folder on OEDI, then `./comparison_plots/`" in readme
+    assert f"[release notes]({notes})" in readme and f"[README of the release]({release_readme})" in readme
     assert f"The page needs a recent web browser: {release_package.BROWSERS}." in readme
     # A list, not a table: the table of files stays the only table that lists files.
     section = readme[readme.index("## How to open and download"):readme.index("## Files")]
@@ -647,6 +657,61 @@ def test_the_release_page_saves_itself_and_says_how_to_download_the_data(tmp_pat
     standard = dashboard.build(_assessment(tmp_path / "standard", ["r3_2025", "r1_2026"]), tmp_path / "standard.html")
     text = standard.read_text(encoding="utf-8")
     assert 'id="download"' not in text and "oediFolder" not in dashboard.read_payload(text)
+
+
+def test_a_known_issue_goes_with_the_releases_that_have_it():
+    """2025 Releases 1 to 3 counted some buildings two or three times. A reader asked why 2025 R3
+    has more floor area than CBECS: the page and the README give the reason and its link for
+    those releases only."""
+    root = "s3://oedi-data-lake/nrel-pds-building-stock/end-use-load-profiles-for-us-building-stock/"
+    for n in (1, 2, 3):
+        (issue,) = dashboard.known_issues({"dataset": f"{root}2025/comstock_amy2018_release_{n}/"})
+        assert issue["topic"] == "floor_area" and "dataset" not in issue
+        assert issue["url"].endswith("/2025_releases_1_2_3_building_weights_known_issue.html")
+    for dataset in (f"{root}2026/comstock_amy2018_release_1/", f"{root}2024/comstock_amy2018_release_2/"):
+        assert dashboard.known_issues({"dataset": dataset}) == []
+    assert dashboard.known_issues(None) == [] and dashboard.known_issues({}) == []
+
+    published = [{"label": "2026 R1", "role": "release under review",
+                  "oedi": {"dataset": f"{root}2026/comstock_amy2018_release_1/"}},
+                 {"label": "2025 R3", "role": "comparison release",
+                  "oedi": {"dataset": f"{root}2025/comstock_amy2018_release_3/"}}]
+    rows = [("2026 R1", "All", 0.0), ("2026 R1", "Office", 0.1),
+            ("2025 R3", "All", 5.4), ("2025 R3", "Office", 4.6), ("2025 R3", "Warehouse", 6.2)]
+    annual = pd.DataFrame([dict(release=r, breakdown="building_type", metric="sqft", category=c,
+                                pct_difference=p) for r, c, p in rows])
+    text = release_package._other_floor_area_text(annual, published, "2026 R1")
+    # One sentence: the size, the cause, and the link for the rest.
+    assert text == ("The floor area of ComStock 2025 R3 is 5.4% above CBECS nationally because a postprocessing "
+                    "error in the 2025 releases counted some buildings two or three times (see the "
+                    f"[known issue]({dashboard.KNOWN_ISSUES[0]['url']})).")
+    # Nothing to say for a release with the CBECS floor area, or for one with no known issue.
+    level = annual.assign(pct_difference=annual["pct_difference"].where(annual["release"] != "2025 R3", 0.2))
+    assert release_package._other_floor_area_text(level, published, "2026 R1") == ""
+    unknown = [published[0], {**published[1], "oedi": {}}]
+    assert "known issue" not in release_package._other_floor_area_text(annual, unknown, "2026 R1")
+
+
+def test_the_readme_names_the_climate_zones_and_the_types_not_modeled(tmp_path):
+    """Readers asked which climate zones the breakdown uses and which building types ComStock
+    leaves out. The README and the page say both, say what an end-use difference is for, and say
+    that the interval of an end use is the sampling error only (owner, 12-14)."""
+    out = release_package.build(_with_data(tmp_path), tmp_path / "comparison_plots")
+    readme = " ".join((out / "README.md").read_text(encoding="utf-8").split())
+    assert ("**Climate zones** are the ASHRAE/IECC 2006 climate zones of the weather file that each "
+            "ComStock model is simulated with") in readme
+    assert f"[building types that ComStock does not model]({release_package.NOT_MODELED_TYPES})" in readme
+    assert release_package.END_USE_DIFFERENCE in readme and "where to investigate" not in readme
+    assert f"{release_package.END_USE_INTERVAL} {release_package.END_USE_DIFFERENCE}" in readme
+    page = (out / "comparison_dashboard.html").read_text(encoding="utf-8")
+    assert release_package.NOT_MODELED_TYPES in page and "where to\n" not in page
+    assert "find where to investigate" not in " ".join(page.split())
+    # the same words on the page (dashboard.js END_USE_INTERVAL), in the Annual and About tabs
+    assert release_package.END_USE_INTERVAL in " ".join(page.split())
+    assert page.count("${END_USE_INTERVAL} ${END_USE_DIFFERENCE}") == 2
+    # and in short under each end-use chart (HATCH_NOTE)
+    assert ("Their whiskers show only the sampling error of the survey, not how well EIA's models "
+            "estimate the end use.") in " ".join(page.split())
 
 
 # ---------------------------------------------------------------------------

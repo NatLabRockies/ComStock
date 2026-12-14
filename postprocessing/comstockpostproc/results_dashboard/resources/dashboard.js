@@ -237,7 +237,9 @@ function showTip(html, ev){
   if (y+h > innerHeight-8) y = ev.clientY-h-pad;
   tip.style.left=x+"px"; tip.style.top=y+"px";
 }
-const hideTip = () => tip.style.opacity = 0;
+// The "i" button whose note is pinned open by a click (wireInfoButtons). A hidden tip has no pin.
+let infoPinned=null;
+const hideTip = () => { tip.style.opacity = 0; infoPinned = null; };
 
 function diffColor(p){
   if (p===null||p===undefined||Number.isNaN(p)) return "transparent";
@@ -315,7 +317,11 @@ function groupedBar(host, rows, series, opts={}){
   const plan = tickPlan(rows.map(r=>r.label), slot+gap);
   // opts.minPadB and opts.yMax give subplots drawn side by side one baseline and
   // one y scale, whatever the length of their labels or the size of their bars.
-  const padB = Math.max(plan.pad, opts.minPadB||0);
+  /* opts.xLabel: an axis title under the tick labels, where the categories need a unit or a
+     definition, as the floor-area bins (ft²) and the climate zones (which set) do. A reader
+     found the bins without units (2026 R1 review, 12-14). */
+  const xLabH = opts.xLabel ? 17 : 0;
+  const padB = Math.max(plan.pad, opts.minPadB||0) + xLabH;
   // Each category group is centred in an equal slot, so the outer margins match
   // each other and every gap is the same width (the stray +30 on the right used
   // to make the whole plot look shifted left).
@@ -370,6 +376,8 @@ function groupedBar(host, rows, series, opts={}){
         series.map(s2=>`<div class="row"><span>${esc(s2.label)}</span><span>${fmt(r.values[s2.key],2)}</span></div>`).join("") +
         (r.ciLow!==null&&r.ciLow!==undefined
           ? `<div class="row"><span>CBECS 95% CI</span><span>${fmt(r.ciLow,2)}–${fmt(r.ciHigh,2)}</span></div>`:"") +
+        // r.tipRows: more [label, value] rows for the group, such as a difference
+        (r.tipRows||[]).map(([a,b])=>`<div class="row"><span>${esc(a)}</span><span>${esc(b)}</span></div>`).join("") +
         (r.note?`<div class="row"><span>${esc(r.note)}</span><span></span></div>`:""), ev));
       rect.addEventListener("mouseleave", hideTip);
       svg.appendChild(rect);
@@ -387,6 +395,10 @@ function groupedBar(host, rows, series, opts={}){
     const lx = x0+slot/2+6, ly = H-padB+18;
     tickLabel(svg, lx, ly, r.label, plan);
   });
+  if(opts.xLabel){
+    const xl = el("text",{x:padL+plotW/2, y:H-4, class:"axl", "text-anchor":"middle"});
+    xl.textContent = opts.xLabel; svg.appendChild(xl);
+  }
   svg.appendChild(el("line",{x1:padL-6,y1:y(0),x2:width-padR,y2:y(0),class:"zero"}));
   plotFrame(svg, padL, padT, width-padR-padL, H-padT-padB);
   // A chart that draws whiskers has their key in its expanded and its copied legend.
@@ -753,7 +765,7 @@ function wireGroups(){
 
 /* ---------- box plot: p05/p25/p50/p75/p95 per dataset per category ---------- */
 function boxPlot(host, cats, series, opts={}){
-  const padL=58, padR=12, padT=10;
+  const padL=58, padR=12;
   if(!cats.length){ host.innerHTML='<p class="note">No distribution data.</p>'; return; }
   // Bar width is capped, and the SVG is given an explicit pixel width, so a
   // one-category view renders at natural size instead of being stretched to the
@@ -763,18 +775,19 @@ function boxPlot(host, cats, series, opts={}){
   const bw=Math.max(6, Math.min(opts.compact?14:28, (opts.compact?320:600)/(n*k)));
   const slot=k*bw+(k-1)*inner;
   const plan = tickPlan(cats.map(c=>c.label), slot+gap);
-  const padB = plan.pad;
+  // opts.xLabel: an axis title under the tick labels, as groupedBar draws it.
+  const xLabH = opts.xLabel ? 17 : 0;
+  const padB = plan.pad + xLabH;
   const catSlot=slot+gap;                      // equal slots, group centred
   const plotW=n*catSlot;
   const width=padL+padR+plotW;
-  const H=(opts.height||300) + Math.max(0, padB-88), plotH=H-padT-padB;
   /* The scale must clear whatever is actually drawn: the violin tail and any
      outlier dot reach past p95, and clipping them would misrepresent the
      spread rather than merely look wrong. */
   /* opts.scale: "whiskers" (default) ends the axis just past the highest p95, so
      the boxes keep their size when a few buildings sit far out in the tail; the
-     density and outliers beyond it are cut at the frame and counted in the
-     corner. "full" restores the old behaviour, clearing every outlier dot and
+     density and outliers beyond it are cut at the frame and counted in a note
+     above it. "full" restores the old behaviour, clearing every outlier dot and
      KDE tail -- honest about the spread, and unreadable for a 15-type row. */
   const clipTails = (opts.scale||"whiskers")!=="full";
   const vals = cats.flatMap(c=>series.map(s=>c.stats[s.key]).filter(Boolean).flatMap(v=>{
@@ -785,7 +798,14 @@ function boxPlot(host, cats, series, opts={}){
   // The step is chosen over the drawn extent (whiskers, or everything), and the
   // axis ends on the first tick at or above it; that rounding is the headroom.
   const ax = niceAxis(0, Math.max(...vals.filter(v=>Number.isFinite(v)), 1e-9), 4), max = ax.hi;
-  let hiddenPts=0;
+  /* The outlier dots past the end of the axis, counted before the drawing, so that their note
+     can have a line of its own above the plot. Inside the plot, the whiskers that reach the
+     top ran through it and made it hard to read (2026 R1 review, 12-14). */
+  const hiddenPts = cats.reduce((a,c)=>a+series.reduce((b,s)=>{
+    const st=c.stats[s.key]; return b+(st?parseOutliers(st.outliers).filter(v=>v>max).length:0); },0),0);
+  const noteH = (clipTails && hiddenPts) ? 16 : 0;
+  const padT = 10 + noteH;
+  const H=(opts.height||300) + Math.max(0, padB-88) + noteH, plotH=H-padT-padB;
   const y = v => padT+plotH-(v/max)*plotH;
   // Compact charts scale DOWN to their container so side-by-side panels need no
   // scroll bars; they never scale up past natural size. Full-width charts keep a
@@ -841,7 +861,6 @@ function boxPlot(host, cats, series, opts={}){
         g.appendChild(el("line",{x1:x,y1:y(st.mean),x2:x+bw,y2:y(st.mean),
           stroke:"#111","stroke-width":1.4,"stroke-dasharray":"2.5 2"}));
       const outs=parseOutliers(st.outliers);
-      hiddenPts+=outs.filter(v=>v>max).length;
       outs.filter(v=>v>=0&&v<=max).forEach(v=>g.appendChild(el("circle",
         {cx, cy:y(v), r:1.15, fill:"var(--ink-2)","pointer-events":"none"})));
       g.addEventListener("mousemove", ev=>showTip(
@@ -860,10 +879,14 @@ function boxPlot(host, cats, series, opts={}){
     const lx=x0+slot/2+6, ly=H-padB+18;
     tickLabel(svg, lx, ly, c.label, plan);
   });
-  if(clipTails && hiddenPts){
-    // Left-anchored: a 15-type chart scrolls sideways, and a note at the far
-    // right edge would sit off-screen until the reader scrolled to it.
-    const n=el("text",{x:padL+6,y:padT+11,class:"ax","text-anchor":"start"});
+  if(opts.xLabel){
+    const xl=el("text",{x:padL+plotW/2, y:H-4, class:"axl", "text-anchor":"middle"});
+    xl.textContent=opts.xLabel; svg.appendChild(xl);
+  }
+  if(noteH){
+    // Left-anchored, above the frame: a 15-type chart scrolls sideways, and a note at
+    // the far right edge would sit off-screen until the reader scrolled to it.
+    const n=el("text",{x:padL,y:padT-5,class:"ax","text-anchor":"start"});
     n.textContent=`axis ends past p95 · ${fmt(hiddenPts,0)} outlier${hiddenPts===1?"":"s"} above`;
     svg.appendChild(n);
   }
@@ -1309,9 +1332,12 @@ function wireCopy(btn, getCharts, cols, title, legendItems){
 /* The hatched CBECS end-use bars, in the same words wherever they are drawn. */
 const HATCH_LABEL="CBECS end use (EIA model estimate)";
 const HATCH_BADGE=`<span class="badge">hatched CBECS bars = EIA model estimates</span>`;
+// Under each end-use chart. The whiskers sentence: a reader must not take the interval of an
+// end use for its accuracy (owner, 12-14; END_USE_INTERVAL says it in the intro and About).
 const HATCH_NOTE=`<p class="note">The hatched CBECS bars are end uses that EIA estimates with a model.
-  They are not metered values. A difference from a hatched bar is weaker evidence than a difference
-  from a metered fuel total.</p>`;
+  They are not metered values. Their whiskers show only the sampling error of the survey, not how
+  well EIA's models estimate the end use. A difference from a hatched bar is weaker evidence than a
+  difference from a metered fuel total.</p>`;
 function runLegendItems(withEnduseHatch){
   const items=[{color:D.cbecsColor,label:"CBECS 2018"}];
   if(withEnduseHatch) items.push({color:D.cbecsColor,label:HATCH_LABEL,hatch:true});
@@ -2269,15 +2295,15 @@ function renderCross(){
     const suffix=noCbecs?" — ComStock only, no CBECS reference":"";
     FUELS.forEach(([m,slug,fuelLab])=>{
       groupedBar($(`#x-${dim}-${slug}-tot`), crossRows(dim,m,"total"), annualSeries(),
-        {height:230, yLabel:"TBtu", compact:true,
+        {height:230, yLabel:"TBtu", compact:true, xLabel:dimAxis(dim),
          copy:{title:`${fuelLab} by ${binLab} — total (TBtu)${suffix}`, legend:legend()}});
       groupedBar($(`#x-${dim}-${slug}-eui`), crossRows(dim,m,"eui"), annualSeries(),
-        {height:230, yLabel:"kBtu/ft²·yr", compact:true,
+        {height:230, yLabel:"kBtu/ft²·yr", compact:true, xLabel:dimAxis(dim),
          copy:{title:`${fuelLab} by ${binLab} — intensity (kBtu/ft²·yr)${suffix}`,
                legend:legend()}});
       const areaHost=$(`#x-${dim}-${slug}-area`);
       if(areaHost) groupedBar(areaHost, crossRows(dim,"sqft","total"), annualSeries(),
-        {height:230, yLabel:"Mft²", compact:true,
+        {height:230, yLabel:"Mft²", compact:true, xLabel:dimAxis(dim),
          copy:{title:`Floor area by ${binLab} (Mft²)${suffix}`, legend:legend()}});
     });
     if(dim==="building_type"){
@@ -2351,13 +2377,13 @@ function renderAnnual(){
     const binLab=(D.dimensions[dim]||{label:dim}).label.toLowerCase();
     FUELS.forEach(([m,slug,fuelLab])=>{
       groupedBar($(`#p-${dim}-${slug}-tot`), pairRows(dim,bt,m,"total"), annualSeries(),
-        {height:230, yLabel:"TBtu", compact:true,
+        {height:230, yLabel:"TBtu", compact:true, xLabel:dimAxis(dim),
          copy:{title:`${fuelLab} by ${binLab} — ${bt} — total (TBtu)`, legend:runLegendItems(false)}});
       groupedBar($(`#p-${dim}-${slug}-eui`), pairRows(dim,bt,m,"eui"), annualSeries(),
-        {height:230, yLabel:"kBtu/ft²·yr", compact:true,
+        {height:230, yLabel:"kBtu/ft²·yr", compact:true, xLabel:dimAxis(dim),
          copy:{title:`${fuelLab} by ${binLab} — ${bt} — intensity (kBtu/ft²·yr)`, legend:runLegendItems(false)}});
       groupedBar($(`#p-${dim}-${slug}-area`), pairRows(dim,bt,"sqft","total"), annualSeries(),
-        {height:230, yLabel:"Mft²", compact:true,
+        {height:230, yLabel:"Mft²", compact:true, xLabel:dimAxis(dim),
          copy:{title:`Floor area by ${binLab} — ${bt} (Mft²)`, legend:runLegendItems(false)}});
     });
   });
@@ -2520,7 +2546,7 @@ function renderDistributions(){
     EUI_METRICS.forEach(([m,ml])=>{
       boxPlot($(`#dist-${dim}-${m.replace(/[^a-z_]/g,"")}`),
               boxes[`${dim}|${m}`], datasets,
-              {height:compact?260:290, compact, scale:state.distScale||"whiskers",
+              {height:compact?260:290, compact, scale:state.distScale||"whiskers", xLabel:dimAxis(dim),
                copy:{title:`${ml} EUI by ${lab} (kBtu/ft²·yr, ${basis==="count"?"building":"floor-area"}-weighted)`,
                      legend:datasetLegendItems().concat(
                        hasFaded(boxes[`${dim}|${m}`])?[FADED_ITEM]:[])}});
@@ -2686,16 +2712,28 @@ function wireAmiRegion(){
    ComStock's base load, as a share of its peak, is from the meters', in
    percentage points: its sign is the direction. The second is how far the daily
    load shape is from the meters', as the share of the day's electricity in
-   different hours. Each has a column per region and their median, one number per
-   cell and one hue for its size, so a darker cell is further from the meters in
-   either table. A release ticked in the header shows its value under each cell.
-   The all-types view has a row per building type, and a cell opens that type in
-   that region. A building type's view has the same two tables under its duration
+   different hours. Each has a column per region and their median, and one number
+   per cell. Both tables shade a cell in the color of the release under review,
+   whose value it is: white at 0, and darker further from 0, either way. They were
+   pink, a hue no dataset is drawn in, and a reader took the pink for an error
+   beside a blue key (2026 R1 review, 12-14). Blue for a peakier day and orange for
+   a flatter one was tried and dropped: orange is the color of 2025 R3 (owner,
+   12-14). A release ticked in the header shows its value under each cell. The
+   all-types view has a row per building type, and a cell opens that type in that
+   region. A building type's view has the same two tables under its duration
    curve, with a row per season and day type, and a cell shows that region. */
-const SHAPE_HUE = "204,121,167";   // a hue no dataset is drawn in, so it reads as size alone
+// "#0072B2" -> "0,114,178", for an rgba() of a color the driver sends as hex
+function rgbTriplet(hex, fallback){
+  const m=/^#([0-9a-f]{6})$/i.exec(String(hex||"").trim());
+  if(!m) return fallback;
+  const n=parseInt(m[1],16);
+  return `${n>>16&255},${n>>8&255},${n&255}`;
+}
+// No shade at 0 (owner, 12-14: "0 needs to be white"), full strength at `full` and beyond.
+const shadeAlpha=(v,full)=>(0.6*Math.min(Math.abs(v)/full,1)).toFixed(3);
 // `full` is the size drawn at full strength; anything further from zero looks the same.
 function shapeShade(v, full=15){
-  return isNum(v) ? `rgba(${SHAPE_HUE},${(0.07+0.53*Math.min(Math.abs(v)/full,1)).toFixed(3)})` : "transparent";
+  return isNum(v) ? `rgba(${rgbTriplet(runColor(PRIMARY),"0,114,178")},${shadeAlpha(v,full)})` : "transparent";
 }
 const B2P_FULL = 30;   // base-to-peak difference shaded at full strength, percentage points
 // a difference in whole points with its sign, written as pct() writes one: "+9", "-28", "0"
@@ -2764,9 +2802,8 @@ function amiShapeTables(o){
   const shape=of("shape_difference_pct"), diff=of("base_to_peak_difference_pp");
   const ramp=(from,to,full)=>`<span class="key">${from}<span class="ramp" style="background:linear-gradient(90deg,${
     shapeShade(0,full)},${shapeShade(full,full)})"></span>${to}</span>`;
-  const runsKey=others.length
-    ? swatch(runColor(PRIMARY),`${P}, shaded`)+others.map(r=>swatch(r.color,`${runShort(r.key)}, beneath`)).join("")
-    : "";
+  const runsKey=others.length ? swatch(runColor(PRIMARY),`${P}, shaded`)
+    +others.map(r=>swatch(r.color,`${runShort(r.key)}, beneath`)).join("") : "";
   const grid=(cls,get,text,shade)=>amiGrid(cls, o.head, rows, regions, others, get, text, shade, o.sel);
   // what a dash means, only where the tables have one
   const dash=rows.some(r=>regions.some(rg=>!isNum(diff(PRIMARY,r.key,rg)))) ? o.dash : "";
@@ -2952,6 +2989,8 @@ function periodTable(rows){
 
 /* The release page's caption for the AMI profiles: what the selected scale
    compares, and why a normalized scale is the default. */
+// The key of the dashed lines around a metered mean, in every AMI legend.
+const AMI_CI_LABEL="AMI 80% confidence interval";
 function amiProfileNoteRelease(hasOthers){
   const scale = state.amiMode==="daytype"
     ? `<b>Day sum = 1</b> divides the profile of each day type by its own 24-hour total. The panels
@@ -2965,7 +3004,7 @@ function amiProfileNoteRelease(hasOthers){
   return `${scale}
     The stacked areas are the end uses of ${runShort(PRIMARY)}. The dash-dot line is their total.
     The solid line is the metered mean. The thin dashed lines above and below it are the 80%
-    confidence interval of that mean.${hasOthers?` A dashed colored line is the total of a release selected at
+    confidence interval of that mean.${hasOthers?` A dashed colored line is the total of a ComStock release selected at
     <i>Compare with</i> in the header.`:""}
     To hide an end use or a line, click it in the legend. Click it again to show it.
     The legend gives the number of models behind each profile. For the meters, it gives the lowest
@@ -3074,6 +3113,12 @@ function renderAmi(){
           line:true, dashdot:true, lineKey:"total"});
         if(all||!hidLines.has("ami")) items.push({color:"#1a1d1f",
           label:`AMI metered${nMeters()}`, line:true, lineKey:"ami"});
+        /* The dashed lines around the metered mean, keyed where they are drawn: with the meters
+           on, and where the meters have a sampling uncertainty (with none, the lines lie on the
+           mean). A reader found them in the note only (2026 R1 review, 12-14). Not a switch:
+           they go with the meters. */
+        if(!hidLines.has("ami")&&pts.some(p=>(p.ami_sample_uncertainty||0)>0))
+          items.push({color:"#1a1d1f", label:AMI_CI_LABEL, line:true, dash:true});
       } else if(keyed.has(r.key)){
         items.push({color:runColor(r.key), label:`${runShort(r.key)} total`, line:true, dash:true, runKey:r.key});
       }
@@ -3344,8 +3389,13 @@ function renderAmi(){
       const l=ldcLines.find(x=>x.runKey===r.key);
       return l?[{color:l.color,label:`${l.label} (dashed)`,line:true,dash:true}]:[];
     });
-    ldcLegend.push({color:"#1a1d1f",label:"AMI metered",line:true},
-                   {color:"#1a1d1f",label:"AMI 80% CI (dashed)",line:true,dash:true});
+    ldcLegend.push({color:"#1a1d1f",label:"AMI metered",line:true});
+    // the interval only where it is wider than the line (see ldcPts)
+    if(ldcPts.some(p=>isNum(p.amiHi)&&p.amiHi>p.ami))
+      ldcLegend.push({color:"#1a1d1f",label:AMI_CI_LABEL,line:true,dash:true});
+    /* The same keys on the page as in the copy and the expanded view. The page had no key,
+       and a reader could not tell the lines apart (2026 R1 review, 12-14). */
+    $("#ldc").insertAdjacentHTML("beforebegin", legendHTML(ldcLegend));
     ldcChart($("#ldc"), ldcPts, {comstockColor:runColor(PRIMARY), extraLines:ldcLines, yMax:ldcAlso,
       copy:{title:`${bt} — ${region} — load duration curve (kWh/ft², full year)`,
             legend:ldcLegend}});
@@ -5919,12 +5969,47 @@ const dpNational = (metric, run) => DP.find(r=>r.dimension==="none"
 const dpOther = runs =>
   (SECONDARY&&runs.includes(SECONDARY.key)) ? SECONDARY.key : runs.find(k=>k!==PRIMARY);
 
+/* The difference of the two weighted means as a percent of the earlier release's mean
+   (2026 R1 review, 12-14). Blank where a percent says nothing: a parameter already in
+   percent, where it would be a percent of a percent; an absolute temperature, whose percent
+   depends on where the scale has its zero; and an earlier mean of zero. Plain text: the
+   column beside it carries the shade. */
+const DP_NO_PCT = new Set(["htg_sp","clg_sp"]);   // occupied setpoints, °F
+function dpPctDiff(m, d, vO){
+  if(m.unit==="%"||DP_NO_PCT.has(m.metric)) return "";
+  if(d===null||vO===null||vO===0) return "";
+  return pct(100*d/Math.abs(vO));
+}
+/* A small round "i" that shows a note: on hover, on keyboard focus, and pinned on a click
+   or a tap until the next one. The title attribute alone showed only after a still hover,
+   and never on a touch screen (2026 R1 review, 12-14). wireInfoButtons handles them all. */
+const infoButton=(note, label)=>`<button type="button" class="info" data-tip="${esc(note)}"
+  aria-label="${esc(label)}">i</button>`;
+function wireInfoButtons(){
+  const info=e=>e.target&&e.target.closest ? e.target.closest("button.info") : null;
+  // beside the button when the event has no pointer position (keyboard focus, a pin)
+  const at=b=>{ const r=b.getBoundingClientRect(); return {clientX:r.right, clientY:r.bottom}; };
+  const show=(b,ev)=>showTip(`<div>${esc(b.dataset.tip)}</div>`, ev&&ev.clientX ? ev : at(b));
+  document.addEventListener("mouseover",e=>{ const b=info(e); if(b) show(b,e); });
+  // leaving a button shows the pinned note again, if there is one
+  document.addEventListener("mouseout",e=>{ const b=info(e); if(!b) return;
+    if(infoPinned){ const p=infoPinned; show(p); infoPinned=p; } else hideTip(); });
+  document.addEventListener("focusin",e=>{ const b=info(e); if(b&&!infoPinned) show(b); });
+  document.addEventListener("focusout",e=>{ if(info(e)) hideTip(); });
+  document.addEventListener("click",e=>{
+    const b=info(e);
+    if(b){ if(infoPinned===b) hideTip(); else { show(b); infoPinned=b; } return; }
+    if(infoPinned) hideTip();
+  });
+  document.addEventListener("keydown",e=>{ if(e.key==="Escape"&&infoPinned) hideTip(); });
+}
 function dpTable(group){
   const runs=dpRuns(), mets=dpMetricsIn(group);
   if(!mets.length) return '<p class="note">No parameters in this group.</p>';
   const other=dpOther(runs);
   const bt=dpBtype();
-  const nMean=runs.length+(other?1:0);
+  // the means, then the difference in the parameter's unit and as a percent
+  const nMean=runs.length+(other?2:0);
   // The release page drops the unweighted per-model spread: it describes the
   // sample of models, not the building stock, and reads as a second answer.
   const spread=!RELEASE;
@@ -5936,7 +6021,7 @@ function dpTable(group){
       <th rowspan="2">applies to</th></tr>
     <tr>
     ${runs.map(k=>`<th>${runHead(k)}</th>`).join("")}
-    ${other?`<th>Δ vs ${runHead(other)}</th>`:""}
+    ${other?`<th>Δ vs ${runHead(other)}</th><th>Δ vs ${runHead(other)}, %</th>`:""}
     ${spread?"<th>median (p50)</th><th>p10–p90</th>":""}</tr></thead><tbody>`;
   mets.forEach(m=>{
     const byRun={};
@@ -5947,8 +6032,7 @@ function dpTable(group){
     const d=(vP!==null&&vO!==null)?vP-vO:null;
     const cov=dpNum(p.coverage_pct);
     const low=cov!==null&&cov<90;
-    t+=`<tr><td class="list">${m.name}${m.note?` <span class="badge" title="${
-        String(m.note).replace(/"/g,"&quot;")}">i</span>`:""}</td>
+    t+=`<tr><td class="list">${m.name}${m.note?` ${infoButton(m.note, `About ${m.name}`)}`:""}</td>
       <td style="color:var(--ink-3)">${m.unit}</td>
       ${runs.map(k=>{ const r=byRun[k]; const v=r?dpNum(r.wmean):null;
         /* Three different absences. No row at all: that release's tables lack
@@ -5967,7 +6051,8 @@ function dpTable(group){
         // direction of change that the number does not actually support
         const zero=Number(String(txt).replace(/[^0-9.-]/g,""))===0;
         return `<span class="cell" style="background:${zero?"transparent":diffColor(d)}">${
-          zero?"0":(d>0?"+":"")+txt}</span>`;})()}</td>`:""}
+          zero?"0":(d>0?"+":"")+txt}</span>`;})()}</td>
+      <td>${dpPctDiff(m, d, vO)}</td>`:""}
       ${spread?`<td>${dpNum(p.p50)===null
         ? absentTag("noValue", Number(p.n_models)===0 ? "no qualifying model, so no median" : "")
         : fmt(dpNum(p.p50),dpDec(dpNum(p.p50)))}</td>
@@ -6015,7 +6100,8 @@ const HF_THIN_FUEL_N = 5;
 
 // Datasets in reading order: the reference first, then the releases oldest-last,
 // matching the left-to-right convention used everywhere else on the page.
-const hfSeries = () => [{run:HF_CBECS, label:"CBECS 2018", color:"var(--ink-2)"}]
+// CBECS in its color on every other tab (a reader asked why it was gray here, 2026 R1 review, 12-14).
+const hfSeries = () => [{run:HF_CBECS, label:"CBECS 2018", color:D.cbecsColor||"#009E73"}]
   .concat(RUNS.map(r=>({run:r.key, label:runShort(r.key), color:runColor(r.key)})))
   .filter(s=>HF.some(r=>r.run===s.run));
 
@@ -6179,7 +6265,7 @@ function renderHeatingFuel(host){
   }
   if(!nat.length){
     host.innerHTML = `<div class="panel"><p class="note">No heating-fuel rows for
-      <b>${scope}</b>. This is a coverage gap in the reference or the release, not a model
+      <b>${scope}</b>. This is a coverage gap in the reference or the ComStock release, not a model
       result.</p></div>`;
     return;
   }
@@ -6304,7 +6390,9 @@ function renderDesignParams(){
   const DIMS=dpDims();
   const dim=DIMS.some(d=>d[0]===state.dpDim)
     ? state.dpDim : (DIMS[0]||["vintage"])[0];
-  const dimLab=(DIMS.find(d=>d[0]===dim)||[dim,dim])[1].toLowerCase();
+  // Lower case inside a title, but an acronym keeps its capitals: "by HVAC system", not
+  // "by hvac system" (2026 R1 review, 12-14).
+  const dimLab=(DIMS.find(d=>d[0]===dim)||[dim,dim])[1].replace(/^[A-Z](?=[a-z])/, c=>c.toLowerCase());
   const mets=dpMetricsIn(group);
   const runs=dpRuns();
   const other=dpOther(runs);   // undefined in single-run mode
@@ -6314,10 +6402,11 @@ function renderDesignParams(){
   const intro = RELEASE
     ? `Model inputs for ${scope}. Each value is a <b>weighted mean</b> over the part of the stock
        that the parameter applies to. The last column names that part and gives its share. Hover
-       over <b>i</b> to see what the mean excludes. No mean includes default or placeholder
-       values.${other?` The difference column is ${runShort(PRIMARY)} minus ${runShort(other)}.
-       Each release models its own sample of the stock. A small difference in an input that did
-       not change between releases is therefore a result of sampling.`:""}`
+       over or click <b>i</b> to see what the mean excludes. No mean includes default or placeholder
+       values.${other?` The two difference columns are ${runShort(PRIMARY)} minus ${runShort(other)},
+       in the unit of the parameter and as a percent of ${runShort(other)}. Each ComStock release
+       models its own sample of the stock. A small difference in an input that did not change
+       between the releases is therefore a result of sampling.`:""}`
     : null;
   let h=`<div class="panel"><div class="head" style="margin:0">
       <h2 style="margin:0">Design parameters — modeling inputs</h2></div>
@@ -6329,8 +6418,9 @@ function renderDesignParams(){
     models carries a usable value, the cell says so. <b>median (p50)</b> and <b>p10–p90</b> are
     ${runShort(PRIMARY)} only and are <b>unweighted</b> — one vote per model in the apportioned
     table, not per building represented — so they will not agree with the weighted mean and are
-    not the median building in the stock.${other?` The difference column is ${runShort(PRIMARY)}
-    − ${runShort(other)} of the two weighted means. ${allocationNote(PRIMARY, other)}`:""}`}</p>
+    not the median building in the stock.${other?` The difference columns are ${runShort(PRIMARY)}
+    − ${runShort(other)} of the two weighted means, in the parameter's unit and as a percent of
+    ${runShort(other)}. ${allocationNote(PRIMARY, other)}`:""}`}</p>
     <div class="head" style="margin:10px 0 0"><span class="legend-title"
         style="margin:0 8px 0 0">Group</span>
       <div class="tabs" role="group" aria-label="Parameter group" id="dpGroupCtl">
@@ -6379,6 +6469,11 @@ function renderDesignParams(){
         <span class="badge">${runShort(PRIMARY)} weighted mean</span>
         <span class="badge">tile grid, not to scale</span></h2>
       <div id="dp-map"></div></div>`;
+  // Which states make up each census division, under the charts by census division.
+  if(dim==="census_division")
+    h+=`<div class="panel"><h2 style="margin-top:0">The census divisions
+        <span class="badge">tile grid, not to scale</span></h2>
+      <div id="dp-divmap"></div></div>`;
 
   $("#view").innerHTML=h;
 
@@ -6392,10 +6487,16 @@ function renderDesignParams(){
         const r=rows.find(x=>x.category===c&&x.run===k);
         values[k]=r?dpNum(r.wmean):null;    // null draws no bar; never a zero
       });
-      return {label:c, values, ciLow:null, ciHigh:null, hatched:false};
+      /* The percent difference in the hover of each pair of bars, as the national table's
+         column gives it (dpPctDiff, and blank where that column is blank). Labels on the bars
+         would crowd a chart of up to 31 pairs (owner, 12-14: "do it as a hover"). */
+      const vP=values[PRIMARY], vO=other?values[other]:null;
+      const pctTxt=(vP!==null&&vO!==null&&vP!==undefined&&vO!==undefined) ? dpPctDiff(m, vP-vO, vO) : "";
+      return {label:c, values, ciLow:null, ciHigh:null, hatched:false,
+              tipRows: pctTxt ? [[`Δ vs ${runShort(other)}, %`, pctTxt]] : []};
     }).filter(r=>runs.some(k=>r.values[k]!==null));
     groupedBar($(`#dp-${m.metric}`), data, series,
-      {height:250, compact:true, yLabel:m.unit,
+      {height:250, compact:true, yLabel:m.unit, xLabel:dimAxis(dim),
        copy:{title:`${m.name} by ${dimLab} — weighted mean (${m.unit})`,
              legend:series.map(x=>({color:x.color,label:x.label}))}});
   });
@@ -6404,6 +6505,7 @@ function renderDesignParams(){
     `${group} by ${dimLab} — weighted means`, 3);
 
   if(dim==="state"&&mets.length&&bt==="All") renderStateTiles(mets[0]);
+  if(dim==="census_division") renderDivisionTiles($("#dp-divmap"));
 
   document.querySelectorAll("[data-dpg]").forEach(b=>b.addEventListener("click",()=>{
     state.dpGroup=b.dataset.dpg; renderDesignParams(); syncHash(); }));
@@ -6465,6 +6567,66 @@ function renderStateTiles(met){
   host.innerHTML="";
   attachChart(host, svg,
     {title:`${met.name} by state — ${met.unit} (${runShort(PRIMARY)})`, legend:[]});
+}
+
+/* The census divisions on the state tile grid, under the charts by census division: which
+   states each division holds. A reviewer asked for a map of the divisions (2026 R1 review,
+   12-14). Nine divisions are too many for nine hues, so the hue is the census region and the
+   shade is the division within it, and a line divides two divisions. The legend names them,
+   and a tile's tip names its division. */
+const CENSUS_DIVISIONS=[
+  ["Northeast",["New England",["CT","ME","MA","NH","RI","VT"],"#dce5ee"],
+               ["Middle Atlantic",["NJ","NY","PA"],"#b5c7da"]],
+  ["Midwest",  ["East North Central",["IL","IN","MI","OH","WI"],"#dfe9d9"],
+               ["West North Central",["IA","KS","MN","MO","NE","ND","SD"],"#bcd0b2"]],
+  ["South",    ["South Atlantic",["DE","DC","FL","GA","MD","NC","SC","VA","WV"],"#f1e5d1"],
+               ["East South Central",["AL","KY","MS","TN"],"#e0c69e"],
+               ["West South Central",["AR","LA","OK","TX"],"#cda774"]],
+  ["West",     ["Mountain",["AZ","CO","ID","MT","NV","NM","UT","WY"],"#d0b8cc"],
+               ["Pacific",["AK","CA","HI","OR","WA"],"#ebdfe9"]]];
+function renderDivisionTiles(host){
+  if(!host) return;
+  const div={}, items=[];
+  CENSUS_DIVISIONS.forEach(([region,...ds])=>ds.forEach(([name,states,color])=>{
+    items.push({color, label:name, region});
+    states.forEach(st=>{ div[st]={name, region, color}; });
+  }));
+  const CELL=30, GAP=4, COLS=11, ROWS=7, X0=8, Y0=8;
+  const W=X0*2+COLS*(CELL+GAP)-GAP, H=Y0*2+ROWS*(CELL+GAP)-GAP;
+  const svg=el("svg",{viewBox:`0 0 ${W} ${H}`, style:figStyle(W)});
+  const at=(r,c)=>Object.keys(STATE_GRID).find(s=>STATE_GRID[s][0]===r&&STATE_GRID[s][1]===c);
+  Object.keys(STATE_GRID).forEach(st=>{
+    const [r,c]=STATE_GRID[st], d=div[st]; if(!d) return;
+    const x=X0+c*(CELL+GAP), y=Y0+r*(CELL+GAP);
+    const rect=el("rect",{x,y,width:CELL,height:CELL,rx:3,fill:d.color});
+    rect.addEventListener("mousemove",ev=>showTip(`<b>${st}</b><div class="row"><span>${
+      esc(d.name)}</span><span>${esc(d.region)}</span></div>`,ev));
+    rect.addEventListener("mouseleave",hideTip);
+    svg.appendChild(rect);
+    const lab=el("text",{x:x+CELL/2,y:y+CELL/2+4,"text-anchor":"middle",
+      style:"font-size:10.5px;font-weight:600;fill:#1a1d1f;pointer-events:none"});
+    lab.textContent=st; svg.appendChild(lab);
+    // a line in the gap to the right and below, where the next tile is in another division
+    [[0,1],[1,0]].forEach(([dr,dc])=>{
+      const nb=at(r+dr,c+dc);
+      if(!nb||!div[nb]||div[nb].name===d.name) return;
+      const g=GAP/2, line={stroke:"var(--ink-2)","stroke-width":2,"stroke-linecap":"round"};
+      svg.appendChild(el("line", dc
+        ? {...line, x1:x+CELL+g, y1:y-g, x2:x+CELL+g, y2:y+CELL+g}
+        : {...line, x1:x-g, y1:y+CELL+g, x2:x+CELL+g, y2:y+CELL+g}));
+    });
+  });
+  host.innerHTML=`<p class="note" style="margin-top:0">The U.S. Census Bureau's nine divisions,
+    in four regions. Each tile is a state.</p>
+    <div style="display:flex;gap:22px;flex-wrap:wrap;align-items:flex-start">
+      <div id="dp-divmap-fig" style="flex:0 0 auto"></div>
+      <div>${CENSUS_DIVISIONS.map(([region,...ds])=>`<div class="legend-title"
+          style="font-size:11.5px;font-weight:650;color:var(--ink-2);margin:6px 0 3px">${region}</div>
+        <div class="legend" style="flex-direction:column;align-items:flex-start;gap:4px;margin:0">${
+          ds.map(([name,states,color])=>`<span class="key"><span class="sw" style="background:${
+            color};border:1px solid var(--line)"></span>${name}: ${states.join(", ")}</span>`).join("")}</div>`)
+        .join("")}</div></div>`;
+  attachChart($("#dp-divmap-fig"), svg, {title:"U.S. census divisions", legend:items.map(i=>({color:i.color,label:i.label}))});
 }
 
 /* The floor-area basis as measured on this run, from the sqft rows the Annual
@@ -6699,37 +6861,61 @@ const SNAKE_TO_TYPE=Object.fromEntries(Object.entries(D.typeToSnake||{}).map(([k
 
 /* The floor area of each building type against CBECS, in % of CBECS, with the national
    value. Measured on this run: every energy total inherits it. */
-function floorAreaDifferences(){
-  const by=annualBy[PRIMARY]||{};
+function floorAreaDifferences(run=PRIMARY){
+  const by=annualBy[run]||{};
   const nat=((by["All"]||{})["sqft"]||{}).pct_diff;
   const typ=Object.keys(by).filter(k=>k!=="All").map(k=>((by[k]||{})["sqft"]||{}).pct_diff).filter(isNum);
   return {nat, typ};
 }
 // Weights scaled to CBECS floor area per building type land within rounding of it.
-function sameFloorAreaAsCbecs(){
-  const {nat, typ}=floorAreaDifferences();
+function sameFloorAreaAsCbecs(run=PRIMARY){
+  const {nat, typ}=floorAreaDifferences(run);
   return isNum(nat)&&typ.length>0&&Math.max(Math.abs(nat),...typ.map(Math.abs))<0.5;
 }
-function floorAreaText(){
+/* The floor area of the other releases in `runs`, where it differs from CBECS, with the known
+   issue that explains the difference (dashboard.KNOWN_ISSUES). A reader asked why 2025 R3 does
+   not have the CBECS floor area (2026 R1 review, 12-14). The README says the same
+   (release_package._other_floor_area_text). */
+function otherFloorAreaText(runs){
+  return displayOrder(runs).filter(r=>r.key!==PRIMARY).map(r=>{
+    const {nat, typ}=floorAreaDifferences(r.key);
+    // as release_package._other_floor_area_text: within rounding of CBECS, nothing to say
+    if(!isNum(nat)||Math.max(Math.abs(nat),...typ.map(Math.abs))<0.5) return "";
+    const issue=(r.knownIssues||[]).find(i=>i.topic==="floor_area");
+    return ` The floor area of ${runShort(r.key)} is ${fmt(Math.abs(nat),1)}% ${nat>=0?"above":"below"}
+      CBECS nationally${issue?` because ${esc(issue.cause)} (see the ${extLinkTo(issue.url,"known issue")})`:""}.`;
+  }).join("");
+}
+// `runs`: the releases on the page (the Overview: those selected; About: all of them).
+function floorAreaText(runs=RUNS){
   const {nat, typ}=floorAreaDifferences();
   if(!isNum(nat)) return "";
+  const others=otherFloorAreaText(runs);
   /* With the same floor area, the survey error of that floor area is in the ComStock total
      as it is in the CBECS total. It is in the interval of a total, and it cannot make the
      two totals differ: the interval of the intensity is the one to test a difference with. */
+  /* Short, after the owner's 12-14 review ("I dont know if this is all necessary"): what is
+     the same and why, which interval to test with, and where the floor area can differ. The
+     reason for the interval is in the comment above, not on the page. */
   if(sameFloorAreaAsCbecs())
-    return `By design, ${runShort(PRIMARY)} has the same floor area as CBECS for each building type.
-      Its weights are scaled to the CBECS floor area of each building type. A difference in the
-      total energy of a building type, or of the whole stock, is therefore a difference in energy
-      intensity.${HAS_EUI_CI?` To test such a difference, use the confidence interval of the
-      intensity. The interval of a total also includes the survey error of the floor area, and
-      that error changes the ComStock total and the CBECS total together.`:""} In the other
-      breakdowns, such as vintage or census division, the floor area can differ. For those
-      breakdowns, compare the intensity (kBtu/ft²) as well as the totals.`;
+    return `By design, ${runShort(PRIMARY)} has the same floor area as CBECS for each building type:
+      its weights are scaled to the CBECS floor area. A difference in total energy, by building
+      type or for the whole stock, is therefore a difference in intensity.${HAS_EUI_CI?` Test it
+      with the confidence interval of the intensity.`:""} In other breakdowns, such as vintage or
+      census division, the floor area can differ, so compare the intensity (kBtu/ft²) as
+      well.${others}`;
   return `The floor area of ${runShort(PRIMARY)} is ${fmt(Math.abs(nat),1)}% ${nat>=0?"above":"below"} CBECS
     nationally${typ.length>1?` (${pct(Math.min(...typ))} to ${pct(Math.max(...typ))} by building type)`:""}.
     A difference in total energy includes the difference in floor area. Compare the energy
-    intensity (kBtu/ft²) as well as the totals.`;
+    intensity (kBtu/ft²) as well as the totals.${others}`;
 }
+/* The climate zones of every climate-zone breakdown: the as-simulated zone of each ComStock
+   model (metrics_def.CZ_COL), named on the axis and in About. A reader asked which set of
+   zones the page uses (2026 R1 review, 12-14). */
+const CZ_SET="ASHRAE/IECC 2006 climate zones";
+// The x-axis title of a breakdown whose categories need a unit or a definition.
+const dimAxis=dim=>dim==="size_bin" ? "Building floor area (ft²)"
+  : dim==="climate_zone" ? "Climate zone (ASHRAE/IECC 2006), as simulated" : undefined;
 // "2016, 2018 or 2019"
 const orList=a=>a.length<2?a.join(""):`${a.slice(0,-1).join(", ")} or ${a[a.length-1]}`;
 
@@ -6752,8 +6938,8 @@ function renderAbout(){
     annual energy use, floor area and main heating fuel. Metered electricity data from advanced
     metering infrastructure (AMI) are the reference for hourly load shapes. Neither reference is
     complete or exact. The sections below describe their limits.${others.length?` To add
-    ${otherNames}${others.length>1?"":", the previous release,"} to the figures, select it at
-    <i>Compare with</i> in the header.`:""}</p>
+    ${otherNames}${others.length>1?"":", the previous ComStock release,"} to the figures, select it at
+    <i>Compare with</i> in the header.${changesText()?` ${changesText()}`:""}`:""}</p>
     <ul class="caveats">
       <li><b>% of CBECS</b> is the ComStock value minus the CBECS value, divided by the CBECS value.</li>
       <li><b>Whiskers</b> on the CBECS bars show the 95% confidence interval of the survey. A ComStock
@@ -6761,10 +6947,13 @@ function renderAbout(){
         survey.</li>
       <li><b>Hatched</b> CBECS bars are end uses that EIA estimates with a model. They are not
         measurements.</li>
-      ${floorAreaText()?`<li><b>Floor area.</b> ${floorAreaText()}</li>`:""}
+      ${floorAreaText(ALL_RUNS)?`<li><b>Floor area.</b> ${floorAreaText(ALL_RUNS)}</li>`:""}
       <li><b>Distributions</b> have two weightings. The weighting by building count describes a
         typical building. The weighting by floor area describes where the floor area and most of the
         energy are.</li>
+      <li><b>Climate zones</b> are the ${CZ_SET} of the weather file that each ComStock model is
+        simulated with. CBECS has no climate zone, so the climate-zone figures are ComStock
+        only.</li>
     </ul></div>`;
 
   h+=`<div class="panel"><h2>CBECS 2018: a survey estimate with its own error</h2>
@@ -6785,13 +6974,14 @@ function renderAbout(){
         billing records of energy suppliers. About a quarter of the electricity and natural gas
         values are imputed ${cite("eiaMethod")}. End uses such as heating, cooling and lighting are
         not measured. EIA estimates them with engineering models that are calibrated to the total
-        of each building ${cite("eiaEndUse")}. Use an end-use difference to find where to
-        investigate. It is not a measured target that ComStock must match.</li>
+        of each building ${cite("eiaEndUse")}. ${END_USE_INTERVAL} ${END_USE_DIFFERENCE}</li>
       <li><b>Scope.</b> CBECS covers buildings over 1,000 ft² that have at least half of their floor
         area in commercial use ${cite("eia")}. This page uses only the building types that ComStock
-        models. It uses the public-use microdata, and tabulations from the microdata can differ
-        slightly from the published EIA tables ${cite("eia")}. The microdata have no climate zone,
-        so the climate-zone figures are ComStock only.</li>
+        models. The ComStock documentation lists the ${extLinkTo(NOT_MODELED_TYPES,
+        "building types that ComStock does not model")}. The page uses the public-use microdata,
+        and tabulations from the microdata can differ slightly from the published EIA tables
+        ${cite("eia")}. The microdata have no climate zone, so the climate-zone figures are
+        ComStock only.</li>
     </ul>
     <p class="note">CBECS is therefore a reference with its own uncertainty, not the ground truth.
     Where ComStock and CBECS differ, either can be closer to the actual building stock.</p></div>`;
@@ -6833,13 +7023,13 @@ function renderAbout(){
           shape use the mean profiles only: they do not use the confidence interval, and each region
           counts once in their Median column.</li>
       </ul>
-      <div class="scroll"><table><thead><tr><th>Region</th><th>Meter data year</th>
+      <div class="scroll"><table class="left"><thead><tr><th>Region</th><th>Meter data year</th>
         <th>Building types compared</th></tr></thead><tbody>
       ${regions.map(k=>{ const o=(c.regions||{})[k]||{}, i=info[k]||{};
         const types=(o.compared_types||[]).map(t=>esc(SNAKE_TO_TYPE[t]||t));
         return `<tr><td>${esc(k)}</td>
           <td>${i.year||absentTag("noValue")}</td>
-          <td class="list" style="text-align:left">${types.join(", ")||"none"}</td></tr>`; }).join("")}
+          <td class="list">${types.join(", ")||"none"}</td></tr>`; }).join("")}
       </tbody></table></div></div>`;
   }
 
@@ -6848,7 +7038,8 @@ function renderAbout(){
     ?`<tr><td>${label}</td><td style="font-size:12px">${text}</td></tr>`:"";
   // A published release is named by where readers can get it; any other run by
   // the tables this assessment read.
-  const runSource=r=>{ const o=r.oedi, part=(lab,path)=>path?`<br>${lab}: ${esc(path)}`:"";
+  // The label of each path in bold, so the path reads apart from its label (2026 R1 review, 12-14).
+  const runSource=r=>{ const o=r.oedi, part=(lab,path)=>path?`<br><b>${lab}:</b> ${esc(path)}`:"";
     return o?`Open Energy Data Initiative (OEDI) data lake, ${esc(o.dataset)}${part("annual results",o.annual)}${
       part("annual results by county, for the AMI regions",o.counties)}${part("time series",o.hourly)}`
       :`${esc(r.md_table)}${r.ts_table?"<br>"+esc(r.ts_table):""}`; };
@@ -6866,7 +7057,7 @@ function renderAbout(){
   h+=`<div class="panel"><h2>Data sources and references</h2>
     <table class="wrap-cells"><tbody>
     ${displayOrder(ALL_RUNS).map(r=>`<tr><td><span class="sw" style="background:${safeColor(r.color)}"></span>
-      ${esc(r.label)}${r.key===PRIMARY?" (release under review)":""}</td>
+      ${esc(r.label)}${r.key===PRIMARY?" (ComStock release under review)":""}</td>
       <td style="font-size:12px">${runSource(r)}</td></tr>`).join("")}
     ${refRow("cbecs","CBECS 2018",`EIA public-use microdata ${cite("eia")}`)}
     ${refRow("ami","AMI metered data",`utility meter data assembled for the End-Use Load Profiles
@@ -6892,7 +7083,9 @@ function renderAbout(){
         <code>data_dictionary.tsv</code> describes every column, and <code>README.md</code>
         describes the files. To download a file, click it in the OEDI file viewer.</li>
       ${s3?`<li><b>All the files at once:</b> use the AWS command line interface. It needs no AWS
-        account.<br><code>aws s3 cp --no-sign-request --recursive ${esc(s3)} ${esc(folderName)}</code></li>`:""}
+        account.<br><code>aws s3 cp --no-sign-request --recursive ${esc(s3)} ./${esc(folderName)}/</code><br>
+        The command has two locations: the folder on OEDI, then <code>./${esc(folderName)}/</code>,
+        the folder on your computer that the files are copied to.</li>`:""}
     </ul></div>`;
   $("#view").innerHTML=h;
 }
@@ -6996,6 +7189,32 @@ function syncRunToggle(){
    what to be careful of; the Overview's names the datasets and every tab.
    setTab draws them into #intro, above #view, so a tab's own controls redraw
    the view and leave the intro alone. About has none: it is their long form. */
+/* What a CBECS end-use difference is good for, in the Annual tab's intro and in About. "Find
+   where to investigate" left a reader asking "investigate what?" (2026 R1 review, 12-14).
+   release_package.END_USE_DIFFERENCE says the same in the README. */
+const END_USE_DIFFERENCE=`An end-use difference can show which model inputs to examine, for
+  example the lighting power for a difference in lighting energy. It is not a measured target
+  that ComStock must match.`;
+/* What a CBECS interval measures: the sampling error of the survey, never the error of EIA's
+   end-use models (owner, 12-14), so that the whiskers of an end use are not read as its
+   accuracy. release_package.END_USE_INTERVAL says the same in the README. */
+const END_USE_INTERVAL=`The CBECS confidence interval shows only the sampling error of the survey.
+  For an end use, it does not show how well EIA's models estimate that end use.`;
+// The ComStock documentation's list of the building types that ComStock does not model
+// (release_package.NOT_MODELED_TYPES).
+const NOT_MODELED_TYPES="https://natlabrockies.github.io/ComStock.github.io/docs/resources/explanations/building_types_not_included.html";
+const extLinkTo=(url,text)=>`<a href="${esc(url)}" target="_blank" rel="noopener">${esc(text)}</a>`;
+/* Where to read what changed in the release under review, for a reader who compares it with
+   an earlier release (2026 R1 review, 12-14): its release notes on GitHub and its README on
+   OEDI (release_package._oedi_folder; _changes_text says the same in the README). A page
+   that is not published has neither link, and says nothing. */
+function changesText(){
+  const f=D.oediFolder||{}, notes=f.release_notes, readme=f.readme;
+  if(!notes&&!readme) return "";
+  return `Many model inputs and methods changed between the ComStock releases.${notes?` For every change,
+    read the ${extLinkTo(notes,"release notes")} on GitHub.`:""}${readme?` For a summary of the
+    main changes, read the ${extLinkTo(readme,"README of the release")}.`:""}`;
+}
 function meterYears(){
   const ys=[...new Set(Object.values(D.amiRegionInfo||{}).map(i=>i.year).filter(isNum))].sort();
   return ys.length>1 ? `one year between ${ys[0]} and ${ys[ys.length-1]}` : ys.length ? String(ys[0]) : "";
@@ -7012,13 +7231,15 @@ function tabIntro(t){
   const why=`The reason is that the recorded floor area and building type of a metered building are
     not always reliable.`;
   const link=(k,label)=>`<a href="#" data-goto="${k}">${label}</a>`;
+  const changes=prev.length?changesText():"";
   const body = t==="overview" ? `<p><b>Datasets.</b> This page compares ComStock ${P} with two
-      reference datasets. <b>CBECS 2018</b> is the national survey of commercial buildings by the
-      U.S. Energy Information Administration (EIA). It is the reference for annual energy, floor
-      area and main heating fuel. <b>AMI</b> (advanced metering infrastructure) data are hourly
-      electricity readings from utility meters in ${nReg} regions. They are the reference for load
-      shapes.${prev.length?` To add ${orList(prev)}${prev.length===1?", the previous release,":""}
-      to the figures, select it at <i>Compare with</i> in the header.`:""}</p>
+      reference datasets. The 2018 Commercial Buildings Energy Consumption Survey (<b>CBECS
+      2018</b>) is the national survey of commercial buildings by the U.S. Energy Information
+      Administration (EIA). It is the reference for annual energy, floor area and main heating
+      fuel. <b>AMI</b> (advanced metering infrastructure) data are hourly electricity readings from
+      utility meters in ${nReg} regions. They are the reference for load
+      shapes.${prev.length?` To add ${orList(prev)}${prev.length===1?", the previous ComStock release,":""}
+      to the figures, select it at <i>Compare with</i> in the header.`:""}${changes?` ${changes}`:""}</p>
     <p style="margin-bottom:0"><b>Tabs.</b></p>
     <ul class="caveats">
       <li>${link("annual","Annual vs CBECS")}: annual energy by fuel, by end use and by building
@@ -7046,8 +7267,7 @@ function tabIntro(t){
       intensity and a floor area each have their own interval. A ComStock
       bar that ends inside the whiskers agrees with the survey within the precision of the survey.
       The fuel totals are the firmer comparison. The hatched CBECS end uses are EIA model
-      estimates, not measurements. Use an end-use difference to find where to investigate, not as
-      a target to match.</p>`
+      estimates, not measurements. ${END_USE_INTERVAL} ${END_USE_DIFFERENCE}</p>`
   : t==="dist" ? `<p><b>How energy intensity varies from building to building</b>${
       bt?`, for ${esc(bt)}`:""}. The boxes compare CBECS 2018 with ${P} for each category of a
       breakdown, such as each vintage. Select the weighting at <i>Weight by</i>: building count
@@ -7075,7 +7295,8 @@ function tabIntro(t){
   : t==="params" ? `<p><b>The inputs of the model</b>, such as loads, ventilation, setpoints,
       envelope and fans. Each value is a weighted mean over the part of the stock that the
       parameter applies to. These values describe ${P}. They do not test
-      it${HF.length?": only the main heating fuel is compared with CBECS":""}.</p>`
+      it${HF.length?": only the main heating fuel is compared with CBECS":""}.</p>${changes
+      ?`<p><b>Comparing with ${orList(prev)}?</b> ${changes}</p>`:""}`
   : "";
   return body ? `<div class="panel intro">${body}</div>` : "";
 }
@@ -7259,6 +7480,7 @@ function init(){
     $("#filters").appendChild(w);
   }
   applyRunToggle();
+  wireInfoButtons();
   const tabs=["overview","annual","dist","ami"];
   if(DP.length) tabs.push("params"); else { const b=$("#paramsTab"); if(b) b.remove(); }
   tabs.push(RELEASE?"about":"coverage");

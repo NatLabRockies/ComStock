@@ -37,9 +37,11 @@ import re
 
 import logging
 
+import numpy as np
 import pandas as pd
 
 from . import athena
+from .metrics_def import CZ_MERGE
 
 logger = logging.getLogger(__name__)
 
@@ -593,6 +595,45 @@ def build_params_sql(md_table: str, metrics: list[Metric], dim: str | None,
             + ",\n".join(sel) + f"\nFROM {per_model}\nWHERE t._rn = 1\n{tail}")
 
 
+def merge_climate_zones(df: pd.DataFrame, mets: list[Metric], by_bt: bool) -> pd.DataFrame:
+    """One row for zone 7 in a climate-zone query result, as the annual leg has
+    (annual.merge_climate_zones): the sampled codebook spells the zone '7', '7A' and
+    '7B', and the page drew three zone-7 bars (2026 R1 review, 12-14).
+
+    The merge is exact for what the package publishes. A weighted mean is the sum of
+    weight x value over the weight it covers (`__wcov`), so each mean times its covered
+    weight gives back its sum. The covered and total weights add, and so do the model
+    counts: a model has one climate zone. The approximate percentiles cannot be merged,
+    and a merged row has none; the release page does not show them for a breakdown.
+    """
+    if "category" not in df.columns or not df["category"].isin(list(CZ_MERGE)).any():
+        return df
+    keys = (["btype"] if by_bt else []) + ["category"]
+    f = df.assign(category=df["category"].map(lambda v: CZ_MERGE.get(v, v)))
+    num = lambda s: pd.to_numeric(s, errors="coerce")                        # noqa: E731
+    out = []
+    for _, g in f.groupby(keys, sort=False, dropna=False):
+        if len(g) == 1:
+            out.append(g.iloc[0].to_dict())
+            continue
+        r = {k: g[k].iloc[0] for k in keys}
+        for c in ("n_rows", "w_total"):
+            if c in g.columns:
+                r[c] = num(g[c]).sum()
+        for m in mets:
+            k = m.key
+            mean, wcov = num(g[f"{k}__wmean"]), num(g[f"{k}__wcov"])
+            has = mean.notna() & wcov.notna() & (wcov > 0)
+            r[f"{k}__wmean"] = (mean[has] * wcov[has]).sum() / wcov[has].sum() if has.any() else np.nan
+            r[f"{k}__wcov"] = wcov.sum(min_count=1)
+            r[f"{k}__wall"] = num(g[f"{k}__wall"]).sum(min_count=1)
+            r[f"{k}__n"] = num(g[f"{k}__n"]).fillna(0).sum()
+            for p in ("p50", "p10", "p90"):
+                r[f"{k}__{p}"] = np.nan
+        out.append(r)
+    return pd.DataFrame(out, columns=df.columns)
+
+
 def rows_from_result(df: pd.DataFrame, mets: list[Metric], run_key: str,
                      dim_key: str, dim_col: str | None, by_bt: bool) -> list[dict]:
     """One long row per (btype, category, metric) from one query result."""
@@ -652,6 +693,8 @@ def assess_design_params(md_table: str, run_key: str,
                  + (" x building type" if by_bt else ""))
         df = athena.query(build_params_sql(md_table, mets, dim_col, by_bt),
                           no_cache=no_cache, label=label)
+        if dim_key == "climate_zone":
+            df = merge_climate_zones(df, mets, by_bt)
         # Athena returns the groups in no fixed order. Sorted here, two builds of one
         # dataset write the same rows in the same order.
         by = [c for c in ("btype", "category") if c in df.columns]

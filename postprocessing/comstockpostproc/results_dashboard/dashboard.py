@@ -434,6 +434,17 @@ td.list{white-space:normal;min-width:16ch;line-height:1.45}
 table.wrap-cells td{white-space:normal;word-break:break-word;line-height:1.45}
 table.wrap-cells td:last-child{text-align:left;padding-left:22px}
 table.wrap-cells td:first-child{width:34%;color:var(--ink-2)}
+/* A table of words, not numbers: every head and cell starts at the left, so a head sits over
+   its column (the About tab's AMI regions, 2026 R1 review). */
+table.left th,table.left td{text-align:left}
+/* The "i" beside a design parameter: a button, so a click, a tap or the keyboard shows its
+   note as well as a hover (wireInfoButtons). */
+button.info{display:inline-flex;align-items:center;justify-content:center;width:20px;height:20px;
+  margin-left:6px;padding:0;border:1px solid var(--line);border-radius:50%;background:var(--panel);
+  color:var(--ink-2);font:italic 600 12px/1 Georgia,"Times New Roman",serif;cursor:help;
+  vertical-align:middle}
+button.info:hover,button.info:focus-visible{border-color:var(--ink-3);color:var(--ink);
+  outline:2px solid var(--focus,var(--ink-3));outline-offset:1px}
 tbody tr.clickable{cursor:pointer}
 tbody tr.clickable:hover{background:var(--grid)}
 .cell{border-radius:5px;padding:3px 7px;display:inline-block;min-width:62px;text-align:right}
@@ -836,6 +847,28 @@ def run_oedi(run: dict) -> dict | None:
     return {"dataset": datasets.pop(), **{k: v[1] for k, v in found.items()}}
 
 
+# Known issues of a published dataset that change a comparison on the release page, by
+# its OEDI dataset folder (run_oedi). "topic" says which comparison: "floor_area" goes
+# with the floor area against CBECS, on the page (floorAreaText) and in the README.
+# "cause" completes "The floor area of 2025 R3 is 5.4% above CBECS nationally because ...",
+# and the link tells the rest. A reader asked why 2025 R3 does not have the CBECS floor area
+# (2026 R1 review, 12-14); the owner found three sentences of it more than the page needs.
+KNOWN_ISSUES = [
+    {"dataset": re.compile(r"/2025/comstock_(?:amy|tmy)\d{4}_release_[123]/$"),
+     "topic": "floor_area",
+     "cause": "a postprocessing error in the 2025 releases counted some buildings two or three times",
+     "url": ("https://natlabrockies.github.io/ComStock.github.io/docs/resources/explanations/"
+             "2025_releases_1_2_3_building_weights_known_issue.html")},
+]
+
+
+def known_issues(oedi: dict | None) -> list[dict]:
+    """The known issues (KNOWN_ISSUES) of a published dataset: topic, cause and url."""
+    dataset = str((oedi or {}).get("dataset") or "")
+    return [{k: v for k, v in i.items() if k != "dataset"}
+            for i in KNOWN_ISSUES if dataset and i["dataset"].search(dataset)]
+
+
 # Coverage entries that only the internal Coverage tab reads.
 _QA_COVERAGE_KEYS = ("category_audit", "failures_notes")
 
@@ -871,6 +904,7 @@ def _release_payload(payload: dict, name_ami_regions: bool = True) -> dict:
     # Published releases are named by where readers can get them, not by the
     # Athena tables this assessment happened to query.
     p["runs"] = [{**r, "oedi": run_oedi(r)} for r in p.get("runs") or []]
+    p["runs"] = [{**r, "knownIssues": known_issues(r["oedi"])} for r in p["runs"]]
     # The states each AMI region's counties fall in, how many counties it has
     # (none is a whole state) and the year its meters cover: ComStock is
     # AMY2018 throughout, and most meter data are not 2018.
@@ -944,7 +978,8 @@ def build(assess: Path, out: Path, release: bool = False, name_ami_regions: bool
     (release_package.build gives the values it writes to provenance.json).
 
     oedi_folder is where the release page is published, for its About tab: the
-    folder's s3:// address and its page in the OEDI file viewer
+    folder's s3:// address and its page in the OEDI file viewer, and the release's
+    README and release notes, which the Overview and Design parameters tabs link
     (release_package.build gives them). The release page also has a link that
     saves the page, at the top of the page.
     """
@@ -954,7 +989,8 @@ def build(assess: Path, out: Path, release: bool = False, name_ami_regions: bool
         if code:
             payload["code"] = {k: code.get(k) for k in ("repository", "folder", "commit", "uncommitted_changes")}
         if oedi_folder:
-            payload["oediFolder"] = {k: oedi_folder.get(k) for k in ("s3", "viewer")}
+            payload["oediFolder"] = {k: oedi_folder.get(k)
+                                     for k in ("s3", "viewer", "readme", "release_notes")}
     # Labels are driver-supplied, not user input, but they land in HTML: a run
     # name with '<' in it must read as a name, not as markup. The JS side
     # escapes the same labels where it builds innerHTML (esc(), runLabel).

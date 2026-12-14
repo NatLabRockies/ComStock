@@ -33,6 +33,7 @@ import base64
 import hashlib
 import json
 import logging
+import re
 import subprocess
 from dataclasses import dataclass, replace
 from datetime import datetime
@@ -76,6 +77,20 @@ OEDI_VIEWER = "https://data.openei.org/s3_viewer"
 # What the page needs from a browser: DecompressionStream, which unpacks its data
 # (dashboard.pack_payload). The page and the README give the same versions.
 BROWSERS = "Chrome or Edge 80 or later, Firefox 113 or later, or Safari 16.4 or later"
+# What a CBECS end-use difference is good for. "Find where to investigate" left a reader asking
+# "investigate what?" (2026 R1 review, 12-14). The page's About and Annual tabs say the same.
+END_USE_DIFFERENCE = ("An end-use difference can show which model inputs to examine, for example the "
+                      "lighting power for a difference in lighting energy. It is not a measured target that "
+                      "ComStock must match.")
+# What a CBECS interval measures: the sampling error of the survey, never the error of EIA's
+# end-use models. The owner asked to say so (12-14), so that the interval of an end use is not read
+# as its accuracy. The page's About and Annual tabs say the same, and the dictionary's tests.
+END_USE_INTERVAL = ("The CBECS confidence interval shows only the sampling error of the survey. For an end use, "
+                    "it does not show how well EIA's models estimate that end use.")
+# The ComStock documentation's list of the building types that ComStock does not model, for the
+# sentence that the comparison uses only the modeled types (page About tab and README).
+NOT_MODELED_TYPES = ("https://natlabrockies.github.io/ComStock.github.io/docs/resources/explanations/"
+                     "building_types_not_included.html")
 
 SNAKE_TO_TYPE = {v: k for k, v in BLDG_TYPE_TO_SNAKE.items()}
 CBECS = "CBECS 2018"
@@ -257,7 +272,8 @@ DATASET = Col("dataset", lambda df, ctx: df["dataset"].map(ctx.dataset), "string
               "Source of the row: CBECS 2018 or a ComStock release.", enum=True)
 BREAKDOWN = Col("breakdown", "dimension", "string", "",
                 "What the stock is divided by: building_type, census_division, vintage, size_bin "
-                "(floor area) or climate_zone (ComStock only; CBECS has no climate zone).", enum=True)
+                "(floor area) or climate_zone (the ASHRAE/IECC 2006 climate zone of the weather file that "
+                "each model is simulated with; ComStock only, because CBECS has no climate zone).", enum=True)
 CATEGORY = Col("category", "category", "string", "",
                "The group within the breakdown: a building type, census division, vintage, floor-area "
                f"bin ({', '.join(SIZE_BIN_LABELS)} ft2; 1k-5k is over 1,000 and up to 5,000 ft2) or "
@@ -340,12 +356,16 @@ EUI_CI = (
         "Blank where cbecs_eui_ci95_low is blank.", optional=True),
 )
 # The two tests against the CBECS intervals. Blank, never False, where there is no interval.
+# Each says what the interval leaves out (END_USE_INTERVAL), so that a test is not read as
+# the accuracy of an EIA end-use estimate (owner, 12-14).
+SAMPLING_ONLY = ("The interval is the sampling error of the survey only. Where cbecs_value_type is EIA end-use "
+                 "estimate, it does not include the error of EIA's end-use models. ")
 WITHIN_CI = Col("within_cbecs_ci95", "within_cbecs_ci95", "boolean", "",
-                "True where the ComStock value is inside the CBECS 95% confidence interval. Blank where "
-                "there is no interval.")
+                "True where the ComStock value is inside the CBECS 95% confidence interval. " + SAMPLING_ONLY
+                + "Blank where there is no interval.")
 WITHIN_EUI_CI = Col("within_cbecs_eui_ci95", "within_cbecs_eui_ci95", "boolean", "",
                     "True where the ComStock EUI is inside the 95% confidence interval of the CBECS EUI. "
-                    "Blank where there is no interval.", optional=True)
+                    + SAMPLING_ONLY + "Blank where there is no interval.", optional=True)
 # EIA withholds a published CBECS estimate below this many responding buildings.
 EIA_MIN_SAMPLE = 20
 SAMPLE_SIZE = Col("cbecs_sample_size", "cbecs_sample_size", "integer", "",
@@ -481,7 +501,8 @@ FILES = (
          Col("building_type", "btype", "string", "", BUILDING_TYPE.text, enum=True),
          Col("breakdown", _national, "string", "",
              "national, or what the stock is divided by: building_type, vintage, census_division, state, "
-             "hvac_system or climate_zone.", enum=True),
+             "hvac_system or climate_zone (the ASHRAE/IECC 2006 climate zone of the weather file that each "
+             "model is simulated with).", enum=True),
          Col("category", "category", "string", "", "The group within the breakdown; All for national."),
          Col("parameter", "metric", "string", "", "Parameter key; defined in design_parameter_definitions.csv.",
              enum=True),
@@ -678,13 +699,22 @@ def _published(ctx: _Context) -> list[dict]:
 def _oedi_folder(published: list[dict]) -> dict | None:
     """Where the package is published: the s3:// folder (as publish_destination gives it from
     provenance.json) and its page in the OEDI file viewer. None for a run that is not a
-    published release."""
+    published release.
+
+    Also the two places that say what changed in the release, which the page links for a
+    reader comparing it with an earlier release (2026 R1 review, 12-14): the README of the
+    release, beside this folder on OEDI, and its release notes on GitHub. The release notes
+    are at the tag "<year>-<release number>" (2026-1 for 2026 R1)."""
     for r in published:
         dataset = (r.get("oedi") or {}).get("dataset")
         if r.get("role") == "release under review" and dataset:
             s3 = f"{dataset.rstrip('/')}/{PUBLISH_FOLDER}/"
             bucket, _, prefix = s3.removeprefix("s3://").partition("/")
-            return {"s3": s3, "viewer": f"{OEDI_VIEWER}?{urlencode({'bucket': bucket, 'prefix': prefix})}"}
+            root = dataset.removeprefix("s3://").partition("/")[2]
+            tag = re.search(r"/(\d{4})/[a-z]+_(?:amy|tmy)\d{4}_release_(\d+)/?$", dataset)
+            return {"s3": s3, "viewer": f"{OEDI_VIEWER}?{urlencode({'bucket': bucket, 'prefix': prefix})}",
+                    "readme": f"https://{bucket}.s3.amazonaws.com/{root.rstrip('/')}/README.md",
+                    "release_notes": f"{REPOSITORY}/releases/tag/{tag[1]}-{tag[2]}" if tag else None}
     return None
 
 
@@ -717,21 +747,44 @@ def _floor_area_text(annual: pd.DataFrame | None, primary: str) -> str:
         # The survey error of the floor area is then in the two totals alike. It is in the interval
         # of a total, and it cannot make the totals differ: the interval of the EUI is the one to
         # test a difference with. Said only where the assessment has that interval.
-        test = ("To test such a difference, use the confidence interval of the intensity "
-                "(`within_cbecs_eui_ci95`). The interval of a total also includes the survey error of the "
-                "floor area, and that error changes the ComStock total and the CBECS total together. "
+        # Short, as on the page (owner, 12-14): the reason above stays out of the text.
+        test = ("Test it with the confidence interval of the intensity (`within_cbecs_eui_ci95`). "
                 if "cbecs_eui_ci95_low" in annual.columns else "")
-        return (f"By design, ComStock {primary} has the same floor area as CBECS for each building type. Its "
-                "weights are scaled to the CBECS floor area of each building type. A difference in the total "
-                "energy of a building type, or of the whole stock, is therefore a difference in energy "
-                f"intensity. {test}In the other "
-                "breakdowns, such as vintage or census division, the floor area can differ. For those "
-                "breakdowns, compare the intensity as well as the totals.")
+        return (f"By design, ComStock {primary} has the same floor area as CBECS for each building type: its "
+                "weights are scaled to the CBECS floor area. A difference in total energy, by building type or "
+                f"for the whole stock, is therefore a difference in intensity. {test}In other breakdowns, such "
+                "as vintage or census division, the floor area can differ, so compare the intensity as well.")
     n = nat.iloc[0]
     span = f" ({typ.min():+.1f}% to {typ.max():+.1f}% by building type)" if len(typ) > 1 else ""
     return (f"The floor area of ComStock {primary} is {abs(n):.1f}% {'above' if n >= 0 else 'below'} CBECS "
             f"nationally{span}. A difference in total energy includes the difference in floor area. "
             "Compare the intensity as well as the totals.")
+
+
+def _other_floor_area_text(annual: pd.DataFrame | None, published: list[dict], primary: str) -> str:
+    """The floor area of each other release against CBECS, where it differs, with the known issue
+    that explains the difference (dashboard.known_issues), as the page's About tab says it
+    (floorAreaText). A reader asked why 2025 R3 does not have the CBECS floor area (12-14)."""
+    if annual is None:
+        return ""
+    out = []
+    for p in published:
+        label = p["label"]
+        if p["role"] == "release under review" or label == primary:
+            continue
+        sq = annual[(annual["release"] == label) & (annual["breakdown"] == "building_type")
+                    & (annual["metric"] == "sqft")]
+        nat = sq.loc[sq["category"] == "All", "pct_difference"].dropna()
+        typ = sq.loc[sq["category"] != "All", "pct_difference"].dropna()
+        if nat.empty or max(abs(nat.iloc[0]), typ.abs().max() if not typ.empty else 0.0) < 0.5:
+            continue
+        n = nat.iloc[0]
+        issue = next((i for i in dashboard.known_issues(p.get("oedi")) if i["topic"] == "floor_area"), None)
+        out.append(f"The floor area of ComStock {label} is {abs(n):.1f}% {'above' if n >= 0 else 'below'} "
+                   "CBECS nationally"
+                   + (f" because {issue['cause']} (see the [known issue]({issue['url']}))" if issue else "")
+                   + ".")
+    return " ".join(out)
 
 
 def _how_to_open(page_bytes: int | None, folder: dict | None) -> list[str]:
@@ -752,8 +805,26 @@ def _how_to_open(page_bytes: int | None, folder: dict | None) -> list[str]:
     if folder:
         L[-1] += (" To download all the files at once, use the AWS command line interface. It needs no AWS "
                   "account:")
-        L += ["", "  ```", f"  aws s3 cp --no-sign-request --recursive {folder['s3']} {PUBLISH_FOLDER}", "  ```"]
+        # The local folder written as a path, with the sentence after it: a reader took the space
+        # before a bare folder name for a typing error (2026 R1 review, 12-14).
+        L += ["", "  ```", f"  aws s3 cp --no-sign-request --recursive {folder['s3']} ./{PUBLISH_FOLDER}/",
+              "  ```", "",
+              f"  The command has two locations: the folder on OEDI, then `./{PUBLISH_FOLDER}/`, the folder on "
+              "your computer that the files are copied to."]
     return L + [""]
+
+
+def _changes_text(folder: dict | None) -> str:
+    """Where to read what changed in the release, for a reader who compares it with an earlier
+    release, as the page's Overview says it (changesText). Empty for a package that is not
+    published, which has neither link."""
+    notes, readme = (folder or {}).get("release_notes"), (folder or {}).get("readme")
+    if not (notes or readme):
+        return ""
+    return ("Many model inputs and methods changed between the ComStock releases."
+            + (f" For every change, read the [release notes]({notes}) on GitHub." if notes else "")
+            + (f" For a summary of the main changes, read the [README of the release]({readme})." if readme
+               else ""))
 
 
 def _readme(ctx: _Context, written: dict, published: list[dict], named: bool,
@@ -763,13 +834,17 @@ def _readme(ctx: _Context, written: dict, published: list[dict], named: bool,
     regions = [ctx.regions[k] for k in ctx.compared]
     years = sorted({(AMI_REGION_DEFS.get(k) or {}).get("year") for k in ctx.compared} - {None})
     annual = written.get("annual_vs_cbecs.csv")
+    changes = _changes_text(folder) if others else ""
+    floor_area = " ".join(t for t in (_floor_area_text(annual, primary),
+                                      _other_floor_area_text(annual, published, primary)) if t)
     L = [f"# ComStock {primary}: comparison with CBECS 2018 and metered data", ""]
     L += [f"This folder compares ComStock {primary} with two independent references. ComStock is a model of "
           "the U.S. commercial building stock [1]. The 2018 Commercial Buildings Energy Consumption Survey "
           "(CBECS) is the reference for annual energy use, floor area and main heating fuel [2]. Metered "
           "electricity data from advanced metering infrastructure (AMI) are the reference for hourly load "
           "shapes [5]."
-          + (f" ComStock {' and '.join(others)} is included for comparison." if others else ""),
+          + (f" ComStock {' and '.join(others)} is included for comparison." if others else "")
+          + (f" {changes}" if changes else ""),
           "",
           f"To see the comparisons, open `{PAGE_NAME}` in a web browser. The page is a single file and needs "
           "no network connection. Its About tab describes the references and their limits. The `data/` "
@@ -805,8 +880,7 @@ def _readme(ctx: _Context, written: dict, published: list[dict], named: bool,
              "evidence, of agreement and of a difference alike."]
             if annual is not None and "cbecs_sample_size" in annual.columns else []),
           "- **CBECS end uses** are EIA model estimates, not measurements (`cbecs_value_type`). The CBECS "
-          "fuel totals come mainly from billing records. Use an end-use difference to find where to "
-          "investigate. It is not a measured target that ComStock must match.",
+          f"fuel totals come mainly from billing records. {END_USE_INTERVAL} {END_USE_DIFFERENCE}",
           "- **Distributions** have two weightings: by building count (a typical building) or by floor "
           "area (where the floor area and most of the energy are).",
           "- **Percentiles** are weighted. The buildings are sorted by EUI. Each building is at the "
@@ -815,8 +889,9 @@ def _readme(ctx: _Context, written: dict, published: list[dict], named: bool,
           "percentile between two of them is that EUI. The largest group with the same EUI is the "
           "buildings without natural gas (0 kBtu/ft2), in ComStock and in CBECS. Therefore some natural "
           "gas percentiles are exactly 0.",
-          *([f"- **Floor area.** {_floor_area_text(annual, primary)}"] if _floor_area_text(annual, primary)
-            else []),
+          *([f"- **Floor area.** {floor_area}"] if floor_area else []),
+          "- **Climate zones** are the ASHRAE/IECC 2006 climate zones of the weather file that each ComStock "
+          "model is simulated with (`in.as_simulated_ashrae_iecc_climate_zone_2006`). CBECS has no climate zone.",
           "- **AMI profiles** are mean hourly electricity per ft2 for each season and day type, in the "
           "local standard time of the region's meters. The dashboard compares normalized profiles: each "
           "profile is divided by its "
@@ -846,9 +921,11 @@ def _readme(ctx: _Context, written: dict, published: list[dict], named: bool,
           "quarter of the electricity and natural gas values are imputed [3]. EIA estimates the end uses "
           "with models [4].",
           "- CBECS covers buildings over 1,000 ft2 that have at least half of their floor area in "
-          "commercial use [2]. This folder uses only the building types that ComStock models. It uses the "
-          "public-use microdata, and tabulations from the microdata can differ slightly from the published "
-          "EIA tables. The microdata have no climate zone, so the climate-zone rows are ComStock only.", ""]
+          "commercial use [2]. This folder uses only the building types that ComStock models. The ComStock "
+          f"documentation lists the [building types that ComStock does not model]({NOT_MODELED_TYPES}). The "
+          "folder uses the public-use microdata, and tabulations from the microdata can differ slightly from "
+          "the published EIA tables. The microdata have no climate zone, so the climate-zone rows are "
+          "ComStock only.", ""]
     if regions:
         span = _county_span(ctx)
         L += [f"The AMI data are interval electricity readings from utility meters on commercial buildings in "
