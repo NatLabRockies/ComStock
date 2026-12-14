@@ -6,15 +6,18 @@ model of the release got there.
 A release is made of several buildstockbatch runs (2026 R1: four). Its building energy models are one
 gzipped OpenStudio model (the simulation's in.osm) per simulation, at
 
-    <destination>upgrade=NN/bldgNNNNNNN-upNN.osm.gz
+    <destination>upgrade=N/bldgNNNNNNN-upN.osm.gz
 
-as 2025 R3 published them. For each run, transfer_models_to_s3:
+for example upgrade=0/bldg0000001-up0.osm.gz: the upgrade ID unpadded, as the OEDI building stock README asks
+of releases published from 2026, and the building ID with seven digits. 2025 R3 and earlier releases wrote the
+upgrade ID with two digits (upgrade=00/bldg0000001-up00.osm.gz); the two forms differ only below upgrade 10.
+For each run, transfer_models_to_s3:
 
 1. Plans. The models mirror the published dataset: one model per row of its metadata files
    (upgrade<N>_agg_basic.parquet, rows with weight > 0), each the model behind that row's numbers. Where the
    upgrade's simulation succeeded, the row holds that simulation's results, and its model goes up. Where the
    upgrade did not apply, or its simulation failed, postprocessing gave the row the building's baseline
-   results, so the row gets the building's baseline model: the same bytes as its upgrade=00 file. A failed
+   results, so the row gets the building's baseline model: the same bytes as its upgrade=0 file. A failed
    simulation's own model never goes up. Every simulation of the run, and every row of the dataset for the
    run's buildings, gets a line in the plan: the model to upload and the simulation it comes from, or why
    there is none. The applicability each row publishes is checked against the run's result for it.
@@ -27,7 +30,7 @@ as 2025 R3 published them. For each run, transfer_models_to_s3:
    read again, and is replaced if its bytes differ.
 3. Verifies. The destination is listed again and held against the plan and the logs: every model must be
    there, with the bytes a logged pass of this transfer uploaded or compared with its tar (for a row given
-   the baseline's results, the bytes of the building's upgrade=00 model), and nothing else may be there for
+   the baseline's results, the bytes of the building's upgrade=0 model), and nothing else may be there for
    the run's buildings.
 
 Once every run has been through, the release is verified as a whole: every row of the published dataset is
@@ -75,7 +78,9 @@ logger = logging.getLogger(__name__)
 
 PP_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))  # postprocessing/
 
-MODEL_KEY = 'upgrade={upgrade:02d}/bldg{bldg_id:07d}-up{upgrade:02d}.osm.gz'  # below the destination
+# A model's key below the destination. The upgrade ID is unpadded (upgrade=0, -up0), as in every other folder of
+# a release; a key with a padded ID (upgrade=00/...-up00, 2025 R3's form) is not taken for a model.
+MODEL_KEY = 'upgrade={upgrade}/bldg{bldg_id:07d}-up{upgrade}.osm.gz'
 MODEL_KEY_RE = re.compile(r'upgrade=(\d+)/bldg(\d+)-up(\d+)\.osm\.gz')
 DATA_POINT = 'up{upgrade:02d}/bldg{bldg_id:07d}/run/data_point.zip'  # a simulation's archive in its tar
 OSM_NAME = 'in.osm'  # the model, inside data_point.zip
@@ -801,8 +806,9 @@ def _digits(col, width):
 
 
 def _model_key_expr():
-    return pl.format('upgrade={}/bldg{}-up{}.osm.gz', _digits('upgrade', 2), _digits('bldg_id', 7),
-                     _digits('upgrade', 2))
+    """MODEL_KEY as a polars expression over the columns bldg_id and upgrade."""
+    upgrade = pl.col('upgrade').cast(pl.String)
+    return pl.format('upgrade={}/bldg{}-up{}.osm.gz', upgrade, _digits('bldg_id', 7), upgrade)
 
 
 def build_plan(run, ctx):
@@ -1168,7 +1174,7 @@ def _check(expected, listing, outcomes):
     - 'missing'
     - 'differs': on S3, with other bytes than that pass left there
     - 'not baseline': a row the dataset gives the baseline to, logged with other bytes than the building's
-      upgrade=00 model
+      upgrade=0 model
     - 'unchecked': on S3, but no logged pass compared it with the tar the plan names (its log is gone, or
       something other than this transfer put it there)
     """
@@ -1241,7 +1247,7 @@ def _verify(title, expected, listing, outcomes, others, notes, problems, out_dir
     ]
     if summary['not_baseline']:
         lines.append(f"  not baseline {summary['not_baseline']:,}  (rows given the baseline's results whose model is "
-                     "not the building's upgrade=00 model)")
+                     "not the building's upgrade=0 model)")
     if summary['unchecked']:
         lines.append(f"  unchecked    {summary['unchecked']:,}  (on S3, but no logged pass compared them with their "
                      "tar: a transfer pass does)")

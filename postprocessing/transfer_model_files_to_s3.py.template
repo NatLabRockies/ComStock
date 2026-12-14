@@ -34,14 +34,14 @@ RUNS = [
 ]
 RELEASE = ('s3://oedi-data-lake/nrel-pds-building-stock/end-use-load-profiles-for-us-building-stock/2026/'
            'comstock_amy2018_release_1')
-DESTINATION = f'{RELEASE}/building_energy_models/'   # upgrade=NN/bldgNNNNNNN-upNN.osm.gz below it
+DESTINATION = f'{RELEASE}/building_energy_models/'   # upgrade=N/bldgNNNNNNN-upN.osm.gz below it
 RELEASE_METADATA = (f'{RELEASE}/metadata_and_annual_results_aggregates/national/basic/parquet/'
                     'upgrade0_agg_basic.parquet')     # the published metadata, the baseline's file (each
                                                      # upgrade's file is beside it): one model per row of
                                                      # these files with weight > 0
 INCLUDE_NOT_APPLICABLE = True  # True: a row the dataset gives the building's baseline results (the upgrade did
                                # not apply, or its simulation failed) gets the building's baseline model, the
-                               # same bytes as its upgrade=00 file. False: such rows get no model
+                               # same bytes as its upgrade=0 file. False: such rows get no model
 LOG_DIR = None                 # None: output/model_transfer/<release name>/ in this postprocessing folder
 
 # The step to submit. Go on to the next once the previous step's jobs have ended and their logs look right: a

@@ -642,7 +642,10 @@ page first. `allow_uncommitted=True` allows a trial upload of a package built fr
 ### NREL Staff - Uploading a release's building energy models
 
 A release publishes the OpenStudio model of each simulation it reports, gzipped, at
-`building_energy_models/upgrade=NN/bldgNNNNNNN-upNN.osm.gz`. The models are in the
+`building_energy_models/upgrade=N/bldgNNNNNNN-upN.osm.gz`, for example
+`building_energy_models/upgrade=0/bldg0000001-up0.osm.gz`. The upgrade ID is unpadded, as in the release's
+other folders and as the OEDI building stock README asks of releases published from 2026. 2025 R3 and
+earlier releases wrote it with two digits (`upgrade=00/bldg0000001-up00.osm.gz`). The models are in the
 `simulations_job*.tar.gz` files of each run's Kestrel output folder, so the upload runs on Kestrel, as
 one Slurm job per run of the release, from `transfer_model_files_to_s3.py.template`. Start it once the
 release's metadata is published: the metadata decides which models go up.
@@ -655,7 +658,7 @@ publication and upgrades without a file get no model.
   up.
 - Where the upgrade did not apply, or its simulation failed, postprocessing gave the row the building's
   baseline results (`applicability` is False), so with `INCLUDE_NOT_APPLICABLE = True` (the default) the
-  row gets the building's baseline model: the same bytes as its `upgrade=00` file. A failed simulation's
+  row gets the building's baseline model: the same bytes as its `upgrade=0` file. A failed simulation's
   own model never goes up. With `False`, these rows get no model.
 - The plan checks each row's published `applicability` against the run's result, so a dataset built from
   other results than the run's is caught before anything is uploaded.
@@ -693,7 +696,7 @@ Steps, in your checkout's `postprocessing/` folder on Kestrel:
    `qos='high'` (twice the node-hours) in the upload's `STEPS` entry can start it sooner.
 5. Check each run's `verification.txt` and the release's `release_verification.txt`. PASS means every
    model of the plan is on S3 with the bytes the upload left there, each baseline model given to a row
-   is the building's `upgrade=00` model, and nothing else is there for the run's buildings; for the
+   is the building's `upgrade=0` model, and nothing else is there for the run's buildings; for the
    release, also that every row of the published dataset is in exactly one run and that the destination
    holds nothing but the release's models. A model on S3 that no logged pass compared with its tar (its
    log is gone, or something else put it there) is `unchecked`, which fails too: the next transfer pass

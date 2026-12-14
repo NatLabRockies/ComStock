@@ -7,7 +7,8 @@ Pins: the models mirror the published dataset, one per row of its metadata files
 own simulation's model where it succeeded, and the building's baseline model, byte for byte, where the
 dataset gives the row the baseline's results (the upgrade did not apply, or its simulation failed); a
 published applicability that does not match the run is a problem; each model goes up once, gzipped, under
-upgrade=NN/bldgNNNNNNN-upNN.osm.gz; a second pass reads no tar; a stopped pass carries on; refused keys stop
+upgrade=N/bldgNNNNNNN-upN.osm.gz (the upgrade ID unpadded; a key with a padded one is not a model); a second
+pass reads no tar; a stopped pass carries on; refused keys stop
 the transfer before any tar is read; the verification fails on a missing, changed or unexpected model, on one
 no logged pass compared with its tar (which the next pass reads again), on a row of the dataset in no run and
 on a plan problem; in a job array, task i handles run i and one task verifies the release.
@@ -242,6 +243,25 @@ def _key(b, u):
 def _model_osm(b, u):
     """The model a row of the dataset gets."""
     return _osm(b, 0 if (b, u) in BASELINE_ROWS else u)
+
+
+# ---- The model's key -------------------------------------------------------------------------------------
+def test_a_model_key_writes_the_upgrade_id_unpadded():
+    assert _key(1, 0) == 'upgrade=0/bldg0000001-up0.osm.gz'
+    assert _key(1234567, 9) == 'upgrade=9/bldg1234567-up9.osm.gz'
+    assert _key(12, 10) == 'upgrade=10/bldg0000012-up10.osm.gz'
+    rows = pl.DataFrame({'bldg_id': [1, 1234567, 12], 'upgrade': [0, 9, 10]})
+    assert rows.select(key=mt._model_key_expr())['key'].to_list() == [_key(1, 0), _key(1234567, 9), _key(12, 10)]
+
+
+def test_a_key_with_a_padded_upgrade_id_is_not_taken_for_a_model(tmp_path):
+    store = DirStore(tmp_path)
+    for key in ('upgrade=0/bldg0000001-up0.osm.gz', 'upgrade=00/bldg0000001-up00.osm.gz',
+                'upgrade=10/bldg0000001-up10.osm.gz'):
+        _put(store, DESTINATION + key, b'model')
+    models, others = mt.list_models(store, BUCKET, 'release_x/building_energy_models/')
+    assert sorted(models.select('upgrade', 'bldg_id').rows()) == [(0, 1), (10, 1)]
+    assert others == ['release_x/building_energy_models/upgrade=00/bldg0000001-up00.osm.gz']
 
 
 # ---- The model -------------------------------------------------------------------------------------------
