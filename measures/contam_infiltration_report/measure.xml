@@ -3,14 +3,34 @@
   <schema_version>3.1</schema_version>
   <name>contam_infiltration_report</name>
   <uid>283d5430-29d5-4b21-924b-0d5b5726a83c</uid>
-  <version_id>c98d96fd-1cba-4a39-8453-9dfaea6793c0</version_id>
-  <version_modified>2026-12-12T00:42:08Z</version_modified>
+  <version_id>fb218d1d-8605-41c0-8869-bb786b54f652</version_id>
+  <version_modified>2026-12-14T14:29:47Z</version_modified>
   <xml_checksum>C0D55C95</xml_checksum>
   <class_name>ContamInfiltrationReport</class_name>
   <display_name>CONTAM Infiltration Report</display_name>
   <description>Reports the infiltration a CONTAM-coupled run produced, per building and per zone.</description>
-  <modeler_description>Registers what contam_coupled_infiltration reported (strata, version, coupling counts), since buildstockbatch collects values only from reporting measures. In coupled mode, also calls osm2contam (python -m osm2contam comstock-reduce) on run/osm2contam and eplusout.sql, registers building values, and writes zones.csv and zone_hourly.csv.gz into run/osm2contam. Not applicable if contam_coupled_infiltration did not run. The Python interpreter is OSM2CONTAM_PYTHON if set, else python (Windows) or python3.</modeler_description>
-  <arguments />
+  <modeler_description>Registers what contam_coupled_infiltration reported (strata, version, coupling counts), since buildstockbatch collects values only from reporting measures. In coupled mode, also calls osm2contam (python -m osm2contam comstock-reduce) on run/osm2contam and eplusout.sql, registers building values, and writes zones.csv and zone_hourly.csv.gz into run/osm2contam. Not applicable if contam_coupled_infiltration did not run, unless reduce_uncoupled is set: then the EnergyPlus-only run is reduced (comstock-reduce --uncoupled) to the same building values and zone tables, for comparison with a coupled run of the same building. The Python interpreter is OSM2CONTAM_PYTHON if set, else python (Windows) or python3.</modeler_description>
+  <arguments>
+    <argument>
+      <name>reduce_uncoupled</name>
+      <display_name>Reduce an uncoupled run</display_name>
+      <description>When contam_coupled_infiltration did not run, reduce the EnergyPlus-only run (the model's own infiltration) to the coupled run's building values and zone tables, instead of reporting not applicable. For the comparison arm of the campaign.</description>
+      <type>Boolean</type>
+      <required>true</required>
+      <model_dependent>false</model_dependent>
+      <default_value>false</default_value>
+      <choices>
+        <choice>
+          <value>true</value>
+          <display_name>true</display_name>
+        </choice>
+        <choice>
+          <value>false</value>
+          <display_name>false</display_name>
+        </choice>
+      </choices>
+    </argument>
+  </arguments>
   <outputs />
   <provenances />
   <tags>
@@ -33,7 +53,7 @@
       <filename>measure.rb</filename>
       <filetype>rb</filetype>
       <usage_type>script</usage_type>
-      <checksum>54F3DCEA</checksum>
+      <checksum>AA2D8B8B</checksum>
     </file>
   </files>
 </measure>
