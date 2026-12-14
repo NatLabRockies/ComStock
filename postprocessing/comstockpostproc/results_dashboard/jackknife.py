@@ -74,7 +74,9 @@ def grouped_totals_with_ci(
 ) -> pd.DataFrame:
     """Weighted totals of each value column per group, with jackknife 95% CIs.
 
-    Returns tidy rows: [by, metric, estimate, se, rse_pct, ci95_low, ci95_high].
+    Returns tidy rows: [by, metric, estimate, se, rse_pct, ci95_low, ci95_high, records].
+    records is the number of surveyed records in the group, the same on each of its rows: the
+    sample behind the estimate, which a reader needs to judge how much an interval is worth.
 
     ratio_to names one of the value columns (the floor area). Each row then also
     has the ratio of its total to that column's total, with the jackknife
@@ -127,6 +129,7 @@ def grouped_totals_with_ci(
                 "rse_pct": (100.0 * s / est) if has_ci and est else np.nan,
                 "ci95_low": max(est - 1.96 * s, 0.0) if has_ci else np.nan,
                 "ci95_high": est + 1.96 * s if has_ci else np.nan,
+                "records": len(g),
             }
             if den is not None:
                 # The same rules as the total above: unpublished is missing, and a

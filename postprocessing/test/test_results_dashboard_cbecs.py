@@ -102,8 +102,17 @@ def test_an_intensity_has_the_jackknife_interval_of_its_ratio():
     assert wide["ratio"] - 1.96 * wide["ratio_se"] < 0 and wide["ratio_ci95_low"] == 0.0
     # The totals and their intervals are the ones a call with no ratio gives.
     plain = grouped_totals_with_ci(df, ["area", "energy", "propane"], by="grp")
-    assert list(plain.columns) == ["grp", "metric_col", "estimate", "se", "rse_pct", "ci95_low", "ci95_high"]
+    assert list(plain.columns) == ["grp", "metric_col", "estimate", "se", "rse_pct", "ci95_low", "ci95_high",
+                                   "records"]
     pd.testing.assert_frame_equal(r.reset_index()[list(plain.columns)], plain)
+
+
+def test_each_group_gives_the_surveyed_records_behind_its_estimates():
+    """The sample behind each estimate, the same on every row of the group, used or not."""
+    r = grouped_totals_with_ci(_ratio_groups(), ["area", "energy", "propane"], by="grp", ratio_to="area")
+    assert (r.groupby("grp")["records"].nunique() == 1).all()
+    assert r.drop_duplicates("grp").set_index("grp")["records"].to_dict() == {
+        "a": 2, "one": 1, "gone": 2, "none": 2, "wide": 2}
 
 
 def test_an_intensity_has_no_interval_where_the_replicates_cannot_give_one():
@@ -151,8 +160,14 @@ def test_the_comparison_tests_each_intensity_against_its_own_interval():
                        "sqft": [1000.0, 1000.0, 1000.0, 3000.0],
                        "electricity.total": [25000.0, 25000.0, 40000.0, 90000.0]})
     comp = annual.build_comparison(cs, totals, "building_type")
-    assert list(comp.columns[-5:]) == [*EUI_INTERVAL, "within_cbecs_eui_ci95"]
+    assert list(comp.columns[-6:]) == [*EUI_INTERVAL, "within_cbecs_eui_ci95", "cbecs_sample_size"]
     row = comp.set_index(["category", "metric"])
+    # The surveyed buildings behind each CBECS value, the same on every row of a group: the energy,
+    # the CBECS-fuel site total and the floor area.
+    assert comp["cbecs_sample_size"].notna().all()
+    assert (comp.groupby("category")["cbecs_sample_size"].nunique() == 1).all()
+    assert comp.drop_duplicates("category").set_index("category")["cbecs_sample_size"].to_dict() == {
+        "SmallOffice": 2, "Warehouse": 1, "RetailStandalone": 2, "All": 5}
 
     # SmallOffice: 7,000 kWh on 300 ft2. The replicates give 8,000 / 400 and 13,000 / 500.
     ratio = 7000.0 / 300.0
@@ -178,24 +193,39 @@ def test_the_comparison_tests_each_intensity_against_its_own_interval():
     area = row.loc[("SmallOffice", "sqft")]
     assert area[EUI_INTERVAL].isna().all() and pd.isna(area["within_cbecs_eui_ci95"])
 
-    # CBECS totals made before the interval existed, and no CBECS at all: the same columns,
-    # blank, and every column before them as it is with the interval.
-    old = annual.build_comparison(cs, totals.drop(columns=EUI_INTERVAL), "building_type")
+    # CBECS totals made before the interval and the count existed, and no CBECS at all: the same
+    # columns, blank, and every other column as it is with them.
+    newer = [*EUI_INTERVAL, "within_cbecs_eui_ci95", "cbecs_sample_size"]
+    old = annual.build_comparison(cs, totals.drop(columns=[*EUI_INTERVAL, "cbecs_sample_size"]), "building_type")
     assert list(old.columns) == list(comp.columns)
-    assert old[EUI_INTERVAL].isna().all().all() and old["within_cbecs_eui_ci95"].isna().all()
-    pd.testing.assert_frame_equal(old.iloc[:, :-5], comp.iloc[:, :-5])
+    assert old[newer].isna().all().all()
+    pd.testing.assert_frame_equal(old.drop(columns=newer), comp.drop(columns=newer))
     alone = annual.build_comparison(cs, None, "building_type")
     assert list(alone.columns) == list(comp.columns)
-    assert alone[EUI_INTERVAL].isna().all().all() and alone["within_cbecs_eui_ci95"].isna().all()
+    assert alone[newer].isna().all().all()
 
 
 def test_a_building_type_by_breakdown_cell_has_the_interval_of_its_intensity():
     pair = cbecs_ref.aggregate_cbecs_pair(_cbecs_buildings(), "vintage")
-    cs = pd.DataFrame({"building_type": ["SmallOffice", "Warehouse"], "category": "1970 to 1979",
-                       "sqft": [1000.0, 1000.0], "electricity.total": [25000.0, 25000.0]})
+    # Hospital: a cell that ComStock has and CBECS has no building in.
+    cs = pd.DataFrame({"building_type": ["SmallOffice", "Warehouse", "Hospital"], "category": "1970 to 1979",
+                       "sqft": [1000.0, 1000.0, 1000.0], "electricity.total": [25000.0, 25000.0, 25000.0]})
     comp = annual.build_pair_comparison(cs, pair, "vintage")
-    assert list(comp.columns[-2:]) == ["cbecs_eui_ci95_low", "cbecs_eui_ci95_high"]
+    tests = ["within_cbecs_ci95", "within_cbecs_eui_ci95"]
+    assert list(comp.columns[-5:]) == ["cbecs_eui_ci95_low", "cbecs_eui_ci95_high", *tests, "cbecs_sample_size"]
     row = comp.set_index(["building_type", "category", "metric"])
+    # The two tests of the stock-wide comparison, on each cell. SmallOffice: 25 kWh/ft2 is inside
+    # the interval of the intensity, and 25,000 kWh is outside the interval of the 7,000 kWh total.
+    assert row.loc[("SmallOffice", "1970 to 1979", "electricity.total"), tests].tolist() == [False, True]
+    # One surveyed building: a test of the total, and no test of the intensity (blank, not False).
+    warehouse = row.loc[("Warehouse", "1970 to 1979", "electricity.total")]
+    assert pd.notna(warehouse["within_cbecs_ci95"]) and not warehouse["within_cbecs_ci95"]
+    assert pd.isna(warehouse["within_cbecs_eui_ci95"])
+    # The surveyed buildings behind each cell. A cell with no CBECS value has no count and no test.
+    assert row.loc[("SmallOffice", "1970 to 1979", "electricity.total"), "cbecs_sample_size"] == 2
+    assert row.loc[("Warehouse", "1970 to 1979", "sqft"), "cbecs_sample_size"] == 1
+    hospital = row.loc[("Hospital", "1970 to 1979", "electricity.total")]
+    assert pd.isna(hospital["cbecs_value"]) and hospital[[*tests, "cbecs_sample_size"]].isna().all()
     ratio = 7000.0 / 300.0
     se = np.sqrt(0.5 * ((8000.0 / 400.0 - ratio) ** 2 + (13000.0 / 500.0 - ratio) ** 2))
     office = row.loc[("SmallOffice", "1970 to 1979", "electricity.total")]
@@ -209,7 +239,7 @@ def test_a_building_type_by_breakdown_cell_has_the_interval_of_its_intensity():
     # No CBECS: the same columns, blank.
     alone = annual.build_pair_comparison(cs, None, "vintage")
     assert list(alone.columns) == list(comp.columns)
-    assert alone[["cbecs_eui_ci95_low", "cbecs_eui_ci95_high"]].isna().all().all()
+    assert alone[["cbecs_eui_ci95_low", "cbecs_eui_ci95_high", *tests, "cbecs_sample_size"]].isna().all().all()
 
 
 def test_multi_fuel_record_splits_its_area_and_counts_district_once():

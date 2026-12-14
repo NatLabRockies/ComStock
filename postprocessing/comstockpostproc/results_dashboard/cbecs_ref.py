@@ -45,6 +45,8 @@ logger = logging.getLogger(__name__)
 # the comparison divides the total by the floor area, as it does for ComStock.
 EUI_SE_COLS = {"ratio_se": "cbecs_eui_se", "ratio_rse_pct": "cbecs_eui_rse_pct"}
 EUI_CI_COLS = {"ratio_ci95_low": "cbecs_eui_ci95_low", "ratio_ci95_high": "cbecs_eui_ci95_high"}
+# The surveyed CBECS buildings behind a group's estimates (grouped_totals_with_ci's records).
+SAMPLE_SIZE_COL = "cbecs_sample_size"
 
 
 def load_cbecs_wide(path: str) -> pd.DataFrame:
@@ -70,7 +72,8 @@ def aggregate_cbecs(df: pd.DataFrame, dim: str) -> tuple[pd.DataFrame, pd.DataFr
                cbecs_ci95_low, cbecs_ci95_high]   (kWh; sqft in ft2),
               and the interval of each energy metric's intensity, its total
               over the floor area of the group: [cbecs_eui_se, cbecs_eui_rse_pct,
-              cbecs_eui_ci95_low, cbecs_eui_ci95_high]   (kWh/ft2; % for the RSE)
+              cbecs_eui_ci95_low, cbecs_eui_ci95_high]   (kWh/ft2; % for the RSE),
+              then cbecs_sample_size, the surveyed buildings in the group
       diagnostics: [category, sqft_weighted, sqft_zero_gas_weighted, zero_gas_share]
     """
     spec = DIMENSIONS[dim]
@@ -101,9 +104,11 @@ def aggregate_cbecs(df: pd.DataFrame, dim: str) -> tuple[pd.DataFrame, pd.DataFr
     col_to_key[SQFT_COL] = "sqft"
     res["metric"] = res["metric_col"].map(col_to_key)
     eui = {**EUI_SE_COLS, **EUI_CI_COLS}
-    totals = res[["category", "metric", "estimate", "se", "rse_pct", "ci95_low", "ci95_high", *eui]].rename(
+    totals = res[["category", "metric", "estimate", "se", "rse_pct", "ci95_low", "ci95_high", *eui,
+                  "records"]].rename(
         columns={"estimate": "cbecs_value", "se": "cbecs_se", "rse_pct": "cbecs_rse_pct",
-                 "ci95_low": "cbecs_ci95_low", "ci95_high": "cbecs_ci95_high", **eui}
+                 "ci95_low": "cbecs_ci95_low", "ci95_high": "cbecs_ci95_high", **eui,
+                 "records": SAMPLE_SIZE_COL}
     )
 
     w = pd.to_numeric(df["weight"], errors="coerce").fillna(0.0)
@@ -152,7 +157,8 @@ def aggregate_cbecs_pair(df: pd.DataFrame, dim: str) -> pd.DataFrame:
     metric, cbecs_value, cbecs_ci95_low, cbecs_ci95_high] in kWh / ft2, and the
     interval of each energy metric's intensity [cbecs_eui_ci95_low,
     cbecs_eui_ci95_high] in kWh/ft2. The smallest cells have no intensity
-    interval (jackknife._ratio_se).
+    interval (jackknife._ratio_se). Last, cbecs_sample_size: the surveyed
+    buildings in the cell, so that a reader can see how few there are.
     """
     col = DIMENSIONS[dim]["col"]
     metric_cols = {k: ALL_KWH_METRICS[k][0] for k in PAIR_METRIC_KEYS
@@ -172,9 +178,10 @@ def aggregate_cbecs_pair(df: pd.DataFrame, dim: str) -> pd.DataFrame:
     col_to_key = {c: k for k, c in metric_cols.items()}
     col_to_key[SQFT_COL] = "sqft"
     res["metric"] = res["metric_col"].map(col_to_key)
-    return res[["building_type", "category", "metric", "estimate", "ci95_low", "ci95_high", *EUI_CI_COLS]].rename(
+    return res[["building_type", "category", "metric", "estimate", "ci95_low", "ci95_high", *EUI_CI_COLS,
+                "records"]].rename(
         columns={"estimate": "cbecs_value", "ci95_low": "cbecs_ci95_low",
-                 "ci95_high": "cbecs_ci95_high", **EUI_CI_COLS})
+                 "ci95_high": "cbecs_ci95_high", **EUI_CI_COLS, "records": SAMPLE_SIZE_COL})
 
 
 def observed_categories(df: pd.DataFrame, dim: str) -> set:

@@ -34,7 +34,7 @@ import hashlib
 import json
 import logging
 import subprocess
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime
 from pathlib import Path
 from typing import Callable
@@ -339,6 +339,20 @@ EUI_CI = (
         "Upper end of the 95% confidence interval of the CBECS EUI: cbecs_eui plus 1.96 standard errors. "
         "Blank where cbecs_eui_ci95_low is blank.", optional=True),
 )
+# The two tests against the CBECS intervals. Blank, never False, where there is no interval.
+WITHIN_CI = Col("within_cbecs_ci95", "within_cbecs_ci95", "boolean", "",
+                "True where the ComStock value is inside the CBECS 95% confidence interval. Blank where "
+                "there is no interval.")
+WITHIN_EUI_CI = Col("within_cbecs_eui_ci95", "within_cbecs_eui_ci95", "boolean", "",
+                    "True where the ComStock EUI is inside the 95% confidence interval of the CBECS EUI. "
+                    "Blank where there is no interval.", optional=True)
+# EIA withholds a published CBECS estimate below this many responding buildings.
+EIA_MIN_SAMPLE = 20
+SAMPLE_SIZE = Col("cbecs_sample_size", "cbecs_sample_size", "integer", "",
+                  "Number of CBECS 2018 respondents (surveyed buildings) behind cbecs_value and its intervals. "
+                  "Blank where cbecs_value is blank. EIA does not publish a CBECS estimate that rests on fewer "
+                  f"than {EIA_MIN_SAMPLE} responding buildings. Use a smaller group as weak evidence, of "
+                  "agreement and of a difference alike.", optional=True)
 QUANTILES = (
     Col("p05", "p05", "float", "kBtu/ft2", "5th percentile of the buildings' annual EUI."),
     Col("p25", "p25", "float", "kBtu/ft2", "25th percentile."),
@@ -396,18 +410,13 @@ FILES = (
              "Standard error of the CBECS estimate, from EIA's replicate weights."),
          Col("cbecs_rse_pct", "cbecs_rse_pct", "float", "%", "Relative standard error: 100 x standard "
              "error / estimate."),
-         *CBECS_CI, *DIFFS,
-         Col("within_cbecs_ci95", "within_cbecs_ci95", "boolean", "",
-             "True where the ComStock value is inside the CBECS 95% confidence interval."),
+         *CBECS_CI, *DIFFS, WITHIN_CI,
          *EUI,
          Col("cbecs_eui_standard_error", "cbecs_eui_se", "float", "kBtu/ft2",
              "Standard error of the CBECS EUI, from EIA's replicate weights. " + NO_EUI_CI, optional=True),
          Col("cbecs_eui_rse_pct", "cbecs_eui_rse_pct", "float", "%", "Relative standard error of the CBECS "
              "EUI: 100 x cbecs_eui_standard_error / cbecs_eui.", optional=True),
-         *EUI_CI,
-         Col("within_cbecs_eui_ci95", "within_cbecs_eui_ci95", "boolean", "",
-             "True where the ComStock EUI is inside the 95% confidence interval of the CBECS EUI. Blank "
-             "where there is no interval.", optional=True))),
+         *EUI_CI, WITHIN_EUI_CI, SAMPLE_SIZE)),
     DataFile(
         "annual_vs_cbecs_by_building_type_and_breakdown.csv",
         "The same, for each building type within each census division, vintage and floor-area bin",
@@ -417,7 +426,10 @@ FILES = (
          Col("breakdown", lambda df, ctx: df["dimension"].str.replace("^building_type_x_", "", regex=True),
              "string", "", "What each building type is divided by: census_division, vintage or size_bin "
              "(floor area).", enum=True),
-         CATEGORY, *ANNUAL, *CBECS_CI, *DIFFS, *EUI, *EUI_CI)),
+         CATEGORY, *ANNUAL, *CBECS_CI, *DIFFS, *EUI, *EUI_CI,
+         # After the columns this file has always had. An assessment made before these
+         # columns existed has none of them, and the package leaves them out.
+         replace(WITHIN_CI, optional=True), WITHIN_EUI_CI, SAMPLE_SIZE)),
     DataFile(
         "eui_distributions.csv",
         "Distribution of building energy use intensity: percentiles by breakdown",
@@ -785,6 +797,13 @@ def _readme(ctx: _Context, written: dict, published: list[dict], named: bool,
              "of the total and outside the interval of the EUI (`within_cbecs_ci95`, "
              "`within_cbecs_eui_ci95`). A group that has one surveyed building has no EUI interval."]
             if annual is not None and "cbecs_eui_ci95_low" in annual.columns else []),
+          *(["- **Sample size.** `cbecs_sample_size` is the number of CBECS buildings in the survey sample "
+             "behind each CBECS value. Where too few buildings are behind a CBECS EUI above zero to measure "
+             "its error, for example one building, the EUI has no interval. The tests `within_cbecs_ci95` "
+             "and `within_cbecs_eui_ci95` are then blank, not False. EIA does not publish a CBECS estimate "
+             f"that rests on fewer than {EIA_MIN_SAMPLE} responding buildings [2]. Use such a group as weak "
+             "evidence, of agreement and of a difference alike."]
+            if annual is not None and "cbecs_sample_size" in annual.columns else []),
           "- **CBECS end uses** are EIA model estimates, not measurements (`cbecs_value_type`). The CBECS "
           "fuel totals come mainly from billing records. Use an end-use difference to find where to "
           "investigate. It is not a measured target that ComStock must match.",

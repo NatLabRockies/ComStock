@@ -389,6 +389,9 @@ def test_the_release_package_publishes_what_the_page_shows_and_documents_it(tmp_
     # existed): the columns are left out, not published blank, and the README does not name them.
     assert not [c for c in written["annual_vs_cbecs.csv"].columns if c.startswith(("cbecs_eui_", "within_cbecs_eui"))]
     assert "EUI confidence intervals" not in readme
+    # Nor a count of the surveyed buildings.
+    assert "cbecs_sample_size" not in written["annual_vs_cbecs.csv"].columns
+    assert "**Sample size.**" not in readme
 
 
 EUI_INTERVAL_COLUMNS = ["cbecs_eui_standard_error", "cbecs_eui_rse_pct", "cbecs_eui_ci95_low",
@@ -396,7 +399,8 @@ EUI_INTERVAL_COLUMNS = ["cbecs_eui_standard_error", "cbecs_eui_rse_pct", "cbecs_
 
 
 def _with_eui_intervals(tmp_path):
-    """_with_data, with the interval of each CBECS intensity as the annual leg now writes it."""
+    """_with_data, with the interval of each CBECS intensity, the tests of each cell and the
+    surveyed buildings behind each CBECS value, as the annual leg now writes them."""
     assess = _with_data(tmp_path)
     m = assess / "metrics"
     one = pd.read_csv(m / "annual_vs_cbecs_by_building_type.csv")
@@ -406,15 +410,19 @@ def _with_eui_intervals(tmp_path):
     one["cbecs_eui_ci95_low"] = [45.06 if e else float("nan") for e in energy]
     one["cbecs_eui_ci95_high"] = [50.94 if e else float("nan") for e in energy]
     one["within_cbecs_eui_ci95"] = pd.array([True if e else pd.NA for e in energy], dtype="boolean")
+    one["cbecs_sample_size"] = pd.array([120 if pd.notna(v) else pd.NA for v in one["cbecs_value"]],
+                                        dtype="Int64")
     one.to_csv(m / "annual_vs_cbecs_by_building_type.csv", index=False)
     pd.DataFrame([
         dict(run="r1_2026", building_type="LargeOffice", category="Pacific", metric="electricity.total",
              comstock_value=2.1, cbecs_value=2.0, cbecs_ci95_low=1.5, cbecs_ci95_high=2.5,
              dimension="building_type_x_census_division", comstock_eui=50.0, cbecs_eui=48.0,
-             eui_pct_diff=4.2, pct_diff=5.0, cbecs_eui_ci95_low=40.0, cbecs_eui_ci95_high=56.0),
+             eui_pct_diff=4.2, pct_diff=5.0, cbecs_eui_ci95_low=40.0, cbecs_eui_ci95_high=56.0,
+             within_cbecs_ci95=True, within_cbecs_eui_ci95=True, cbecs_sample_size=12),
         dict(run="r1_2026", building_type="LargeOffice", category="Pacific", metric="sqft",
              comstock_value=4e7, cbecs_value=4e7, cbecs_ci95_low=3e7, cbecs_ci95_high=5e7,
-             dimension="building_type_x_census_division", pct_diff=0.0),
+             dimension="building_type_x_census_division", pct_diff=0.0,
+             within_cbecs_ci95=True, cbecs_sample_size=12),
     ]).to_csv(m / "annual_vs_cbecs_by_building_type_and_census_division.csv", index=False)
     return assess
 
@@ -424,27 +432,44 @@ def test_the_package_publishes_the_interval_of_each_cbecs_intensity(tmp_path):
     annual = pd.read_csv(out / "data" / "annual_vs_cbecs.csv")
     # After the EUI columns that were there, which keep their names and their order.
     at = list(annual.columns).index("eui_pct_difference")
-    assert list(annual.columns[at + 1:]) == EUI_INTERVAL_COLUMNS
+    assert list(annual.columns[at + 1:]) == [*EUI_INTERVAL_COLUMNS, "cbecs_sample_size"]
     row = annual.set_index("metric")
     assert row.loc["electricity.total", EUI_INTERVAL_COLUMNS].tolist() == [1.5, 3.125, 45.06, 50.94, True]
     assert row.loc["sqft", EUI_INTERVAL_COLUMNS].isna().all()
+    # The surveyed buildings: a whole number, and blank where CBECS has no value (propane).
+    count = pd.read_csv(out / "data" / "annual_vs_cbecs.csv", dtype=str, keep_default_na=False
+                        ).set_index("metric")["cbecs_sample_size"]
+    assert count.to_dict() == {"electricity.total": "120", "sqft": "120", "propane.total": ""}
 
     pair = pd.read_csv(out / "data" / "annual_vs_cbecs_by_building_type_and_breakdown.csv")
-    assert list(pair.columns[-2:]) == ["cbecs_eui_ci95_low", "cbecs_eui_ci95_high"]
+    new = ["within_cbecs_ci95", "within_cbecs_eui_ci95", "cbecs_sample_size"]
+    # After the columns the file has always had, in that order.
+    assert list(pair.columns[-5:]) == ["cbecs_eui_ci95_low", "cbecs_eui_ci95_high", *new]
     pair = pair.set_index("metric")
     assert pair.loc["electricity.total", ["cbecs_eui_ci95_low", "cbecs_eui_ci95_high"]].tolist() == [40.0, 56.0]
     assert pair.loc["sqft", ["cbecs_eui_ci95_low", "cbecs_eui_ci95_high"]].isna().all()
+    assert pair.loc["electricity.total", new].tolist() == [True, True, 12]
+    # The floor area has a test of its total and no intensity to test.
+    assert pair.loc["sqft", "within_cbecs_ci95"] and pd.isna(pair.loc["sqft", "within_cbecs_eui_ci95"])
 
     # The dictionary has each new column once for each file, with its unit.
     dic = pd.read_csv(out / "data_dictionary.tsv", sep="\t", keep_default_na=False)
     for name in ("annual_vs_cbecs.csv", "annual_vs_cbecs_by_building_type_and_breakdown.csv"):
         described = dic.loc[dic["field_location"] == f"data/{name}", "field_name"]
         assert list(described) == list(pd.read_csv(out / "data" / name).columns), name
+        text = dic[dic["field_location"] == f"data/{name}"].set_index("field_name")
+        assert text.loc["cbecs_sample_size", "data_type"] == "integer"
+        assert "fewer than 20 responding buildings" in text.loc["cbecs_sample_size", "field_description"]
+        for test in ("within_cbecs_ci95", "within_cbecs_eui_ci95"):
+            assert text.loc[test, "field_description"].endswith("Blank where there is no interval."), (name, test)
     units = dic[dic["field_location"] == "data/annual_vs_cbecs.csv"].set_index("field_name")["units"]
     assert units[EUI_INTERVAL_COLUMNS].tolist() == ["kBtu/ft2", "%", "kBtu/ft2", "kBtu/ft2", ""]
 
     readme = (out / "README.md").read_text(encoding="utf-8")
     assert "**EUI confidence intervals.**" in readme and "`within_cbecs_eui_ci95`" in readme
+    # How to use the count and the blank tests, in words a program can follow.
+    assert "**Sample size.** `cbecs_sample_size` is the number of CBECS buildings" in readme
+    assert "are then blank, not False" in readme and "fewer than 20 responding buildings [2]" in readme
     # The page has the interval too: its whiskers on the intensities are the published columns.
     payload, _, _ = _page(out / "comparison_dashboard.html")
     drawn = next(r for r in payload["byDim"]["building_type"] if r["metric"] == "electricity.total")

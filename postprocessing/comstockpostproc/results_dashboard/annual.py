@@ -21,6 +21,7 @@ import numpy as np
 import pandas as pd
 
 from . import athena
+from .cbecs_ref import SAMPLE_SIZE_COL as SAMPLE_SIZE
 from .metrics_def import (
     ALL_KWH_METRICS,
     BLDG_TYPE_COL,
@@ -235,6 +236,19 @@ def _eui_interval_last(comp: pd.DataFrame, cols: list[str]) -> pd.DataFrame:
     return comp[[c for c in comp.columns if c not in cols] + cols]
 
 
+def _sample_size_last(comp: pd.DataFrame) -> pd.DataFrame:
+    """The surveyed CBECS buildings behind each row's CBECS value, as the last column. A reader,
+    or a program, needs the count to weigh a difference: an interval from two or three buildings
+    is itself uncertain, and one building gives none. Blank where the row has no CBECS value, and
+    where the CBECS frame has no count (no CBECS, or a frame made before the count existed)."""
+    n = (pd.to_numeric(comp[SAMPLE_SIZE], errors="coerce") if SAMPLE_SIZE in comp.columns
+         else pd.Series(np.nan, index=comp.index))
+    n = n.where(comp["cbecs_value"].notna())
+    comp = comp.drop(columns=[SAMPLE_SIZE], errors="ignore")
+    comp[SAMPLE_SIZE] = n.round().astype("Int64")
+    return comp
+
+
 def build_comparison(
     comstock_agg: pd.DataFrame,
     cbecs_totals: pd.DataFrame | None,
@@ -257,7 +271,7 @@ def build_comparison(
         cb_long = _add_derived(cbecs_totals[["category", "metric", "cbecs_value"]], "cbecs_value")
         cb_ci = cbecs_totals[["category", "metric", "cbecs_se", "cbecs_rse_pct",
                               "cbecs_ci95_low", "cbecs_ci95_high",
-                              *(c for c in EUI_INTERVAL if c in cbecs_totals.columns)]]
+                              *(c for c in [*EUI_INTERVAL, SAMPLE_SIZE] if c in cbecs_totals.columns)]]
         comp = cs_long.merge(cb_long.merge(cb_ci, on=["category", "metric"], how="left"),
                              on=["category", "metric"], how="outer")
 
@@ -303,6 +317,7 @@ def build_comparison(
     comp = _eui_interval_last(comp, EUI_INTERVAL)
     comp["within_cbecs_eui_ci95"] = _within(
         comp["comstock_eui"], comp["cbecs_eui_ci95_low"], comp["cbecs_eui_ci95_high"])
+    comp = _sample_size_last(comp)
 
     order = ORDERED_CATEGORIES.get(dim)
     if order:
@@ -361,6 +376,13 @@ def build_pair_comparison(cs_agg: pd.DataFrame, cbecs_pair: pd.DataFrame | None,
     comp["eui_pct_diff"] = _pct_of(comp["comstock_eui"], comp["cbecs_eui"])
     comp["pct_diff"] = _pct_of(comp["comstock_value"], comp["cbecs_value"])
     comp = _eui_interval_last(comp, ["cbecs_eui_ci95_low", "cbecs_eui_ci95_high"])
+    # The two tests of the stock-wide comparison, on each cell. They are blank where the cell has
+    # no interval, so a program that reads the file never takes a missing interval for a value
+    # outside it: a plain low <= x <= high is False there.
+    comp["within_cbecs_ci95"] = _within(comp["comstock_value"], comp["cbecs_ci95_low"], comp["cbecs_ci95_high"])
+    comp["within_cbecs_eui_ci95"] = _within(
+        comp["comstock_eui"], comp["cbecs_eui_ci95_low"], comp["cbecs_eui_ci95_high"])
+    comp = _sample_size_last(comp)
 
     order = ORDERED_CATEGORIES.get(dim)
     if order:
