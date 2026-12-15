@@ -15,6 +15,8 @@ import hashlib
 import io
 import json
 import re
+import shutil
+import subprocess
 from pathlib import Path
 
 import botocore.exceptions
@@ -585,7 +587,8 @@ def test_the_page_carries_its_data_compressed_and_unpacks_them_unchanged(tmp_pat
                            r'([A-Za-z0-9+/=]+)</script>', text)
         assert len(found) == 1
         assert "window.__DASHBOARD__ = {" not in text
-        expected = dashboard.build_payload(assess)
+        # The release page keeps every AMI row whole, for the CSV button of its charts.
+        expected = dashboard.build_payload(assess, ami_keep_all=release)
         if release:
             expected = dashboard._release_payload(expected)
         assert dashboard.read_payload(text) == json.loads(json.dumps(expected, allow_nan=False))
@@ -657,6 +660,133 @@ def test_the_release_page_saves_itself_and_says_how_to_download_the_data(tmp_pat
     standard = dashboard.build(_assessment(tmp_path / "standard", ["r3_2025", "r1_2026"]), tmp_path / "standard.html")
     text = standard.read_text(encoding="utf-8")
     assert 'id="download"' not in text and "oediFolder" not in dashboard.read_payload(text)
+
+
+CSV_EXPORT_JS = Path(dashboard.__file__).parent / "resources" / "csv_export.js"
+# The published files that a chart of the release page is drawn from: each chart's CSV button saves
+# lines of one of them.
+CHART_FILES = {"annual_vs_cbecs.csv", "annual_vs_cbecs_by_building_type_and_breakdown.csv", "eui_distributions.csv",
+               "eui_histograms.csv", "heating_fuel_shares.csv", "design_parameters.csv", "ami_hourly_profiles.csv",
+               "ami_load_duration_curves.csv"}
+# Floats that Python (and thus pandas) and JavaScript write differently: "1e-05" and "0.00001",
+# "100.0" and "100", "-0.0" and "0", "1e+16" and "10000000000000000".
+TRICKY_FLOATS = [8.54211e-06, 1e-05, 0.0001, 1e-07, 0.0, -0.0, 100.0, 4500000000.0, 1000000000000000.0, 1e16,
+                 -3.5e-07, 1.5e21, 0.30000000000000004, 123456.7, 5e-324, 1.7976931348623157e308]
+
+
+def _with_chart_data(tmp_path):
+    """_with_data, with rows in the other files that a chart of the release page is drawn from, and
+    values that Python and JavaScript write differently."""
+    assess = _with_data(tmp_path)
+    m = assess / "metrics"
+    pd.DataFrame([dict(dataset=d, run=run, btype="All", dimension=dim, category=cat, fuel=fuel, area=area,
+                       area_share_pct=share, n=n, cell_n=40, thin=thin)
+                  for d, run in (("cbecs", "cbecs_2018"), ("comstock", "r1_2026"), ("comstock", "r3_2025"))
+                  for dim, cat, thin in (("none", "National", False),
+                                         ("census_division", 'Pacific, "test"', True))
+                  for fuel, area, share, n in (("Natural gas", 4500000000.0, 57.9129, 2220),
+                                               ("Electricity", 1e16, 8.54211e-06, 0))]
+                 ).to_csv(m / "heating_fuel.csv", index=False)
+    pd.DataFrame([dict(dataset=d, building_type="LargeOffice", metric="electricity", basis="count", bin_left=left,
+                       bin_right=left + 10.0, weighted_share=share, clip_value=300.0, share_above_clip=1e-05)
+                  for d in ("CBECS 2018", "r1_2026", "r3_2025")
+                  for left, share in ((0.0, -0.0), (10.0, 0.30000000000000004))]
+                 ).to_csv(m / "eui_histograms.csv", index=False)
+    pd.DataFrame([dict(run=run, building_type="LargeOffice", dimension="building_type_x_vintage", category=cat,
+                       metric="electricity.total", comstock_value=v, cbecs_value=1.5e21, pct_diff=-3.5e-07,
+                       provenance="measured", n_models=12)
+                  for run in ("r1_2026", "r3_2025")
+                  for cat, v in (("Before 1946", 1e-07), ("1946 to 1959", 123456.7))]
+                 ).to_csv(m / "annual_vs_cbecs_by_building_type_and_vintage.csv", index=False)
+    return assess
+
+
+def _node_csv(page: Path, tmp_path: Path, body: str):
+    """Runs the page's CSV export (resources/csv_export.js) in Node on the page's data, as the page
+    does: the AMI rows and the packed tables unpacked, then csvExport. body is the body of a function
+    of M (the module), D (the data) and ex (the exporter). What it returns comes back as JSON."""
+    data = tmp_path / "page_data.json"
+    data.write_text(dashboard.payload_json(page.read_text(encoding="utf-8")), encoding="utf-8")
+    script = tmp_path / "run_csv_export.js"
+    script.write_text(
+        "const M = require(process.argv[2]);\n"
+        "const D = JSON.parse(require('fs').readFileSync(process.argv[3], 'utf8'));\n"
+        "M.unpackAmi(D);\n"
+        "const ex = M.csvExport(D, {designParams: M.unpackFrame(D.designParams),\n"
+        "  quantiles: M.unpackFrame(D.quantiles), heatingFuel: M.unpackFrame(D.heatingFuel)});\n"
+        f"const out = (() => {{ {body} }})();\n"
+        "process.stdout.write(JSON.stringify(out));\n", encoding="utf-8")
+    done = subprocess.run([shutil.which("node"), str(script), str(CSV_EXPORT_JS), str(data)],
+                          capture_output=True, text=True, encoding="utf-8")
+    assert done.returncode == 0, done.stderr
+    return json.loads(done.stdout)
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="needs Node.js to run the page's script")
+def test_the_csv_button_of_a_chart_saves_lines_of_the_published_file(tmp_path):
+    """Each chart of the release page has a CSV button. It saves the rows that the chart is drawn
+    from as lines of the published file that has them: the same header, order and text, so that a
+    reader finds the same numbers in both (2026 R1 review, 12-15). Over all of a file's rows, the
+    page's code thus writes the published file again, byte for byte."""
+    out = release_package.build(_with_chart_data(tmp_path), tmp_path / "comparison_plots")
+    page = out / "comparison_dashboard.html"
+    payload, _, _ = _page(page)
+    assert set(payload["csvFiles"]) == CHART_FILES
+    assert payload["csvFiles"]["ami_hourly_profiles.csv"]["parts"] == ["EPB (TN)", "Pepco (DC, MD)"]
+    published = {f: (out / "data" / f).read_bytes().decode("utf-8") for f in CHART_FILES}
+    assert _node_csv(page, tmp_path, "return Object.fromEntries(Object.keys(D.csvFiles).map(f => [f, ex.fullText(f)]));"
+                     ) == published
+    # The values that the two languages write differently are in the files, as Python writes them.
+    assert "1e+16" in published["heating_fuel_shares.csv"] and "8.54211e-06" in published["heating_fuel_shares.csv"]
+    assert '"Pacific, ""test"""' in published["heating_fuel_shares.csv"]
+    assert ",-0.0," in published["eui_histograms.csv"] and "1e-07" in published[
+        "annual_vs_cbecs_by_building_type_and_breakdown.csv"]
+
+    # A chart's rows: the header, then each row once, in the order of the file, whatever the order
+    # the chart gives them in. A row of another file is left out, and rows of no file give nothing.
+    saved = _node_csv(page, tmp_path, """
+        const epb = D.amiProfiles["EPB (TN)"], rows = epb.slice().reverse();
+        return {epb: ex.text(rows.concat(rows.slice(0, 3))),
+                mixed: ex.text([epb[0], D.byDim.building_type[0]]),
+                none: ex.text([{run: "r1_2026"}]),
+                file: ex.fileOf([D.byDim.building_type[0]])};""")
+    lines = published["ami_hourly_profiles.csv"].splitlines()
+    epb = [lines[0]] + [x for x in lines[1:] if x.startswith("EPB (TN),")]
+    assert len(epb) == 49
+    assert saved["epb"] == {"file": "ami_hourly_profiles.csv", "rows": 48, "text": "\n".join(epb) + "\n"}
+    assert saved["mixed"] == {"file": "ami_hourly_profiles.csv", "rows": 1, "text": "\n".join(epb[:2]) + "\n"}
+    assert saved["none"] is None and saved["file"] == "annual_vs_cbecs.csv"
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="needs Node.js to run the page's script")
+def test_the_page_writes_floats_as_python_writes_them(tmp_path):
+    """The page writes a float as pandas does, which is Python's repr, and names a saved file by the
+    published file and the chart's title."""
+    out = release_package.build(_with_data(tmp_path), tmp_path / "comparison_plots")
+    pandas_text = pd.DataFrame({"x": TRICKY_FLOATS}).to_csv(index=False, lineterminator="\n").split("\n")[1:-1]
+    assert pandas_text == [repr(v) for v in TRICKY_FLOATS]
+    got = _node_csv(out / "comparison_dashboard.html", tmp_path, f"""
+        return {{floats: {json.dumps(TRICKY_FLOATS)}.map(M.pyFloat),
+                 name: M.csvFileName("ami_hourly_profiles.csv",
+                   "Large Office — EPB (TN) — Summer Weekday mean hourly electricity, kWh/ft² per hour"),
+                 cells: [M.csvValue(null, "float"), M.csvValue(40.0, "int"), M.csvValue(1, "bool"),
+                         M.csvValue(0, "bool"), M.csvValue('a "b", c', "str")]}};""")
+    assert got["floats"] == pandas_text
+    assert got["name"] == ("ami_hourly_profiles - Large Office - EPB (TN) - Summer Weekday mean hourly "
+                           "electricity, kWh per ft2 per hour.csv")
+    assert got["cells"] == ["", "40", "True", "False", '"a ""b"", c"']
+
+
+def test_only_the_release_page_has_the_csv_button(tmp_path):
+    """The standard page publishes no files, and a release page built without the package's files
+    has no button either. The README and the About tab say what the button saves."""
+    assess = _with_data(tmp_path)
+    for path in (dashboard.build(assess, tmp_path / "standard.html"),
+                 dashboard.build(assess, tmp_path / "release.html", release=True)):
+        assert "csvFiles" not in _page(path)[0]
+    out = release_package.build(assess, tmp_path / "comparison_plots")
+    assert "csvFiles" in _page(out / "comparison_dashboard.html")[0]
+    assert "Click *CSV* above the figure on the page." in (out / "README.md").read_text(encoding="utf-8")
 
 
 def test_a_known_issue_goes_with_the_releases_that_have_it():

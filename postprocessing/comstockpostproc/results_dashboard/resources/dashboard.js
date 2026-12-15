@@ -1,6 +1,8 @@
 // ComStock™, Copyright (c) 2025 Alliance for Sustainable Energy, LLC. All rights reserved.
 // See top level LICENSE.txt file for license terms.
 const D = window.__DASHBOARD__;
+// The release page packs its AMI rows column by column (csv_export.js): rows again before any use.
+unpackAmi(D);
 const $ = s => document.querySelector(s);
 /* The release page (dashboard.build(..., release=True)): the same assessment for
    readers outside the team. The release under review against CBECS and AMI, the
@@ -402,8 +404,11 @@ function groupedBar(host, rows, series, opts={}){
   svg.appendChild(el("line",{x1:padL-6,y1:y(0),x2:width-padR,y2:y(0),class:"zero"}));
   plotFrame(svg, padL, padT, width-padR-padL, H-padT-padB);
   // A chart that draws whiskers has their key in its expanded and its copied legend.
-  const copy = opts.copy && ciIdx>=0 && rows.some(hasWhisker)
+  const keyed = opts.copy && ciIdx>=0 && rows.some(hasWhisker)
     ? {...opts.copy, legend:(opts.copy.legend||[]).concat([CI_ITEM])} : opts.copy;
+  // The page rows that the bars are drawn from (each row's src), for the CSV button.
+  const src = rows.flatMap(r=>r.src||[]);
+  const copy = keyed && src.length ? {...keyed, rows:src} : keyed;
   host.innerHTML=""; attachChart(host, svg, copy);
 }
 
@@ -573,6 +578,24 @@ function fullscreenChart(charts, legendItems, title){
   document.addEventListener("keydown",esc);
   document.body.appendChild(ov);
 }
+/* The CSV button of a chart on the release page saves the rows of the published CSV file that
+   the chart is drawn from (copy.rows: the page rows) as lines of that file (csv_export.js). The
+   exporter is made at the first use, when the unpacked tables exist. The standard page publishes
+   no files, so it has none. */
+let CSV_EXPORT;
+function csvExporter(){
+  if(CSV_EXPORT===undefined)
+    CSV_EXPORT = RELEASE && D.csvFiles
+      ? csvExport(D, {designParams:DP, quantiles:QUANT, heatingFuel:HF}) : null;
+  return CSV_EXPORT;
+}
+function saveText(text, name, type){
+  const a=document.createElement("a");
+  a.href=URL.createObjectURL(new Blob([text],{type}));
+  a.download=name;
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(()=>URL.revokeObjectURL(a.href),4000);
+}
 function attachChart(host, svg, copy){
   const bar=document.createElement("div");
   bar.className="chart-ctl";
@@ -585,6 +608,19 @@ function attachChart(host, svg, copy){
     const b=document.createElement("button"); b.className="btn-mini"; b.textContent="Copy";
     bar.appendChild(b);
     wireCopy(b, ()=>[{svg}], 1, copy.title, copy.legend||[]);
+    const ex=copy.rows&&copy.rows.length ? csvExporter() : null;
+    const file=ex&&ex.fileOf(copy.rows);
+    if(file){
+      const c=document.createElement("button"); c.className="btn-mini"; c.textContent="CSV";
+      c.title=`Save the rows of ${file} that this chart is drawn from`;
+      c.addEventListener("click",()=>{
+        const out=ex.text(copy.rows);
+        if(!out) return;
+        saveText(out.text, csvFileName(out.file, copy.title), "text/csv;charset=utf-8");
+        c.textContent="Saved"; setTimeout(()=>c.textContent="CSV",1800);
+      });
+      bar.appendChild(c);
+    }
   }
   /* Controls go on the chart's TITLE line, always. They used to occupy a band of
      their own between the title and the plot, which put them in a different
@@ -892,7 +928,9 @@ function boxPlot(host, cats, series, opts={}){
   }
   svg.appendChild(el("line",{x1:padL-6,y1:y(0),x2:width-padR,y2:y(0),class:"zero"}));
   plotFrame(svg, padL, padT, width-padR-padL, H-padT-padB);
-  host.innerHTML=""; attachChart(host, svg, opts.copy);
+  // The page rows that the boxes are drawn from, for the CSV button.
+  const src=cats.flatMap(c=>series.map(s=>c.stats[s.key]).filter(Boolean));
+  host.innerHTML=""; attachChart(host, svg, opts.copy&&src.length ? {...opts.copy, rows:src} : opts.copy);
 }
 
 /* ---------- overlaid step histograms ---------- */
@@ -1697,12 +1735,15 @@ function completionPanel(){
 function drawTypeBars(id, metric, title, unit, scale=1){
   const sc = v => isNum(v) ? v*scale : v;
   const rows = D.buildingTypes.map(bt=>{
-    const values={};
+    // src: the page rows of the bars, for the CSV button (the CBECS bar is on the primary's row)
+    const values={}, src=[];
     RUNS.forEach(r=>{ const x=(annualBy[r.key]||{})[bt]||{};
-      values[r.key]=sc((x[metric]||{}).comstock_value); });
+      values[r.key]=sc((x[metric]||{}).comstock_value);
+      if(x[metric]) src.push(x[metric]); });
     const c=((annualBy[PRIMARY]||{})[bt]||{})[metric]||{};
     values.cbecs=sc(c.cbecs_value);
-    return {label:bt, values, ciLow:sc(c.cbecs_ci95_low), ciHigh:sc(c.cbecs_ci95_high)};
+    if(c.metric && !src.includes(c)) src.push(c);
+    return {label:bt, values, ciLow:sc(c.cbecs_ci95_low), ciHigh:sc(c.cbecs_ci95_high), src};
   });
   groupedBar($(id), rows,
     [{key:"cbecs",label:"CBECS 2018",color:D.cbecsColor,ci:true}]
@@ -1925,17 +1966,17 @@ function crossRows(dim, metric, mode){
   const cs = mode==="eui" ? "comstock_eui" : "comstock_value";
   const cb = mode==="eui" ? "cbecs_eui" : "cbecs_value";
   return cats.map(cat=>{
-    const values={}; let ciLow=null, ciHigh=null, prov="";
+    const values={}, rows=[]; let ciLow=null, ciHigh=null, prov="";
     RUNS.forEach(r=>{
       const m=src.find(x=>x.run===r.key&&x.metric===metric&&x.category===cat);
       values[r.key]=m?(m[cs]===null?null:m[cs]*scale):null;
-      if(m){ prov=m.provenance;
+      if(m){ prov=m.provenance; rows.push(m);
         if(values.cbecs===undefined&&m[cb]!==null&&m[cb]!==undefined){
           values.cbecs=m[cb]*scale;
           [ciLow, ciHigh]=cbecsInterval(m, mode, scale);
         } }
     });
-    return {label:String(cat), values, ciLow, ciHigh, hatched:(prov||"").startsWith("disagg")};
+    return {label:String(cat), values, ciLow, ciHigh, hatched:(prov||"").startsWith("disagg"), src:rows};
   });
 }
 
@@ -1971,16 +2012,17 @@ function pairRows(dim, bt, metric, mode){
   const cb = mode==="eui" ? "cbecs_eui" : "cbecs_value";
   const scale = metric==="sqft" ? 1e-6 : 1;
   return cats.map(cat=>{
-    const values={}; let ciLow=null, ciHigh=null;
+    const values={}, rows=[]; let ciLow=null, ciHigh=null;
     RUNS.forEach(r=>{
       const m=src.find(x=>x.run===r.key&&x.category===cat);
       values[r.key]=m&&m[cs]!==null&&m[cs]!==undefined?m[cs]*scale:null;
+      if(m) rows.push(m);
       if(m&&values.cbecs===undefined&&m[cb]!==null&&m[cb]!==undefined){
         values.cbecs=m[cb]*scale;
         [ciLow, ciHigh]=cbecsInterval(m, mode, scale);
       }
     });
-    return {label:String(cat), values, ciLow, ciHigh, hatched:false};
+    return {label:String(cat), values, ciLow, ciHigh, hatched:false, src:rows};
   }).filter(r=>Object.values(r.values).some(v=>v!==null&&v!==undefined));
 }
 
@@ -1988,16 +2030,17 @@ function pairRows(dim, bt, metric, mode){
 function allRows(keys){
   const src=D.byDim.building_type||[];
   return keys.map(k=>{
-    const values={}; let ciLow=null,ciHigh=null,prov="";
+    const values={}, rows=[]; let ciLow=null,ciHigh=null,prov="";
     RUNS.forEach(r=>{
       const m=src.find(x=>x.run===r.key&&x.category==="All"&&x.metric===k);
       values[r.key]=m?m.comstock_value:null;
-      if(m){ prov=m.provenance;
+      if(m){ prov=m.provenance; rows.push(m);
         if(values.cbecs===undefined&&m.cbecs_value!==null&&m.cbecs_value!==undefined){
           values.cbecs=m.cbecs_value; ciLow=m.cbecs_ci95_low; ciHigh=m.cbecs_ci95_high; } }
     });
     const any=Object.values(values).some(v=>v&&Math.abs(v)>0.01);
-    return any?{label:shortLabel(k),values,ciLow,ciHigh,hatched:(prov||"").startsWith("disagg")}:null;
+    return any?{label:shortLabel(k),values,ciLow,ciHigh,hatched:(prov||"").startsWith("disagg"),
+                src:rows}:null;
   }).filter(Boolean);
 }
 
@@ -2328,16 +2371,17 @@ function renderAnnual(){
   const bt=state.type;
   const src=D.byDim.building_type||[];
   const mk = keys => keys.map(k=>{
-    const values={}; let ciLow=null,ciHigh=null,prov="";
+    const values={}, rows=[]; let ciLow=null,ciHigh=null,prov="";
     RUNS.forEach(r=>{
       const m=src.find(x=>x.run===r.key&&x.category===bt&&x.metric===k);
       values[r.key]=m?m.comstock_value:null;
-      if(m){ prov=m.provenance;
+      if(m){ prov=m.provenance; rows.push(m);
         if(values.cbecs===undefined&&m.cbecs_value!==null&&m.cbecs_value!==undefined){
           values.cbecs=m.cbecs_value; ciLow=m.cbecs_ci95_low; ciHigh=m.cbecs_ci95_high; } }
     });
     const any=Object.values(values).some(v=>v&&Math.abs(v)>0.01);
-    return any?{label:shortLabel(k),values,ciLow,ciHigh,hatched:(prov||"").startsWith("disagg")}:null;
+    return any?{label:shortLabel(k),values,ciLow,ciHigh,hatched:(prov||"").startsWith("disagg"),
+                src:rows}:null;
   }).filter(Boolean);
 
   let h=`
@@ -2584,7 +2628,9 @@ function renderDistributions(){
      stats: showStats ? quart : null,
      copy:{title:`${histName} — ${mlabel} EUI distribution (${basis==="count"?"building":"floor-area"}-weighted share)`,
            legend:datasetLegendItems().concat(showStats
-             ? [{color:"#4a5157",line:true,dash:true,label:"Median (bar above: 25th to 75th percentile)"}] : [])}});
+             ? [{color:"#4a5157",line:true,dash:true,label:"Median (bar above: 25th to 75th percentile)"}] : []),
+           // the bins of the datasets drawn, for the CSV button
+           rows:hrows.filter(r=>datasets.some(d=>d.key===r.dataset))}});
   const clip=hrows.length?hrows[0].clip_value:null;
   const what=basis==="count"?"buildings":"floor area";
   $("#histnote").innerHTML = bins.length
@@ -3367,7 +3413,9 @@ function renderAmi(){
        yLabel:norm?NORM_LABEL[state.amiMode]:"kWh/ft² per hour",
        copy:{title:`${bt} — ${region} — ${s} ${d} mean hourly electricity, `
                +`${norm?NORM_LABEL[state.amiMode].toLowerCase():"kWh/ft² per hour"}`,
-             legend:amiLegendItems()}}});
+             legend:amiLegendItems(),
+             // the hours of the releases drawn, for the CSV button
+             rows:raw.concat(shownRuns.flatMap(r=>runRows(r.key).filter(p=>p.season===s&&p.day_type===d)))}}});
   }));
   const amiShared=sharedProfileMax(pending, scaleAlso);
   pending.forEach(p=>{
@@ -3398,7 +3446,9 @@ function renderAmi(){
     $("#ldc").insertAdjacentHTML("beforebegin", legendHTML(ldcLegend));
     ldcChart($("#ldc"), ldcPts, {comstockColor:runColor(PRIMARY), extraLines:ldcLines, yMax:ldcAlso,
       copy:{title:`${bt} — ${region} — load duration curve (kWh/ft², full year)`,
-            legend:ldcLegend}});
+            legend:ldcLegend,
+            // the points of the releases drawn, for the CSV button
+            rows:ldcAll.filter(x=>!x.run||x.run===PRIMARY||ldcLines.some(l=>l.runKey===x.run))}});
   }
   wireAmiRegion();
   if(dayTables) dayTables.wire();
@@ -4964,7 +5014,7 @@ const pwSeasonsShown=()=>PW_SEASONS.includes(state.pwSeason)?[state.pwSeason]:PW
 const PW_DAYS=["Mon","Tue","Wed","Thu","Fri","Sat","Sun"];
 const PW_CACHE={};
 const pwRows=st=>{
-  if(!(st in PW_CACHE)) PW_CACHE[st]=dpUnpack(((MEAS&&MEAS.peakWeek)||{})[st]);
+  if(!(st in PW_CACHE)) PW_CACHE[st]=unpackFrame(((MEAS&&MEAS.peakWeek)||{})[st]);
   return PW_CACHE[st];
 };
 const pkRows=st=>((MEAS&&MEAS.peaks)||{})[st]||[];
@@ -5876,26 +5926,13 @@ const refName=v=>String(v).replace(/^.*[\/]/,"");
    metric, what is excluded and why, and the cell says so when nothing in the
    selection qualifies. Coverage is on each metric's own weighting basis: floor
    area for an intensity, buildings for a per-building value. */
-/* Rehydrate the columnar, dictionary-encoded design-parameter frame into the
-   array of objects the renderer expects. Packed, it is about a third the size:
-   as an array of objects the repeated key names alone were larger than the
-   numbers they labelled. */
-function dpUnpack(P){
-  if(!P || !P.n) return [];
-  const out=new Array(P.n);
-  for(let i=0;i<P.n;i++){
-    const o={};
-    P.sCols.forEach((c,j)=>{ const k=P.s[j][i]; o[c]=k<0?null:P.dict[c][k]; });
-    P.nCols.forEach((c,j)=>{ o[c]=P.v[j][i]; });
-    out[i]=o;
-  }
-  return out;
-}
-const DP = dpUnpack(D.designParams);
+/* The design-parameter frame arrives columnar and dictionary-encoded, and is
+   rehydrated once at load (csv_export.js unpackFrame). */
+const DP = unpackFrame(D.designParams);
 /* Rehydrated once at load, same as the design-parameter frame. Crossing every
    breakdown with building type makes this table ~8,000 rows, which is why it
    arrives packed. */
-const QUANT = dpUnpack(D.quantiles);
+const QUANT = unpackFrame(D.quantiles);
 /* Metric descriptions are stored once and joined here: repeated on every value
    row they were 42% of this tab's payload, which is what made crossing by
    building type unaffordable. */
@@ -6080,7 +6117,7 @@ function dpTable(group){
    has one category, and carries a Wood category ComStock cannot represent.
    Shares are over HEATED floor area because ComStock assigns a heating fuel to
    every model and so has no unheated stock to report. */
-const HF = dpUnpack(D.heatingFuel);
+const HF = unpackFrame(D.heatingFuel);
 const HF_PROV = D.heatingFuelProv || {};
 const HF_GROUP = "Heating fuel vs CBECS";
 const HF_FUELS = ["Natural gas","Electricity","District heating",
@@ -6347,7 +6384,9 @@ function renderHeatingFuel(host){
        without the heading. */
     {height:300, targetWidth:400, segLabels:true, yLabel:"%",
      yMax:100, copy:{title:`National main heating fuel, share of heated floor area (%), ${scope}`,
-                     legend}});
+                     legend,
+                     // the national rows of the datasets drawn, for the CSV button
+                     rows:nat.filter(r=>r.category==="National"&&series.some(s=>s.run===r.run))}});
   document.querySelectorAll("[data-hfv]").forEach(b=>b.addEventListener("click",()=>{
     state.hfView=b.dataset.hfv; renderDesignParams(); syncHash(); }));
   wireGroups();
@@ -6482,17 +6521,18 @@ function renderDesignParams(){
     const rows=dpRows(group,dim).filter(r=>r.metric===m.metric);
     const cats=[...new Set(rows.map(r=>r.category))].sort();
     const data=cats.map(c=>{
-      const values={};
+      const values={}, src=[];
       runs.forEach(k=>{
         const r=rows.find(x=>x.category===c&&x.run===k);
         values[k]=r?dpNum(r.wmean):null;    // null draws no bar; never a zero
+        if(r) src.push(r);                  // the page rows of the bars, for the CSV button
       });
       /* The percent difference in the hover of each pair of bars, as the national table's
          column gives it (dpPctDiff, and blank where that column is blank). Labels on the bars
          would crowd a chart of up to 31 pairs (owner, 12-14: "do it as a hover"). */
       const vP=values[PRIMARY], vO=other?values[other]:null;
       const pctTxt=(vP!==null&&vO!==null&&vP!==undefined&&vO!==undefined) ? dpPctDiff(m, vP-vO, vO) : "";
-      return {label:c, values, ciLow:null, ciHigh:null, hatched:false,
+      return {label:c, values, ciLow:null, ciHigh:null, hatched:false, src,
               tipRows: pctTxt ? [[`Δ vs ${runShort(other)}, %`, pctTxt]] : []};
     }).filter(r=>runs.some(k=>r.values[k]!==null));
     groupedBar($(`#dp-${m.metric}`), data, series,
@@ -6516,10 +6556,10 @@ function renderDesignParams(){
 
 function renderStateTiles(met){
   const host=$("#dp-map"); if(!host) return;
-  const byState={};
+  const byState={}, src=[];
   DP.filter(r=>r.dimension==="state"&&r.metric===met.metric&&r.run===PRIMARY)
     .forEach(r=>{ const v=dpNum(r.wmean);
-      if(v!==null) byState[String(r.category).toUpperCase()]=v; });
+      if(v!==null){ byState[String(r.category).toUpperCase()]=v; src.push(r); } });
   const vals=Object.values(byState);
   if(!vals.length){ host.innerHTML='<p class="note">No state values.</p>'; return; }
   const lo=Math.min(...vals), hi=Math.max(...vals);
@@ -6566,7 +6606,7 @@ function renderStateTiles(met){
   t1.textContent=fmt(hi,dpDec(hi)); svg.appendChild(t1);
   host.innerHTML="";
   attachChart(host, svg,
-    {title:`${met.name} by state — ${met.unit} (${runShort(PRIMARY)})`, legend:[]});
+    {title:`${met.name} by state — ${met.unit} (${runShort(PRIMARY)})`, legend:[], rows:src});
 }
 
 /* The census divisions on the state tile grid, under the charts by census division: which
@@ -7084,6 +7124,9 @@ function renderAbout(){
         this page.${folder.viewer?` To see the files, open ${extLink(folder.viewer,"the folder of this page on OEDI")}.`:""}
         <code>data_dictionary.tsv</code> describes every column, and <code>README.md</code>
         describes the files. To download a file, click it in the OEDI file viewer.</li>
+      ${D.csvFiles?`<li><b>The data of one figure:</b> click <i>CSV</i> above the figure. The saved
+        CSV file has the rows of the data file that the figure is drawn from, with the same
+        columns and values.</li>`:""}
       ${s3?`<li><b>All the files at once:</b> use the AWS command line interface. It needs no AWS
         account.<br><code>aws s3 cp --no-sign-request --recursive ${esc(s3)} ./${esc(folderName)}/</code><br>
         The command has two locations: the folder on OEDI, then <code>./${esc(folderName)}/</code>,

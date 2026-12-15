@@ -157,6 +157,20 @@ class Col:
     text: str
     enum: bool = False      # list the values it takes in the dictionary
     optional: bool = False  # left out, rather than blank, when the source lacks it
+    # For a computed column (src a function): the one source column it is computed from. The
+    # release page's CSV button maps that column's values to this one's (_page_csv).
+    key: str | None = None
+
+
+@dataclass(frozen=True)
+class PageRows:
+    """Where the release page holds the rows of a published file, for the CSV button of the charts
+    that are drawn from it (resources/csv_export.js): a table of the page's data (a key of the
+    payload), whole or in parts. parts gives the part keys in the order of the file. part_field is
+    the source column that a part key gives, for page rows that do not have it."""
+    table: str
+    parts: Callable | None = None   # f(context) -> the part keys
+    part_field: str | None = None
 
 
 @dataclass(frozen=True)
@@ -165,6 +179,7 @@ class DataFile:
     title: str
     read: Callable       # f(context) -> the source frame, or None when absent
     cols: tuple
+    page: PageRows | None = None    # where the release page holds its rows, if a chart draws them
 
 
 class _Context:
@@ -267,9 +282,9 @@ def _national(df, ctx):
 
 # ---- columns used in more than one file -------------------------------------
 RELEASE = Col("release", lambda df, ctx: df["run"].map(ctx.release), "string", "",
-              "ComStock release.", enum=True)
+              "ComStock release.", enum=True, key="run")
 DATASET = Col("dataset", lambda df, ctx: df["dataset"].map(ctx.dataset), "string", "",
-              "Source of the row: CBECS 2018 or a ComStock release.", enum=True)
+              "Source of the row: CBECS 2018 or a ComStock release.", enum=True, key="dataset")
 BREAKDOWN = Col("breakdown", "dimension", "string", "",
                 "What the stock is divided by: building_type, census_division, vintage, size_bin "
                 "(floor area) or climate_zone (the ASHRAE/IECC 2006 climate zone of the county that "
@@ -320,7 +335,7 @@ ANNUAL = (
     Col("cbecs_value_type", _value_type, "string", "",
         "What the CBECS value is: measured (consumption reported by the survey), EIA end-use estimate "
         "(EIA's modeled split of a measured total), or ComStock only (CBECS has no estimate).",
-        enum=True),
+        enum=True, key="metric"),
     Col("comstock_value", "comstock_value", "float", "TBtu; ft2 for sqft",
         "ComStock annual site energy, or floor area, for the group."),
     Col("cbecs_value", "cbecs_value", "float", "TBtu; ft2 for sqft",
@@ -420,6 +435,9 @@ def _end_use_cols():
                  for eu in ENDUSE_STACK_ORDER)
 
 
+# What the file by building type and breakdown divides each building type by, in the order of its rows.
+PAIR_BREAKDOWNS = ("census_division", "vintage", "size_bin")
+
 FILES = (
     DataFile(
         "annual_vs_cbecs.csv",
@@ -436,20 +454,21 @@ FILES = (
              "Standard error of the CBECS EUI, from EIA's replicate weights. " + NO_EUI_CI, optional=True),
          Col("cbecs_eui_rse_pct", "cbecs_eui_rse_pct", "float", "%", "Relative standard error of the CBECS "
              "EUI: 100 x cbecs_eui_standard_error / cbecs_eui.", optional=True),
-         *EUI_CI, WITHIN_EUI_CI, SAMPLE_SIZE)),
+         *EUI_CI, WITHIN_EUI_CI, SAMPLE_SIZE),
+        PageRows("byDim", lambda ctx: list(DIMENSIONS))),
     DataFile(
         "annual_vs_cbecs_by_building_type_and_breakdown.csv",
         "The same, for each building type within each census division, vintage and floor-area bin",
-        lambda ctx: _concat(ctx.csv(f"annual_vs_cbecs_by_building_type_and_{d}.csv")
-                            for d in ("census_division", "vintage", "size_bin")),
+        lambda ctx: _concat(ctx.csv(f"annual_vs_cbecs_by_building_type_and_{d}.csv") for d in PAIR_BREAKDOWNS),
         (RELEASE, BUILDING_TYPE,
          Col("breakdown", lambda df, ctx: df["dimension"].str.replace("^building_type_x_", "", regex=True),
              "string", "", "What each building type is divided by: census_division, vintage or size_bin "
-             "(floor area).", enum=True),
+             "(floor area).", enum=True, key="dimension"),
          CATEGORY, *ANNUAL, *CBECS_CI, *DIFFS, *EUI, *EUI_CI,
          # After the columns this file has always had. An assessment made before these
          # columns existed has none of them, and the package leaves them out.
-         replace(WITHIN_CI, optional=True), WITHIN_EUI_CI, SAMPLE_SIZE)),
+         replace(WITHIN_CI, optional=True), WITHIN_EUI_CI, SAMPLE_SIZE),
+        PageRows("byPair", lambda ctx: list(PAIR_BREAKDOWNS))),
     DataFile(
         "eui_distributions.csv",
         "Distribution of building energy use intensity: percentiles by breakdown",
@@ -461,7 +480,8 @@ FILES = (
              "Buildings behind the row: ComStock models, or CBECS respondents."),
          Col("small_sample", "thin", "boolean", "", "True where fewer than 10 buildings are behind the row."),
          Col("weighted_total", "weighted_total", "float", "buildings, or ft2 for area weighting",
-             "Total weight behind the row: buildings represented, or floor area."))),
+             "Total weight behind the row: buildings represented, or floor area.")),
+        PageRows("quantiles")),
     DataFile(
         "eui_histograms.csv",
         "Distribution of building energy use intensity: histograms by building type",
@@ -473,14 +493,17 @@ FILES = (
              "Share of the weight in the bin. EUIs above clip_value are counted in the last bin."),
          Col("clip_value", "clip_value", "float", "kBtu/ft2", "Upper edge of the last bin."),
          Col("share_above_clip", "share_above_clip", "float", "fraction",
-             "Share of the weight above clip_value."))),
+             "Share of the weight above clip_value.")),
+        PageRows("histograms")),
     DataFile(
         "heating_fuel_shares.csv",
         "Main heating fuel: share of heated floor area",
         lambda ctx: ctx.csv("heating_fuel.csv"),
-        (Col("dataset", lambda df, ctx: df["run"].map(ctx.dataset), "string", "", DATASET.text, enum=True),
+        (Col("dataset", lambda df, ctx: df["run"].map(ctx.dataset), "string", "", DATASET.text, enum=True,
+             key="run"),
          Col("building_type", "btype", "string", "", BUILDING_TYPE.text, enum=True),
-         Col("breakdown", _national, "string", "", "national, or census_division.", enum=True),
+         Col("breakdown", _national, "string", "", "national, or census_division.", enum=True,
+             key="dimension"),
          Col("category", "category", "string", "", "National, or the census division."),
          Col("fuel", "fuel", "string", "", "Main heating fuel.", enum=True),
          Col("heated_floor_area", "area", "float", "ft2", "Heated floor area with this main heating fuel."),
@@ -492,7 +515,8 @@ FILES = (
              "time in the national row. Thus the division rows do not add up to the national row."),
          Col("group_records", "cell_n", "integer", "", "ComStock models, or CBECS respondents, in the group."),
          Col("small_sample", "thin", "boolean", "",
-             "True where fewer than 30 CBECS respondents are behind the group."))),
+             "True where fewer than 30 CBECS respondents are behind the group.")),
+        PageRows("heatingFuel")),
     DataFile(
         "design_parameters.csv",
         "Design and operating parameters of the ComStock models: weighted means",
@@ -502,7 +526,7 @@ FILES = (
          Col("breakdown", _national, "string", "",
              "national, or what the stock is divided by: building_type, vintage, census_division, state, "
              "hvac_system or climate_zone (the ASHRAE/IECC 2006 climate zone of the county that each "
-             "model is simulated in).", enum=True),
+             "model is simulated in).", enum=True, key="dimension"),
          Col("category", "category", "string", "", "The group within the breakdown; All for national."),
          Col("parameter", "metric", "string", "", "Parameter key; defined in design_parameter_definitions.csv.",
              enum=True),
@@ -510,7 +534,8 @@ FILES = (
              "Mean over the models that have the parameter, weighted as that file's weighted_by says."),
          Col("models", "n_models", "integer", "", "Models with the parameter in the group."),
          Col("coverage_pct", "coverage_pct", "float", "%",
-             "Share of the group, by the same weight, whose models have the parameter."))),
+             "Share of the group, by the same weight, whose models have the parameter.")),
+        PageRows("designParams")),
     DataFile(
         "design_parameter_definitions.csv",
         "What each design parameter is",
@@ -556,8 +581,8 @@ FILES = (
         "ami_hourly_profiles.csv",
         "Mean hourly electricity by season and day type, ComStock against AMI",
         lambda ctx: ctx.per_region("ami_profiles_"),
-        (REGION, Col("release", _release_of, "string", "", RELEASE.text, enum=True),
-         Col("building_type", _btype, "string", "", BUILDING_TYPE.text, enum=True),
+        (REGION, Col("release", _release_of, "string", "", RELEASE.text, enum=True, key="run"),
+         Col("building_type", _btype, "string", "", BUILDING_TYPE.text, enum=True, key="building_type"),
          SEASON, DAY_TYPE,
          Col("hour", "hour", "integer", "", "Hour of the day, 0 to 23, in the local standard time of the "
              "region's meters. ComStock's 15-minute results are summed into the hour that begins at this "
@@ -573,20 +598,22 @@ FILES = (
              "page's annual normalization."),
          Col("ami_annual_kwh_per_ft2", "ami_annual_kwh_per_sf", "float", "kWh/ft2",
              "Metered annual electricity per ft2 for the building type in the region."),
-         *_end_use_cols())),
+         *_end_use_cols()),
+        PageRows("amiProfiles", lambda ctx: [ctx.regions[k] for k in ctx.compared], "region")),
     DataFile(
         "ami_load_duration_curves.csv",
         "Load duration curves: the year's hourly electricity, highest hour first",
         lambda ctx: ctx.per_region("ami_ldc_"),
-        (REGION, Col("release", _release_of, "string", "", RELEASE.text, enum=True),
-         Col("building_type", _btype, "string", "", BUILDING_TYPE.text, enum=True),
+        (REGION, Col("release", _release_of, "string", "", RELEASE.text, enum=True, key="run"),
+         Col("building_type", _btype, "string", "", BUILDING_TYPE.text, enum=True, key="building_type"),
          Col("hour_rank", "hours", "integer", "", "Rank of the hour when the year's hours are sorted from "
              "the highest load (1). A subset of ranks is given."),
          Col("comstock_kwh_per_ft2", "comstock_kwh_per_sf", "float", "kWh/ft2",
              "ComStock electricity in the hour of that rank."),
          Col("ami_kwh_per_ft2", "ami_kwh_per_sf", "float", "kWh/ft2", "Metered electricity in the hour of "
              "that rank."),
-         Col("ami_relative_uncertainty_80pct", "ami_unc", "float", "fraction", AMI_UNC))),
+         Col("ami_relative_uncertainty_80pct", "ami_unc", "float", "fraction", AMI_UNC)),
+        PageRows("amiLdc", lambda ctx: [ctx.regions[k] for k in ctx.compared], "region")),
     DataFile(
         "ami_shape_by_region.csv",
         "The daily load shape of ComStock compared with the meters, by building type, region and release",
@@ -632,6 +659,64 @@ def _sig6(df: pd.DataFrame) -> pd.DataFrame:
     for c in out.columns:
         if pd.api.types.is_float_dtype(out[c]):
             out[c] = out[c].map(lambda v: float(f"{v:.6g}") if pd.notna(v) else v)
+    return out
+
+
+def _csv_format(s: pd.Series) -> str:
+    """How to_csv writes a column, for the page that writes the same lines (csv_export.js
+    csvValue): float (Python's repr), int, bool (True or False) or str. Blank is blank in each."""
+    if pd.api.types.is_bool_dtype(s):
+        return "bool"
+    if pd.api.types.is_float_dtype(s):
+        return "float"
+    if pd.api.types.is_integer_dtype(s):
+        return "int"
+    vals = [v for v in s if not pd.isna(v)]
+    for fmt, test in (("bool", pd.api.types.is_bool), ("float", pd.api.types.is_float),
+                      ("int", pd.api.types.is_integer)):
+        if vals and all(test(v) for v in vals):
+            return fmt
+    return "str"
+
+
+def _text(v) -> str:
+    """A value of a text column as to_csv writes it (before quoting)."""
+    return "" if pd.isna(v) else str(v)
+
+
+def _page_csv(frames: dict, ctx: _Context) -> dict:
+    """What the release page needs to save the rows of a chart as lines of a published file
+    (resources/csv_export.js). For each file that a chart is drawn from: where the page holds its
+    rows (DataFile.page), and for each column the field of a page row that it comes from, how
+    to_csv writes it, and for a computed column the map from the values of its source column
+    (Col.key) to its own. Each map is taken from the file's own rows, so the page writes the
+    text that the file has. frames: file name -> (DataFile, source frame, published frame)."""
+    out = {}
+    for name, (f, src, df) in frames.items():
+        if f.page is None:
+            continue
+        pub = _sig6(df)
+        cols = []
+        for c in _present(f, src):
+            col = {"name": c.name, "format": _csv_format(pub[c.name])}
+            if not callable(c.src):
+                col["src"] = c.src
+            elif c.key in src.columns:
+                pairs = {}
+                for k, v in zip(src[c.key], pub[c.name]):
+                    if pairs.setdefault(_text(k), _text(v)) != _text(v):
+                        raise ValueError(f"{name}: {c.name} is not one value for each {c.key} ({_text(k)!r})")
+                col.update(src=c.key, map=pairs)
+            else:
+                # Computed from nothing in the row (a release with no run column): one value for the file.
+                values = {_text(v) for v in pub[c.name]}
+                if len(values) != 1:
+                    raise ValueError(f"{name}: {c.name} needs Col.key to be written by the page")
+                col["value"] = values.pop()
+            cols.append(col)
+        out[name] = {"table": f.page.table,
+                     "parts": [str(p) for p in f.page.parts(ctx)] if f.page.parts else None,
+                     "partField": f.page.part_field, "columns": cols}
     return out
 
 
@@ -787,10 +872,11 @@ def _other_floor_area_text(annual: pd.DataFrame | None, published: list[dict], p
     return " ".join(out)
 
 
-def _how_to_open(page_bytes: int | None, folder: dict | None) -> list[str]:
+def _how_to_open(page_bytes: int | None, folder: dict | None, chart_csv: bool = False) -> list[str]:
     """The README's lines on how to open the page, save it and download the data. A reader
     who opened the page from the OEDI file viewer took a slow page for a broken one, and did
-    not know how to keep a copy (2026 R1, 12-12). The page's About tab says the same."""
+    not know how to keep a copy (2026 R1, 12-12). The page's About tab says the same.
+    chart_csv: the page's figures have a CSV button (_page_csv)."""
     size = f" It is one file of {page_bytes / 1e6:.1f} MB." if page_bytes else ""
     opened = (f"Click `{PAGE_NAME}` in the [OEDI file viewer]({folder['viewer']}). The page opens in your "
               "web browser." if folder else f"Open `{PAGE_NAME}` in a web browser.")
@@ -811,6 +897,10 @@ def _how_to_open(page_bytes: int | None, folder: dict | None) -> list[str]:
               "  ```", "",
               f"  The command has two locations: the folder on OEDI, then `./{PUBLISH_FOLDER}/`, the folder on "
               "your computer that the files are copied to."]
+    if chart_csv:
+        L.append("- **Download the data of one figure.** Click *CSV* above the figure on the page. The saved CSV "
+                 "file has the rows of the data file that the figure is drawn from, with the same columns and "
+                 "values.")
     return L + [""]
 
 
@@ -828,7 +918,7 @@ def _changes_text(folder: dict | None) -> str:
 
 
 def _readme(ctx: _Context, written: dict, published: list[dict], named: bool,
-            page_bytes: int | None = None, folder: dict | None = None) -> str:
+            page_bytes: int | None = None, folder: dict | None = None, chart_csv: bool = False) -> str:
     primary = ctx.release(ctx.primary)
     others = [p["label"] for p in published if p["role"] != "release under review"]
     regions = [ctx.regions[k] for k in ctx.compared]
@@ -850,7 +940,7 @@ def _readme(ctx: _Context, written: dict, published: list[dict], named: bool,
           "no network connection. Its About tab describes the references and their limits. The `data/` "
           "folder contains the numbers behind the figures, and `data_dictionary.tsv` describes every "
           "column.", ""]
-    L += _how_to_open(page_bytes, folder)
+    L += _how_to_open(page_bytes, folder, chart_csv)
     L += ["## Files", "", "| File | Contents | Rows |", "|---|---|---|",
           f"| `{PAGE_NAME}` | The comparison dashboard | |"]
     for f in FILES:
@@ -1004,23 +1094,30 @@ def build(assess: Path, out_dir: Path, name_ami_regions: bool = NAME_AMI_REGIONS
     code = _code()
     published = _published(ctx)
     folder = _oedi_folder(published)
+    # The files first: the page's CSV button writes their lines (_page_csv).
+    frames = {}
+    for f in FILES:
+        src = f.read(ctx)
+        if src is not None and not src.empty:
+            frames[f.name] = (f, src, _frame(src, f, ctx))
+    page_csv = _page_csv(frames, ctx)
     page = dashboard.build(assess, out_dir / PAGE_NAME, release=True, name_ami_regions=name_ami_regions,
-                           code={**code, "folder": CODE_FOLDER}, oedi_folder=folder)
+                           code={**code, "folder": CODE_FOLDER}, oedi_folder=folder, csv_files=page_csv)
 
     written = {}
     for f in FILES:
-        src = f.read(ctx)
         target = data / f.name
-        if src is None or src.empty:
+        if f.name not in frames:
             target.unlink(missing_ok=True)
             continue
-        df = _frame(src, f, ctx)
+        df = frames[f.name][2]
         _sig6(df).to_csv(target, index=False, lineterminator="\n")
         written[f.name] = df
     _dictionary(written).to_csv(out_dir / "data_dictionary.tsv", sep="\t", index=False, lineterminator="\n")
 
     (out_dir / "README.md").write_text(_readme(ctx, written, published, name_ami_regions,
-                                               page_bytes=page.stat().st_size, folder=folder),
+                                               page_bytes=page.stat().st_size, folder=folder,
+                                               chart_csv=bool(page_csv)),
                                        encoding="utf-8", newline="\n")
     files = [page, out_dir / "README.md", *(data / n for n in written), out_dir / "data_dictionary.tsv"]
     # The folder is uploaded as it is: anything else in it would be published too.

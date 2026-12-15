@@ -114,15 +114,19 @@ def _read_json(path: Path) -> dict:
         return {}
 
 
-def _ami_profiles(path: Path, primary: str) -> list[dict]:
+def _ami_profiles(path: Path, primary: str, keep_all: bool = False) -> list[dict]:
     """Profiles with comparison-run rows slimmed to the columns actually drawn.
 
     Only the primary run's rows feed the end-use stack; a comparison run
     contributes just its total line, so its eu_* and AMI columns would double
     the embedded payload for nothing.
+
+    keep_all keeps every row whole, in the order of the file: the release page's
+    CSV button saves a chart's rows as the published file has them, and that page
+    packs them column by column instead (_release_payload).
     """
     df = pd.read_csv(path)
-    if "run" not in df.columns:
+    if keep_all or "run" not in df.columns:
         return _records(df)
     keep = ["run", "building_type", "season", "day_type", "hour",
             "comstock_kwh_per_sf", "comstock_annual_kwh_per_sf"]
@@ -204,7 +208,9 @@ def _pack_frame(rows: list[dict], str_cols: list[str], num_cols: list[str]) -> d
             "dict": dicts, "s": s_out, "v": n_out}
 
 
-def build_payload(assess: Path) -> dict:
+def build_payload(assess: Path, ami_keep_all: bool = False) -> dict:
+    """The page's data, from the assessment's files. ami_keep_all: every AMI profile row whole
+    (_ami_profiles), for the release page."""
     m = assess / "metrics"
     manifest = json.loads((assess / "manifest.json").read_text(encoding="utf-8"))
     coverage = json.loads((assess / "coverage.json").read_text(encoding="utf-8"))
@@ -263,10 +269,11 @@ def build_payload(assess: Path) -> dict:
         # Packed like designParams: the frame is four scopes deep (btype x
         # dimension) so records-per-row JSON would cost several MB for what is
         # really a handful of repeated strings.
+        # thin: for the release page's CSV button, which saves the rows as the published file has them.
         "heatingFuel": _pack_frame(
             _read(m / "heating_fuel.csv"),
             ["dataset", "run", "btype", "dimension", "category", "fuel"],
-            ["area", "area_share_pct", "n", "cell_n"]),
+            ["area", "area_share_pct", "n", "cell_n", "thin"]),
         "heatingFuelProv": _read_json(m / "heating_fuel_provenance.json"),
         # Packed like the design-parameter frame. Crossing every breakdown with
         # building type takes this table from ~750 rows to ~8,000, and as an
@@ -287,7 +294,7 @@ def build_payload(assess: Path) -> dict:
         "sizeBinOrder": SIZE_BIN_LABELS,
         "histograms": _read(m / "eui_histograms.csv"),
         "amiProfiles": {k: v for k, v in
-                        ((p.stem.replace("ami_profiles_", ""), _ami_profiles(p, primary))
+                        ((p.stem.replace("ami_profiles_", ""), _ami_profiles(p, primary, keep_all=ami_keep_all))
                          for p in sorted(m.glob("ami_profiles_*.csv"))) if v},
         "amiShape": {p.stem.replace("ami_shape_metrics_", ""): _records(pd.read_csv(p))
                      for p in sorted(m.glob("ami_shape_metrics_*.csv"))},
@@ -620,13 +627,15 @@ a.dl:focus-visible{outline:2px solid var(--ink-2);outline-offset:1px}
 # string. It is ~5,000 lines; as a Python literal it made this module
 # unreviewable and hid JS syntax errors from every editor and linter.
 _JS_PATH = Path(__file__).parent / "resources" / "dashboard.js"
+# The CSV export and the frame unpacking, which dashboard.js uses: no DOM, so the tests run it in Node.
+_CSV_JS_PATH = Path(__file__).parent / "resources" / "csv_export.js"
 
 
 def _js() -> str:
     """The bundle, read when a page is BUILT rather than when the package is
     imported, so a packaging miss fails the dashboard and not
     `import comstockpostproc`."""
-    return _JS_PATH.read_text(encoding="utf-8")
+    return _CSV_JS_PATH.read_text(encoding="utf-8") + "\n" + _JS_PATH.read_text(encoding="utf-8")
 
 
 # Unpacks the page's data and then runs dashboard.js (pack_payload says why).
@@ -922,7 +931,19 @@ def _release_payload(payload: dict, name_ami_regions: bool = True) -> dict:
     # The same measures for each season and day type, for the two tables on a
     # building type's view.
     p["amiShapeByDayType"] = shape_match(p.get("amiProfiles") or {}, p.get("primaryRun"), by_day_type=True)
+    # Column by column, like designParams, and unpacked by the page (csv_export.js unpackAmi). The
+    # release page carries the rows of every release whole, for its CSV button; as a list of rows,
+    # the end uses of the other releases added about 1 MB to the page, and packed they add nothing.
+    p["amiProfiles"] = {k: _pack_rows(v) for k, v in (p.get("amiProfiles") or {}).items()}
+    p["amiLdc"] = {k: _pack_rows(v) for k, v in (p.get("amiLdc") or {}).items()}
     return p
+
+
+def _pack_rows(rows: list[dict]) -> dict:
+    """_pack_frame, with the text columns found from the rows."""
+    cols = list(dict.fromkeys(c for r in rows for c in r))
+    text = [c for c in cols if any(isinstance(r.get(c), str) for r in rows)]
+    return _pack_frame(rows, text, [c for c in cols if c not in text])
 
 
 def shape_match(profiles: dict, primary: str | None, by_day_type: bool = False) -> list[dict]:
@@ -961,7 +982,7 @@ def _release_text(payload: dict) -> tuple[str, str]:
 
 
 def build(assess: Path, out: Path, release: bool = False, name_ami_regions: bool = True,
-          code: dict | None = None, oedi_folder: dict | None = None) -> Path:
+          code: dict | None = None, oedi_folder: dict | None = None, csv_files: dict | None = None) -> Path:
     """Write the page for one assessment directory and return its path.
 
     release=True writes the release comparison page (release_package.build puts
@@ -982,8 +1003,12 @@ def build(assess: Path, out: Path, release: bool = False, name_ami_regions: bool
     README and release notes, which the Overview and Design parameters tabs link
     (release_package.build gives them). The release page also has a link that
     saves the page, at the top of the page.
+
+    csv_files says how the published CSV files are written (release_package._page_csv).
+    With it, each chart of the release page has a CSV button, which saves the rows
+    of the file that the chart is drawn from (resources/csv_export.js).
     """
-    payload = build_payload(assess)
+    payload = build_payload(assess, ami_keep_all=release)
     if release:
         payload = _release_payload(payload, name_ami_regions=name_ami_regions)
         if code:
@@ -991,6 +1016,8 @@ def build(assess: Path, out: Path, release: bool = False, name_ami_regions: bool
         if oedi_folder:
             payload["oediFolder"] = {k: oedi_folder.get(k)
                                      for k in ("s3", "viewer", "readme", "release_notes")}
+        if csv_files:
+            payload["csvFiles"] = csv_files
     # Labels are driver-supplied, not user input, but they land in HTML: a run
     # name with '<' in it must read as a name, not as markup. The JS side
     # escapes the same labels where it builds innerHTML (esc(), runLabel).
