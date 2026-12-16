@@ -219,7 +219,8 @@ class PackagedGTHPTest < Minitest::Test
   end
 
   def test_pvav_gas_heat_electric_reheat_no_econ
-    osm_name = 'PVAV_gas_heat_electric_reheat.osm'
+    # Hard-sized with the hardsize_model measure, since the measure expects hard-sized inputs as in the ComStock workflow
+    osm_name = 'PVAV_gas_heat_electric_reheat_hardsized.osm'
     epw_name = 'NY_New_York_John_F_Ke_744860_16.epw'
     osm_path = model_input_path(osm_name)
     epw_path = epw_input_path(epw_name)
