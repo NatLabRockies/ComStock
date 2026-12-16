@@ -275,8 +275,9 @@ class ExteriorWallInsulationTest < Minitest::Test
       tolerance = 5.0 * 0.5 # R-5/inch * max 1/2 inch off from rounding to nearest inch
       assert_in_delta(target_r_value_ip, new_r_val_ip, tolerance)
 
-      # Check that the thickness of the added insulation is rounded to nearest inch
-      assert_in_epsilon(1.0, insul_thick_in, 0.001)
+      # Check that the thickness of the added insulation is rounded to nearest inch:
+      # the wall assembly is R-6.5, so reaching R-21 takes R-14.5 of XPS at R-5/inch, which rounds to 3 in.
+      assert_in_epsilon(3.0, insul_thick_in, 0.001)
       break
     end
   end
@@ -285,8 +286,8 @@ class ExteriorWallInsulationTest < Minitest::Test
     osm_name = 'thermal_bridging_applied.osm'
     epw_name = 'CA_LOS-ANGELES-DOWNTOWN-USC_722874S_16.epw'
 
-    # Test expectations
-    target_r_value_ip = 21.0 # 7
+    # Test expectations: the model's climate zone is ASHRAE 3A, whose target the measure sets to R-16
+    target_r_value_ip = 16.0 # 3A
 
     osm_path = model_input_path(osm_name)
     epw_path = epw_input_path(epw_name)
@@ -337,8 +338,9 @@ class ExteriorWallInsulationTest < Minitest::Test
       tolerance = 5.0 * 0.5 # R-5/inch * max 1/2 inch off from rounding to nearest inch
       assert_in_delta(target_r_value_ip, new_r_val_ip, tolerance)
 
-      # Check that the thickness of the added insulation is rounded to nearest inch
-      assert_in_epsilon(1.0, insul_thick_in, 0.001)
+      # Check that the thickness of the added insulation is rounded to nearest inch:
+      # the derated wall needs about R-11 more to reach R-16, which at R-5/inch rounds to 2 in.
+      assert_in_epsilon(2.0, insul_thick_in, 0.001)
       break
     end
   end
@@ -441,8 +443,13 @@ class ExteriorWallInsulationTest < Minitest::Test
     end
     assert(old_r_val_ip < target_r_value_ip)
 
+    # No test model has metal building walls, so mark this model's exterior wall constructions as metal building
+    wall_constructions = model.getSurfaces.select { |s| (s.outsideBoundaryCondition == 'Outdoors') && (s.surfaceType == 'Wall') }.map { |s| s.construction.get }.uniq
+    refute_empty(wall_constructions)
+    wall_constructions.each { |c| c.standardsInformation.setStandardsConstructionType('Metal Building') }
+
     # Apply the measure to the model and optionally run the model
-    result = apply_measure_and_run(__method__, measure, argument_map, osm_path, epw_path, run_model: false)
+    result = apply_measure_and_run(__method__, measure, argument_map, osm_path, epw_path, run_model: false, model: model)
 
     # Should be NA because this is a warehouse with metal building walls
     assert_equal('NA', result.value.valueName)
