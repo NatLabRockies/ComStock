@@ -131,7 +131,7 @@ jobs:
       TSV_VERSION: v34
       SIM_YEAR: '2018'
       HVAC_SIZING: hardsize
-      N_INTEGRATION_BUILDINGS: '5'
+      N_INTEGRATION_BUILDINGS: '10'
       # The test bucket file matching the current stock estimate (see sampling/README.md).
       BUCKET_FILE: sampling/sample_input_20260919-1409_8634.csv
       # Fixed so the same inputs give the same sample, and results change only when the inputs do.
