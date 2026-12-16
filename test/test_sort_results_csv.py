@@ -8,9 +8,11 @@ SCRIPT = Path(__file__).parents[1] / '.github' / 'scripts' / 'sort_results_csv.p
 SPEC = importlib.util.spec_from_file_location('sort_results_csv', SCRIPT)
 SORTER = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(SORTER)
+# Most tests exercise sorting with two key columns; the published results use SORTER.DEFAULT_KEYS.
+KEYS = ['bldg_id', 'in.state']
 
 
-def sort_text(tmp_path, text, keys=SORTER.DEFAULT_KEYS):
+def sort_text(tmp_path, text, keys=KEYS):
     source = tmp_path / 'source.csv'
     destination = tmp_path / 'sorted.csv'
     source.write_bytes(text.encode('utf-8'))
@@ -46,7 +48,7 @@ def sort_with_previous(tmp_path, new_text, previous_text, **tolerances):
     previous = tmp_path / 'previous.csv'
     source.write_bytes(new_text.encode('utf-8'))
     previous.write_bytes(previous_text.encode('utf-8'))
-    summary = SORTER.sort_results_csv(source, previous, SORTER.DEFAULT_KEYS, previous=previous, **tolerances)
+    summary = SORTER.sort_results_csv(source, previous, KEYS, previous=previous, **tolerances)
     return previous.read_bytes().decode('utf-8'), summary
 
 
@@ -100,8 +102,22 @@ def test_missing_previous_file_only_sorts(tmp_path):
     source = tmp_path / 'source.csv'
     destination = tmp_path / 'sorted.csv'
     source.write_bytes(b'bldg_id,in.state\n2,IN\n1,IN\n')
-    SORTER.sort_results_csv(source, destination, SORTER.DEFAULT_KEYS, previous=tmp_path / 'absent.csv')
+    SORTER.sort_results_csv(source, destination, KEYS, previous=tmp_path / 'absent.csv')
     assert destination.read_bytes() == b'bldg_id,in.state\n1,IN\n2,IN\n'
+
+
+def test_default_keys_allow_one_building_in_several_climate_zones(tmp_path):
+    text = (
+        'bldg_id,in.state,in.ashrae_iecc_climate_zone_2006\n'
+        '2398,ME,6A\n'
+        '2398,ME,7\n'
+    )
+    # Numeric key values sort before text ones.
+    assert sort_text(tmp_path, text, SORTER.DEFAULT_KEYS) == (
+        'bldg_id,in.state,in.ashrae_iecc_climate_zone_2006\n'
+        '2398,ME,7\n'
+        '2398,ME,6A\n'
+    )
 
 
 @pytest.mark.parametrize(('text', 'message'), [

@@ -9,6 +9,7 @@ base_label: Base branch
 match_columns:
   - bldg_id
   - in.state
+  - in.ashrae_iecc_climate_zone_2006
 building_type_column: in.comstock_building_type
 mock_base_noise_fraction: 0.05
 mock_base_seed: 20261123

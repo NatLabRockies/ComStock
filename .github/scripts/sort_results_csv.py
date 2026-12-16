@@ -16,7 +16,9 @@ import re
 from collections import Counter
 from pathlib import Path
 
-DEFAULT_KEYS = ["bldg_id", "in.state"]
+# Published results are aggregated by state and climate zone, and apportionment can place one sampled
+# building in several climate zones of a state, so all three columns are needed to identify a record.
+DEFAULT_KEYS = ["bldg_id", "in.state", "in.ashrae_iecc_climate_zone_2006"]
 # Run-to-run noise in the committed results has stayed below 1e-10 relative.
 DEFAULT_REL_TOL = 1e-9
 LINE_END = re.compile(r"(\r\n|\n|\r)\Z")
