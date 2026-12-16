@@ -1224,7 +1224,8 @@ class AddHeatPumpRtu < OpenStudio::Measure::ModelMeasure
     is_sizing_run_needed = true
     unitary_sys = nil
     orig_airloop_heating_coil_map = {}
-    model.getAirLoopHVACs.each do |air_loop_hvac|
+    # sorted by name so every run of the same model looks at the air loops in the same order
+    model.getAirLoopHVACs.sort_by { |air_loop| air_loop.name.to_s }.each do |air_loop_hvac|
       air_loop_name = air_loop_hvac.name.to_s
 
       # skip units that are not single zone
@@ -1371,6 +1372,9 @@ class AddHeatPumpRtu < OpenStudio::Measure::ModelMeasure
     # ---------------------------------------------------------
     # due to an EnergyPlus night cycling bug with multispeed coils; remove this section when the fix is in place
     oa_ratio_allowance = 0.55
+    # loops to leave out are collected first and removed after the loop: deleting from the array while looping over
+    # it skips the element after each one deleted, so a unit right after another left-out unit was converted anyway
+    air_loops_left_out = []
     selected_air_loops.each do |air_loop_hvac|
       thermal_zone = air_loop_hvac.thermalZones[0]
 
@@ -1407,9 +1411,10 @@ class AddHeatPumpRtu < OpenStudio::Measure::ModelMeasure
       next unless (min_oa_flow_ratio > oa_ratio_allowance) && unit_night_cycles
 
       runner.registerWarning("Air loop #{air_loop_hvac.name} has night cycling operations and an outdoor air ratio of #{min_oa_flow_ratio.round(2)} which exceeds the maximum allowable limit of #{oa_ratio_allowance} (due to an EnergyPlus night cycling bug with multispeed coils) making this RTU not applicable at this time.")
-      selected_air_loops.delete(air_loop_hvac)
+      air_loops_left_out << air_loop_hvac
       applicable_area_m2 -= thermal_zone.floorArea * thermal_zone.multiplier
     end
+    selected_air_loops.reject! { |air_loop_hvac| air_loops_left_out.include?(air_loop_hvac) }
 
     # ---------------------------------------------------------
     # check if any air loops are applicable to measure

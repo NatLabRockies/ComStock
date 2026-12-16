@@ -1421,6 +1421,81 @@ class AddHeatPumpRtuTest < Minitest::Test
     verify_cfm_per_ton(model, result)
   end
 
+  # dining air loops of the full service restaurant model; all six night cycle and are hard sized, and the measure
+  # selects all six (the kitchen loops are skipped for their space type)
+  def restaurant_dining_air_loops(model)
+    model.getAirLoopHVACs.sort.select { |air_loop| air_loop.name.to_s.include?('Dining') }
+  end
+
+  # raise the minimum outdoor air flow of these air loops to 0.6 x their design supply air flow, above the measure's
+  # 0.55 limit for night cycling units
+  def make_high_oa(air_loops)
+    air_loops.each do |air_loop|
+      controller_oa = air_loop.airLoopHVACOutdoorAirSystem.get.getControllerOutdoorAir
+      oa_flow_m3_per_s = 0.6 * air_loop.designSupplyAirFlowRate.get
+      controller_oa.setMinimumOutdoorAirFlowRate(oa_flow_m3_per_s)
+      max_oa = controller_oa.maximumOutdoorAirFlowRate
+      controller_oa.setMaximumOutdoorAirFlowRate(oa_flow_m3_per_s) if max_oa.is_initialized && max_oa.get < oa_flow_m3_per_s
+    end
+  end
+
+  # heating coil of the unitary system on this air loop, looked up by the air loop's name after the measure
+  def unitary_heating_coil(model, air_loop_name)
+    air_loop = model.getAirLoopHVACByName(air_loop_name).get
+    unitary = air_loop.supplyComponents.map(&:to_AirLoopHVACUnitarySystem).find(&:is_initialized).get
+    unitary.heatingCoil.get
+  end
+
+  # Every night cycling air loop above the outdoor air limit must be left out, whatever order the model lists the
+  # air loops in. Four of the six dining loops are made high OA: four cannot sit among six places without two of them
+  # next to each other, which is the case where removing items from a list while looping over it skips one.
+  def test_380_full_service_restaurant_high_oa_night_cycling_loops_all_left_out
+    osm_name = '380_full_service_restaurant_psz_gas_coil.osm'
+    announce_test(__method__)
+    osm_path = model_input_path(osm_name)
+    epw_path = epw_input_path('GA_ROBINS_AFB_722175_12.epw')
+    measure = AddHeatPumpRtu.new
+    model = load_model(osm_path)
+    argument_map = build_argument_map(measure.arguments(model), 'hprtu_scenario' => 'two_speed_standard_eff')
+
+    dining = restaurant_dining_air_loops(model)
+    assert_equal(6, dining.size)
+    high_oa_names = dining.first(4).map { |air_loop| air_loop.name.to_s }
+    other_names = dining.last(2).map { |air_loop| air_loop.name.to_s }
+    make_high_oa(dining.first(4))
+
+    result = set_weather_and_apply_measure_and_run(__method__, measure, argument_map, osm_path, epw_path, run_model: false, model: model, apply: true)
+    assert_equal('Success', result.value.valueName)
+
+    # one warning for each high OA loop left out
+    warnings = result.warnings.map(&:logMessage).select { |message| message.include?('night cycling operations') }
+    assert_equal(4, warnings.size, warnings.join("\n"))
+
+    model = load_model(model_output_path(__method__))
+    high_oa_names.each do |name|
+      assert(unitary_heating_coil(model, name).to_CoilHeatingGas.is_initialized, "#{name} should keep its gas coil")
+    end
+    other_names.each do |name|
+      coil_type = unitary_heating_coil(model, name).iddObjectType.valueName.to_s
+      assert(coil_type.include?('Heating_DX'), "#{name} should become a heat pump, has #{coil_type}")
+    end
+  end
+
+  # with every selected air loop high OA and night cycling, nothing is left to convert
+  def test_380_full_service_restaurant_all_dining_high_oa_night_cycling_not_applicable
+    osm_name = '380_full_service_restaurant_psz_gas_coil.osm'
+    announce_test(__method__)
+    osm_path = model_input_path(osm_name)
+    epw_path = epw_input_path('GA_ROBINS_AFB_722175_12.epw')
+    measure = AddHeatPumpRtu.new
+    model = load_model(osm_path)
+    argument_map = build_argument_map(measure.arguments(model), 'hprtu_scenario' => 'two_speed_standard_eff')
+
+    make_high_oa(restaurant_dining_air_loops(model))
+
+    set_weather_and_apply_measure_and_run(__method__, measure, argument_map, osm_path, epw_path, run_model: false, model: model, apply: true, expected_results: 'NA')
+  end
+
   # cfm/ton check for the standard performance unit, with a lookup table value check
   def test_380_full_service_restaurant_psz_gas_coil_std_perf
     osm_name = '380_full_service_restaurant_psz_gas_coil.osm'
