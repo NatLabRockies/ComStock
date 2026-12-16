@@ -1,0 +1,57 @@
+# CROP test run on Kestrel, 1 of 3: the 9 models of the local model test, baseline only.
+# Purpose: the check of a custom sample by buildstockbatch (drawn floor area and window-to-wall
+# ratio values), and the first run of this commit and its image on Kestrel.
+# The format is that of the ymls in use on Kestrel in 2026 (schema 0.5). Before the first run,
+# read "Test runs on Kestrel" in sampling/README.md: it gives the lines to check and the commands.
+schema_version: '0.5'
+buildstock_directory: /kfs2/projects/eusscom/repos/ComStock_crop
+project_directory: national
+output_directory: /kfs2/projects/eusscom/runs/crop/test_runs/crop_check_9
+weather_files_path: /kfs2/projects/eusscom/weather/BuildStock_2018_FIPS_HI.zip
+
+sampler:
+  type: precomputed
+  args:
+    sample_file: /kfs2/projects/eusscom/repos/ComStock_crop/samples/crop-custom-sample-test.csv
+
+kestrel:
+  account: cscore
+  n_jobs: 1
+  minutes_per_sim: 100
+  postprocessing:
+    time: 400
+
+# No aws block: the results stay in the output directory and go to no S3 bucket.
+postprocessing:
+  keep_individual_timeseries: true
+
+baseline:
+  n_buildings_represented: 9
+  custom_gems: True
+
+# On Kestrel the gems come from the image and not from resources/Gemfile, so the image must have
+# the comstock-typical commit of the Gemfile. The image file is
+# /kfs2/shared-projects/buildstock/apptainer_images/OpenStudio-<os_version>.<os_sha>-Apptainer.sif.
+# os_sha is the first 12 characters of the comstock-typical ref of resources/Gemfile.
+# os_version is not set: give the tag of the image file that has this os_sha.
+os_version: set_the_image_tag
+os_sha: c444e474ca3c
+max_minutes_per_sim: 360
+
+workflow_generator:
+  type: commercial_default
+  version: '2024.07.18'
+  args:
+    reporting_measures:
+    - measure_dir_name: SimulationOutputReport
+    - measure_dir_name: comstock_sensitivity_reports
+    - measure_dir_name: qoi_report
+    - measure_dir_name: simulation_settings_check
+      arguments:
+        run_sim_settings_checks: true
+    - measure_dir_name: emissions_reporting
+    - measure_dir_name: utility_bills
+    - measure_dir_name: run_directory_cleanup
+    timeseries_csv_export:
+       reporting_frequency: Timestep
+       inc_output_variables: false

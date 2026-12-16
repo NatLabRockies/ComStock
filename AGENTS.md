@@ -58,6 +58,7 @@ pytest sampling/tests        # CROP custom sample scripts; needs only pytest (no
 `sampling/tsv_sampling.py` itself imports buildstockbatch and has no tests. `sampling/README.md` gives its commands.
 `sampling/run_local_models.py` builds and simulates the models of a small sample with the OpenStudio CLI and
 the gems of `.custom_gems`, without buildstockbatch (commands in `sampling/README.md`, about 2 minutes per model or more).
+`sampling/subset_sample.py` takes a small part of a sample for a test run and checks it as buildstockbatch checks a sample.
 
 ### Documentation
 `documentation/reference_doc/` is LaTeX (pdflatex + biber via `latexmkrc`). CI (`.github/workflows/reference_doc.yml`)
@@ -86,6 +87,10 @@ is a stale copy that no run reads; only `buildstock.csv` is read from `lib/housi
 
 `ymls/` holds buildstockbatch run configs (`national.yml` lists upgrades, reporting measures, OS version);
 `national/` is the buildstockbatch project directory (housing characteristics, seed, weather).
+`national.yml` has an old format (schema 0.3). `ymls/crop-kestrel-*.yml` have the format in use on Kestrel
+(schema 0.5); `sampling/README.md` ("Test runs on Kestrel") gives their commands. On Kestrel the gems come
+from the container image, not from `resources/Gemfile`: a yml's `os_sha` is the first 12 characters of the
+Gemfile's `comstock-typical` ref (`build/README.md`), and a change of that ref needs a new image.
 
 **Model-building library:** measures `require 'comstock-typical'`, a fork of openstudio-standards pinned by git
 SHA in `resources/Gemfile`. It keeps the `OpenstudioStandards` namespace. Do not write a bare

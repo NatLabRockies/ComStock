@@ -241,7 +241,80 @@ The output folder must be new. It gets one folder for each model (`in.osw`, `out
 
 The test is good if each model completes with the floor area and the window-to-wall ratio of the sample file. The floor area must be equal. The window-to-wall ratio is measured on the model, so a difference of 0.02 is permitted (`--wwr-tolerance`). The exit code of `check_drawn_values.py` is 1 if a model failed, has no result, or has a different value. Model 8 must give the results of a model with the names `3001_8000` and `11_25pct`.
 
-`run_local_models.py` does not check the sample file against `options_lookup.tsv` as buildstockbatch does before a run, so the first buildstockbatch run of a custom sample is the test of that check. `ymls/crop-custom-sample-test.yml` is the buildstockbatch configuration of the same 9 models, for a computer where `buildstock_local` runs (`comstock_local_run.md`). Give the baseline results CSV of such a run (`results_up00.csv.gz`) to `check_drawn_values.py` in the same way.
+`run_local_models.py` does not check the sample file against `options_lookup.tsv` as buildstockbatch does before a run. The first check of a custom sample by buildstockbatch is the 9-model run on Kestrel of the next section. `ymls/crop-custom-sample-test.yml` is the buildstockbatch configuration of the same 9 models, for a computer where `buildstock_local` runs (`comstock_local_run.md`). Give the baseline results CSV of such a run (`results_up00.csv.gz`) to `check_drawn_values.py` in the same way.
+
+### Test runs on Kestrel
+Three ymls are the first CROP runs on Kestrel. They have the format of the ymls in use there in 2026: schema 0.5, the workflow generator `commercial_default` of `2024.07.18`, the same reporting measures, and the timeseries export at each timestep. They have no `aws` block, so the results stay in the output directory.
+
+| yml | Models | Scenarios | Simulations | Purpose |
+|---|---|---|---|---|
+| `ymls/crop-kestrel-check-9.yml` | The 9 models of the local model test | Baseline | 9 | The check of a custom sample by buildstockbatch, and the first run of this commit and its image |
+| `ymls/crop-kestrel-smoke-stock-100.yml` | 100 `small_office` models with range names | Baseline and 3 upgrades | 400 | Minutes for each simulation, output size, failure rate |
+| `ymls/crop-kestrel-smoke-custom-100.yml` | The same 100 models with drawn values | Baseline and 3 upgrades | 400 | The same numbers, and the failed models of each drawn value |
+
+The 3 upgrades are one of each kind: a new HVAC system (`hvac_add_heat_pump_rtu|electric_backup_base`), the envelope (`env_new_aedg_windows|new_aedg_windows`), and the lighting (`light_led|lighting_technology_gen5`). They are not the upgrade list of the pilot.
+
+#### Lines to set before the first run
+The values of these lines are not confirmed. Check each one in the three ymls:
+
+| Line | Value in the ymls | What it must be |
+|---|---|---|
+| `os_version` | `set_the_image_tag` | The tag of the image of this commit (see below). The run stops if no image file has the name. |
+| `buildstock_directory` | `/kfs2/projects/eusscom/repos/ComStock_crop` | The clone of this branch on Kestrel |
+| `output_directory` | `/kfs2/projects/eusscom/runs/crop/test_runs/<name>` | A folder that does not exist, under `/projects` or `/scratch`. Its name has only lowercase letters, digits and `_`. |
+| `sample_file` | `/kfs2/projects/eusscom/samples/crop/<name>.csv` (the two smoke runs) | The place of the smoke sample on Kestrel. The 9-model run reads the sample of the clone. |
+| `weather_files_path` | `/kfs2/projects/eusscom/weather/BuildStock_2018_FIPS_HI.zip` | The weather zip of the year of the sample (2018), as in the ymls in use |
+| `kestrel: account` | `cscore` | The allocation that pays for the run |
+
+On Kestrel the gems come from the image, not from `resources/Gemfile`. So the image must have the `comstock-typical` commit of the Gemfile. `build/build_apptainer_image.ps1` names an image `OpenStudio-<tag>.<commit>-Apptainer.sif`, where `<commit>` is the first 12 characters of that ref. The ymls have this commit as `os_sha`, and a test stops a change of the Gemfile that the ymls do not follow. Find the tag on Kestrel:
+
+```
+$ ls /kfs2/shared-projects/buildstock/apptainer_images/ | grep c444e474ca3c
+```
+
+If the list is empty, no image has the gems of this branch. Build one (`build/README.md`), or move the branch to a Gemfile ref that has an image and change `os_sha`.
+
+#### Sample files of the smoke runs
+`subset_sample.py` takes the 100 models from the two sample files of one draw: the file of `join_geospatial.py` and the file of `draw_range_values.py draw`. From this folder:
+
+```
+$ python subset_sample.py output-buildstocks/final/<sample>.csv --building-type small_office --count 100 --output output-buildstocks/final/crop_smoke_small_office_100_stock.csv
+$ python subset_sample.py output-buildstocks/final/<sample>_crop_n5_seed<seed>.csv --building-type small_office --count 100 --output output-buildstocks/final/crop_smoke_small_office_100_custom.csv
+```
+
+The script takes models of each HVAC system type in proportion to its row count, with a minimum of 2, at equal distances in the order of the Building number. It reads only the columns `Building`, `building_type` and `hvac_system_type` for the selection, so the two commands give the same models (the record files list the Building numbers). Before it writes a file, it checks the rows as buildstockbatch does: each column is a parameter of `options_lookup.tsv`, and each value is an option of it. Copy the two files to the folder of `sample_file` on Kestrel. Do not commit them.
+
+#### Commands
+On Kestrel, from the folder of the ymls:
+
+```
+$ module load python
+$ source /kfs2/shared-projects/buildstock/envs/bsb-2026.10.0-rhel9/bin/activate
+$ buildstock_kestrel --validateonly crop-kestrel-check-9.yml
+$ buildstock_kestrel crop-kestrel-check-9.yml
+```
+
+1. Run `--validateonly` for each yml first. It starts no job. It checks the yml, the lookup file, the measures, the image file, and each column and value of the sample file. For a custom sample this is the check that the local model test does not make.
+2. Run the 9-model yml. Then compare the models with the sample, from the root of the clone:
+
+    ```
+    $ python sampling/check_drawn_values.py samples/crop-custom-sample-test.csv <output_directory>/results/results_csvs/results_up00.csv.gz
+    ```
+
+3. Run the two smoke ymls. `check_drawn_values.py` reads their sample files and baseline results in the same way.
+
+The 9-model run is 1 job with a time limit of 100 minutes (`minutes_per_sim`). Each smoke run is 2 jobs of 208 and 192 simulations. buildstockbatch puts at least 208 simulations in a job, so `n_jobs: 2` is the highest number for 400 simulations. The time limit of these jobs is 200 minutes: 2 rounds on the 104 cores of a node, at `minutes_per_sim: 100`.
+
+#### What to record
+- The minutes for each simulation: `started_at` and `completed_at` of each row of `results_up<NN>.csv.gz`, for the baseline and for each upgrade. The pilot gets its `minutes_per_sim` and `n_jobs` from this.
+- The output size: `du -sh <output_directory>`, and the size of the `results` folder alone.
+- The failure rate: `completed_status` of each row is `Success`, `Fail`, or `Invalid` (the upgrade does not apply to the model). Count each one for the baseline and for each upgrade, and for the stock and the custom run.
+- For the custom run: the building type, the floor area and the window-to-wall ratio of each failed model.
+
+Two settings of these ymls are open for the pilot:
+
+- The sample files have `baseline_hvac_sizing` = `autosize`. The samples of the ymls in use have `hardsize`.
+- `timeseries_csv_export` and `keep_individual_timeseries: true` are from the ymls in use. A run that needs only annual results is shorter and smaller without them.
 
 ### Tests
 The tests of the CROP scripts need only `pytest`, not buildstockbatch or AWS access. From the repository root:
