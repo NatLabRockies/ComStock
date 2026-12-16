@@ -158,7 +158,15 @@ def weighted_quantile(values: np.ndarray, weights: np.ndarray, qs: list[float]) 
     v, w = values[ok], weights[ok]
     if v.size == 0 or w.sum() == 0:
         return [float("nan")] * len(qs)
-    order = np.argsort(v)
+    # Equal values are put heaviest first. With the midpoint convention below, the order of
+    # equal values that have different weights moves a quantile that falls beside them: the
+    # buildings with no gas, or one model's rows in two divisions. A sort by value alone
+    # leaves that order to numpy, which makes no promise about it, so another machine or
+    # numpy version could give other percentiles from the same data. With the lightest of
+    # the equal values last, a quantile stays at their value until half of that lightest
+    # weight before the end of their share, which is the latest that an order can give.
+    # Rows that are equal in value and in weight are interchangeable.
+    order = np.lexsort((-w, v))
     v, w = v[order], w[order]
     cw = np.cumsum(w)
     cdf = (cw - 0.5 * w) / w.sum()   # midpoint convention
@@ -278,6 +286,9 @@ def _prepare(df: pd.DataFrame, cols: dict[str, str], is_cbecs: bool) -> pd.DataF
 # broken.
 BTYPE_CROSS_DIMS = ("census_division", "vintage", "size_bin")
 BTYPE_COL = "building_type"
+# Every building type together, as a category of the building-type breakdown:
+# the name the annual tables give their stock-wide row.
+ALL_TYPES = "All"
 
 # A crossed cell is one type in one bin, so it can rest on very few models. Below
 # this the box is noise and is flagged rather than drawn as if it were solid.
@@ -313,12 +324,21 @@ def _quantile_cell(g: pd.DataFrame, dataset: str, dimension: str, category: str,
     }
 
 
+def _all_types(prep: pd.DataFrame) -> pd.DataFrame:
+    """The rows of every building type: what the ALL_TYPES category describes."""
+    if BTYPE_COL not in prep.columns:
+        return prep.iloc[0:0]
+    return prep[prep[BTYPE_COL].notna()]
+
+
 def _quantile_rows(prep: pd.DataFrame, dataset: str, metrics: list[str]) -> list[dict]:
     """Quantiles per (dimension, category, metric, basis), pooled and per type.
 
     `btype` is "All" on the pooled rows and the building type on the crossed
     ones, so the dashboard reads the same table either way and simply picks the
-    scope the header selector asks for.
+    scope the header selector asks for. The building-type breakdown also has an
+    ALL_TYPES category: every building type together, which is what the
+    histogram shows when no building type is selected.
     """
     rows = []
     for dim, spec in DIST_DIMENSIONS.items():
@@ -330,6 +350,14 @@ def _quantile_rows(prep: pd.DataFrame, dataset: str, metrics: list[str]) -> list
                 for basis in BASES:
                     rows.append(_quantile_cell(g, dataset, dim, str(cat),
                                                metric, basis, "All", True))
+
+    # every building type together; no outline, because it is not drawn as a box
+    pooled = _all_types(prep)
+    if not pooled.empty:
+        for metric in metrics:
+            for basis in BASES:
+                rows.append(_quantile_cell(pooled, dataset, BTYPE_COL, ALL_TYPES,
+                                           metric, basis, "All", False))
 
     # the cross: one type at a time, against the other breakdowns
     if BTYPE_COL in prep.columns and not prep[BTYPE_COL].isna().all():
@@ -373,10 +401,11 @@ def build_distributions(
 
     # Histograms stay keyed on building type: they are read one segment at a time,
     # and binning every dimension would multiply the embedded payload for little gain.
+    # ALL_TYPES comes last: every building type together.
     hrows = []
-    types = sorted(quantiles.loc[quantiles["dimension"] == "building_type",
-                                 "category"].dropna().unique())
-    for bt in types:
+    types = sorted(t for t in quantiles.loc[quantiles["dimension"] == "building_type",
+                                            "category"].dropna().unique() if t != ALL_TYPES)
+    for bt in [*types, ALL_TYPES]:
         for metric in metrics:
             for basis in BASES:
                 wcol = "w_count" if basis == "count" else "w_area"
@@ -384,7 +413,7 @@ def build_distributions(
                 for ds, p in preps.items():
                     if metric not in p.columns:
                         continue
-                    sub = p[p["building_type"] == bt]
+                    sub = _all_types(p) if bt == ALL_TYPES else p[p["building_type"] == bt]
                     if sub.empty:
                         continue
                     v = sub[metric].to_numpy(float)

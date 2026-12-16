@@ -25,6 +25,10 @@ from .utils.hpc import *
 # login node, where the driver is queued as a Slurm job instead (README, "Running on Kestrel").
 from . import kestrel
 from .kestrel import run_or_submit
+# A release's building energy models, from its runs on Kestrel to S3, checked against the published metadata
+# (README, "NREL Staff - Uploading a release's building energy models").
+from . import model_transfer
+from .model_transfer import transfer_models_to_s3
 
 from .__version__ import (
     __author__,
