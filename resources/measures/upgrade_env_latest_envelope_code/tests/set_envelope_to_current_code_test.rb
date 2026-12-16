@@ -162,8 +162,8 @@ class SetEnvelopeToCurrentCodeTest < Minitest::Test
   end
 
   def test_model
-    osm_name = 'env_code_test_model.osm'
-    epw_name = 'CA_LOS-ANGELES-DOWNTOWN-USC_722874S_16.epw'
+    osm_name = '310_vav_chiller_with_gas_boiler_reheat.osm'
+    epw_name = 'SC_Columbia_Metro_723100_12.epw'
 
     # Test expectations
     target_r_value_ip = 16.0 # 3A

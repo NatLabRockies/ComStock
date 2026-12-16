@@ -689,7 +689,7 @@ class UpgradeHvacRtuAdvTest < Minitest::Test
   # check upgrade specs
   def test_310_psz_ac_with_gas_coil
     osm_name = '310_PSZ-AC with gas coil.osm'
-    epw_name = 'G2001730.epw'
+    epw_name = 'TN_KNOXVILLE_723260_12.epw'
 
     test_name = 'test_310_psz_ac_with_gas_coil'
 
@@ -725,7 +725,7 @@ class UpgradeHvacRtuAdvTest < Minitest::Test
   # check upgrade specs
   def test_310_psz_ac_with_electric_coil
     osm_name = '310_PSZ-AC with electric coil.osm'
-    epw_name = 'G2901890.epw'
+    epw_name = 'TN_KNOXVILLE_723260_12.epw'
 
     test_name = 'test_310_psz_ac_with_electric_coil'
 
@@ -761,7 +761,7 @@ class UpgradeHvacRtuAdvTest < Minitest::Test
   # check upgrade specs
   def test_310_psz_ac_with_district_hot_water
     osm_name = '310_PSZ-AC with district hot water.osm'
-    epw_name = 'G5101530.epw'
+    epw_name = 'VA_MANASSAS_724036_12.epw'
 
     test_name = 'test_310_psz_ac_with_district_hot_water'
 
@@ -797,7 +797,7 @@ class UpgradeHvacRtuAdvTest < Minitest::Test
   # check upgrade specs
   def test_310_psz_ac_with_gas_boiler
     osm_name = '310_PSZ-AC with gas boiler.osm'
-    epw_name = 'G1000030.epw'
+    epw_name = 'VA_MANASSAS_724036_12.epw'
 
     test_name = 'test_310_psz_ac_with_gas_boiler'
 
@@ -833,7 +833,7 @@ class UpgradeHvacRtuAdvTest < Minitest::Test
   # check partially applicable model
   def test_310_psz_ac_with_gas_coil_partial_upgrade
     osm_name = '310_PSZ-AC with gas coil.osm'
-    epw_name = 'G2001730.epw'
+    epw_name = 'TN_KNOXVILLE_723260_12.epw'
 
     puts "\n######\nTEST:#{osm_name}\n######\n"
 
@@ -924,7 +924,7 @@ class UpgradeHvacRtuAdvTest < Minitest::Test
   def test_310_psz_hp
     # this makes sure measure registers an na for non applicable model
     osm_name = '310_PSZ-HP.osm'
-    epw_name = 'G2000050.epw'
+    epw_name = 'TN_KNOXVILLE_723260_12.epw'
 
     puts "\n######\nTEST:#{osm_name}\n######\n"
 
@@ -964,7 +964,7 @@ class UpgradeHvacRtuAdvTest < Minitest::Test
   def test_380_full_service_restaurant_psz_gas_coil_single_erv_3a_erv_false
     # this makes sure measure registers an na for non applicable model
     osm_name = '370_strip_mall_psz_gas_some_erv_4a.osm'
-    epw_name = 'G5101530.epw'
+    epw_name = 'VA_MANASSAS_724036_12.epw'
 
     puts "\n######\nTEST:#{osm_name}\n######\n"
 
@@ -1010,7 +1010,7 @@ class UpgradeHvacRtuAdvTest < Minitest::Test
   def test_380_full_service_restaurant_psz_gas_coil_single_erv_3a_erv_true
     # this makes sure measure registers an na for non applicable model
     osm_name = '370_strip_mall_psz_gas_some_erv_4a.osm'
-    epw_name = 'G5101530.epw'
+    epw_name = 'VA_MANASSAS_724036_12.epw'
 
     puts "\n######\nTEST:#{osm_name}\n######\n"
 
@@ -1056,7 +1056,7 @@ class UpgradeHvacRtuAdvTest < Minitest::Test
   # def test_single_building_result_examples
   #   osm_epw_pair = {
   #     '310_PSZ-AC with electric coil.osm' =>
-  #       'G2901890.epw'
+  #       'TN_KNOXVILLE_723260_12.epw'
   #   }
 
   #   test_name = 'test_single_building_result_examples'

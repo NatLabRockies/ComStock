@@ -179,7 +179,7 @@ class UpgradeEnableIdealAirLoads < Minitest::Test
   # test ideal air loads on PSZ
   def test_psz
     osm_name = '370_small_office_psz_gas_2A.osm'
-    epw_name = 'Mobile Downtown AL USA.epw'
+    epw_name = 'TX_Port_Arthur_Jeffers_722410_16.epw'
     osm_path = model_input_path(osm_name)
     epw_path = epw_input_path(epw_name)
 
@@ -203,7 +203,7 @@ class UpgradeEnableIdealAirLoads < Minitest::Test
   # test ideal air loads on doas fan coil
   def test_doas_fc
     osm_name = '370_medium_office_doas_fan_coil_acc_boiler_3A.osm'
-    epw_name = 'Birmingham Muni.epw'
+    epw_name = 'SC_Columbia_Metro_723100_12.epw'
     osm_path = model_input_path(osm_name)
     epw_path = epw_input_path(epw_name)
 
@@ -227,7 +227,7 @@ class UpgradeEnableIdealAirLoads < Minitest::Test
   # test ideal air loads on vav
   def test_vav
     osm_name = '370_warehouse_pvav_gas_boiler_reheat_2A.osm'
-    epw_name = 'Birmingham Muni.epw'
+    epw_name = 'SC_Columbia_Metro_723100_12.epw'
     osm_path = model_input_path(osm_name)
     epw_path = epw_input_path(epw_name)
 
@@ -251,7 +251,7 @@ class UpgradeEnableIdealAirLoads < Minitest::Test
   # test ideal air loads on baseboard
   def test_baseboard
     osm_name = 'Baseboard_electric_heat_3B.osm'
-    epw_name = 'Birmingham Muni.epw'
+    epw_name = 'SC_Columbia_Metro_723100_12.epw'
     osm_path = model_input_path(osm_name)
     epw_path = epw_input_path(epw_name)
 
@@ -276,7 +276,7 @@ class UpgradeEnableIdealAirLoads < Minitest::Test
   # this addresses a failed model found during testing
   def test_gshp
     osm_name = '380_primary_school_gshp_2a.osm'
-    epw_name = 'Birmingham Muni.epw'
+    epw_name = 'SC_Columbia_Metro_723100_12.epw'
     osm_path = model_input_path(osm_name)
     epw_path = epw_input_path(epw_name)
 

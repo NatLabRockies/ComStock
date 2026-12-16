@@ -416,7 +416,7 @@ class CondensingBoilerTest < Minitest::Test
 
   def test_doas_fcu_chiller_boiler_model
     osm_name = '380_doas_with_fan_coil_air_cooled_chiller_with_boiler.osm'
-    epw_name = 'Sheridan.epw'
+    epw_name = 'VA_MANASSAS_724036_12.epw'
 
     osm_path = model_input_path(osm_name)
     epw_path = epw_input_path(epw_name)
