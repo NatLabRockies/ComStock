@@ -112,9 +112,9 @@ upgrades:
   - upgrade_name: Wall Insulation
     options:
       - option: env_exterior_wall_insulation|exterior_wall_insulation
-#   - upgrade_name: Roof Insulation
-#     options:
-#       - option: env_roof_insul_aedg|roof_insul_aedg
+  - upgrade_name: Roof Insulation
+    options:
+      - option: env_roof_insul_aedg|roof_insul_aedg
 #   - upgrade_name: Secondary Windows
 #     options:
 #       - option: env_secondary_windows|secondary_windows
