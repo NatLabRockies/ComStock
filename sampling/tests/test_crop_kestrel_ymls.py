@@ -79,7 +79,9 @@ def test_format_is_that_of_the_ymls_in_use_on_kestrel(name):
     assert value(name, 'schema_version') == '0.5'
     assert value(name, 'project_directory') == 'national'
     assert values(name, 'type') == ['precomputed', 'commercial_default']  # the sampler and the workflow generator
-    assert value(name, 'version') == '2024.07.18'
+    # buildstockbatch refuses a yml with another generator version than resources/buildstock.rb has.
+    buildstock_rb = (REPO_DIR / 'resources' / 'buildstock.rb').read_text(encoding='utf-8')
+    assert [value(name, 'version')] == re.findall(r"WorkflowGenerator_Version\s*=\s*'(.+)'", buildstock_rb)
     assert len(values(name, 'weather_files_path')) + len(values(name, 'weather_files_url')) == 1
     assert value(name, 'account')
     assert int(value(name, 'n_jobs')) >= 1

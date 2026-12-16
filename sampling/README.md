@@ -285,25 +285,46 @@ $ python subset_sample.py output-buildstocks/final/<sample>_crop_n5_seed<seed>.c
 The script takes models of each HVAC system type in proportion to its row count, with a minimum of 2, at equal distances in the order of the Building number. It reads only the columns `Building`, `building_type` and `hvac_system_type` for the selection, so the two commands give the same models (the record files list the Building numbers). Before it writes a file, it checks the rows as buildstockbatch does: each column is a parameter of `options_lookup.tsv`, and each value is an option of it. Copy the two files to `/kfs2/projects/crop/samples/test_runs` on Kestrel. Do not commit them.
 
 #### Commands
-On Kestrel, from the folder of the ymls (`/kfs2/projects/crop/repos/ComStock/ymls`, or a copy in `/kfs2/projects/crop/ymls`):
+`crop-kestrel-check-9.yml` is also the test of the setup on Kestrel. It is the smallest run of the full workflow, and it needs no file outside the clone but the weather zip. Do its three steps in this order: each step is a test of a part of the setup, and the first two start no job.
 
-```
-$ module load python
-$ source /kfs2/shared-projects/buildstock/envs/bsb-2026.10.0-rhel9/bin/activate
-$ buildstock_kestrel --validateonly crop-kestrel-check-9.yml
-$ buildstock_kestrel crop-kestrel-check-9.yml
-```
-
-1. Run `--validateonly` for each yml first. It starts no job. It checks the yml, the lookup file, the measures, the image file, and each column and value of the sample file. For a custom sample this is the check that the local model test does not make.
-2. Run the 9-model yml. Then compare the models with the sample, from the root of the clone:
+1. Checks by hand. `--validateonly` does not read the weather zip, the account, or the commit of the clone:
 
     ```
-    $ python sampling/check_drawn_values.py samples/crop-custom-sample-test.csv <output_directory>/results/results_csvs/results_up00.csv.gz
+    $ git -C /kfs2/projects/crop/repos/ComStock log -1 --oneline
+    $ ls /kfs2/shared-projects/buildstock/apptainer_images/ | grep c444e474ca3c
+    $ unzip -l /kfs2/projects/crop/weather/BuildStock_2018_FIPS_HI.zip | grep -E "G1800910|G2600770|G2601250|G2601630|empty"
+    $ sacctmgr -n show assoc user=$USER format=account%30
+    $ ls -d /kfs2/projects/crop/runs/test_runs/crop_check_9
     ```
 
-3. Run the two smoke ymls. `check_drawn_values.py` reads their sample files and baseline results in the same way.
+    The clone has the commit of this branch. The image list has one file, and its tag is in `os_version`. The zip has the `.epw` file of the 4 counties of the sample, and `empty.epw`, `empty.ddy` and `empty.stat`. The accounts of the user include the `account` of the yml. The output directory does not exist.
 
-The 9-model run is 1 job with a time limit of 100 minutes (`minutes_per_sim`). Each smoke run is 2 jobs of 208 and 192 simulations. buildstockbatch puts at least 208 simulations in a job, so `n_jobs: 2` is the highest number for 400 simulations. The time limit of these jobs is 200 minutes: 2 rounds on the 104 cores of a node, at `minutes_per_sim: 100`.
+2. `--validateonly`, from the folder of the ymls (`/kfs2/projects/crop/repos/ComStock/ymls`, or a copy in `/kfs2/projects/crop/ymls`):
+
+    ```
+    $ module load python
+    $ source /kfs2/shared-projects/buildstock/envs/bsb-2026.10.0-rhel9/bin/activate
+    $ buildstock_kestrel --validateonly crop-kestrel-check-9.yml
+    ```
+
+    It checks the yml, the lookup file, the measures, the image file, and each column and value of the sample file. For a custom sample this is the check that the local model test does not make. Run it for each yml before its run.
+
+3. The run:
+
+    ```
+    $ buildstock_kestrel crop-kestrel-check-9.yml
+    $ squeue -u $USER
+    ```
+
+    It is three jobs, one after the other: the sampling job, 1 job with the 9 simulations (time limit 100 minutes), and the postprocessing job. Their logs are `sampling.out`, `job.out-1` and `postprocessing.out` in the output directory. The setup is good if `results/results_csvs/results_up00.csv.gz` has 9 rows with the `completed_status` `Success`, and this check gives no problem (from the root of the clone):
+
+    ```
+    $ python sampling/check_drawn_values.py samples/crop-custom-sample-test.csv /kfs2/projects/crop/runs/test_runs/crop_check_9/results/results_csvs/results_up00.csv.gz
+    ```
+
+The 9-model run has no upgrade and no upload to S3, so it is no test of these two. Then run the two smoke ymls in the same way. `check_drawn_values.py` reads their sample files and baseline results too.
+
+Each smoke run is 2 jobs of 208 and 192 simulations. buildstockbatch puts at least 208 simulations in a job, so `n_jobs: 2` is the highest number for 400 simulations. The time limit of these jobs is 200 minutes: 2 rounds on the 104 cores of a node, at `minutes_per_sim: 100`.
 
 #### What to record
 - The minutes for each simulation: `started_at` and `completed_at` of each row of `results_up<NN>.csv.gz`, for the baseline and for each upgrade. The pilot gets its `minutes_per_sim` and `n_jobs` from this.
