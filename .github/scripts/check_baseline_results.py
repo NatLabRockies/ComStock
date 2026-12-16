@@ -1,3 +1,16 @@
+"""Check that a BuildStockBatch run simulated every sample building, in every scenario, successfully.
+
+Reads the sample CSV the run used and the run's results_job*.json.gz, and fails unless:
+- each building in the sample has exactly one result for the baseline and, with --project-file, one
+  for each upgrade in that project file, and no other results exist;
+- every baseline result completed with status Success, and every upgrade result with Success or
+  Invalid (Invalid means the upgrade measure found nothing to apply to that building);
+- with --project-file, results_csvs/ next to the results file holds results_upNN.csv.gz for the
+  baseline (up00) and each upgrade, and nothing else.
+
+The integration tests pass --project-file; Full Build's one-building SIF run checks the baseline only.
+"""
+
 import argparse
 from collections import Counter
 import csv

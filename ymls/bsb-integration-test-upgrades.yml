@@ -2,13 +2,12 @@ schema_version: '0.6'
 buildstock_directory: ../
 project_directory: national
 output_directory: ../upgrades_test_output
-# weather_files_url: https://data.nlr.gov/system/files/156/BuildStock_TMY3_FIPS.zip
-weather_files_path: ../samples/bsb-integration-test-weather.zip # Temporary TMY3 subset for the counties in the precomputed sample.
+weather_files_url: https://data.nlr.gov/system/files/156/BuildStock_TMY3_FIPS.zip
 
 sampler:
   type: precomputed
   args:
-    sample_file: ../samples/bsb-integration-test-upgrades.csv
+    sample_file: ../samples/integration-samples.csv
 
 baseline:
   n_buildings_represented: 10

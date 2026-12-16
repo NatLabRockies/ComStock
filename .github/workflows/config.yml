@@ -116,15 +116,130 @@ jobs:
           name: measure-test-reports-${{ matrix.group }}
           path: test/reports/
 
+  # Sample the full test bucket file from the current TSVs, pick a few buildings from that sample, and
+  # commit them to the branch (on push and manual runs, and on pull requests from this repository).
+  # integration-tests simulates these buildings: it checks out the branch head, which has the sample
+  # commit, and also downloads the sample artifact, so runs that commit nothing (such as pull requests
+  # from forks) still use the fresh sample. If full sampling
+  # proves too slow, see the backup approach in pick_integration_samples.py, which samples only the
+  # picked buckets.
+  integration-samples:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    permissions:
+      contents: write
+    env:
+      TSV_VERSION: v34
+      SIM_YEAR: '2018'
+      HVAC_SIZING: hardsize
+      N_INTEGRATION_BUILDINGS: '5'
+      # The test bucket file matching the current stock estimate (see sampling/README.md).
+      BUCKET_FILE: sampling/sample_input_20260919-1409_8634.csv
+      # Fixed so the same inputs give the same sample, and results change only when the inputs do.
+      SAMPLING_SEED: '1'
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          # A fork's branch is not in this repository; its pull request runs commit nothing, so they
+          # use the default merge commit.
+          ref: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) && github.sha || github.head_ref || github.ref_name }}
+          persist-credentials: false
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12.12'
+
+      # The sampler imports its Sobol sequence from BuildStockBatch. It assigns through
+      # DataFrame.values, which pandas 3 makes read-only.
+      - name: Install sampling dependencies
+        run: |
+          python -m pip install "pandas>=2.2,<3" joblib \
+            "git+https://github.com/NatLabRockies/buildstockbatch.git@${BUILDSTOCK_BATCH_REF}"
+
+      # The sampler requires n_samples to equal the bucket file's row count; n_buckets is 1 for the
+      # test bucket file (see sampling/README.md).
+      - name: Sample the full test bucket file
+        working-directory: sampling
+        run: |
+          n_samples=$(python -c 'import csv, sys; print(sum(1 for _ in csv.DictReader(open(sys.argv[1]))))' "../$BUCKET_FILE")
+          echo "N_SAMPLES=${n_samples}" >> "$GITHUB_ENV"
+          python tsv_sampling.py "$TSV_VERSION" "$SIM_YEAR" "$n_samples" 1 "$HVAC_SIZING" \
+            -p "../$BUCKET_FILE" -s "$SAMPLING_SEED"
+          shopt -s nullglob
+          samples=(output-buildstocks/intermediate/buildstock_*.csv)
+          if (( ${#samples[@]} != 1 )); then
+            echo "::error::Expected one sampled buildstock CSV, found ${#samples[@]}"
+            exit 1
+          fi
+          name="${samples[0]##*/}"
+          python join_geospatial.py "$name" -s "$SAMPLING_SEED"
+          echo "FULL_SAMPLE=sampling/output-buildstocks/final/${name}" >> "$GITHUB_ENV"
+
+      - name: Check the full sample has one row per bucket
+        run: |
+          python - <<'PY'
+          import os
+          import pandas as pd
+
+          sample = pd.read_csv(os.environ["FULL_SAMPLE"], index_col="Building")
+          expected = int(os.environ["N_SAMPLES"])
+          if len(sample) != expected or not sample.index.is_unique:
+              raise SystemExit(f"Sample has {len(sample)} rows ({sample.index.nunique()} unique), expected {expected}")
+          PY
+
+      # Keeps the committed buildings where their buckets still match, so TSV changes show up as
+      # changed characteristics of the same buildings.
+      - name: Pick the integration buildings
+        run: |
+          python .github/scripts/pick_integration_samples.py "$FULL_SAMPLE" samples/integration-samples.csv \
+            -n "$N_INTEGRATION_BUILDINGS" --previous samples/integration-samples.csv
+
+      - name: Upload integration sample
+        uses: actions/upload-artifact@v7
+        with:
+          name: integration-samples
+          path: samples/integration-samples.csv
+          if-no-files-found: error
+
+      - name: Commit and push integration sample
+        # Push and manual runs on a branch, and pull request runs from a branch in this repository
+        # (a fork's pull request gets a read-only token).
+        if: ${{ (github.ref_type == 'branch' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')) || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BRANCH: ${{ github.head_ref || github.ref_name }}
+        run: |
+          # Take any commit pushed to the branch during the run, so the push below is a fast-forward.
+          git -c credential.helper= -c 'credential.helper=!gh auth git-credential' \
+            pull --ff-only --no-tags --depth=3 origin "$BRANCH"
+          git add -- samples/integration-samples.csv
+          if ! git diff --cached --quiet -- samples/integration-samples.csv; then
+            git -c user.name="GitHub Actions" -c user.email="github-actions[bot]@users.noreply.github.com" \
+              commit -m "Integration test sample [skip ci]" -- samples/integration-samples.csv
+            git -c credential.helper= -c 'credential.helper=!gh auth git-credential' \
+              push origin "HEAD:refs/heads/${BRANCH}"
+          fi
+
   integration-tests:
     runs-on: ubuntu-24.04
+    needs: [integration-samples]
     timeout-minutes: 360
     permissions:
       contents: write
     steps:
+      # The branch head, not the triggering commit, so it includes the sample commit pushed above.
       - uses: actions/checkout@v6
         with:
+          # A fork's branch is not in this repository; its pull request runs commit nothing, so they
+          # use the default merge commit.
+          ref: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) && github.sha || github.head_ref || github.ref_name }}
           persist-credentials: false
+
+      - name: Download integration sample
+        uses: actions/download-artifact@v8
+        with:
+          name: integration-samples
+          path: samples
 
       - uses: actions/setup-python@v6
         with:
@@ -241,7 +356,7 @@ jobs:
       - name: Check baseline and upgrade simulation results
         run: |
           python .github/scripts/check_baseline_results.py \
-            samples/bsb-integration-test-upgrades.csv \
+            samples/integration-samples.csv \
             upgrades_test_output/simulation_output/results_job0.json.gz \
             --project-file ymls/bsb-integration-test-upgrades.yml
 
@@ -298,14 +413,20 @@ jobs:
           if-no-files-found: error
 
       - name: Commit and push upgrade integration results CSVs
-        if: ${{ github.ref_type == 'branch' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') }}
+        # Push and manual runs on a branch, and pull request runs from a branch in this repository
+        # (a fork's pull request gets a read-only token).
+        if: ${{ (github.ref_type == 'branch' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')) || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) }}
         env:
           GH_TOKEN: ${{ github.token }}
+          BRANCH: ${{ github.head_ref || github.ref_name }}
         run: |
+          # Take any commit pushed to the branch during the run, so the push below is a fast-forward.
+          git -c credential.helper= -c 'credential.helper=!gh auth git-credential' \
+            pull --ff-only --no-tags --depth=3 origin "$BRANCH"
           git add -A -- 'test/base_results/upgrades/results_up*.csv'
           if ! git diff --cached --quiet -- 'test/base_results/upgrades/results_up*.csv'; then
             git -c user.name="GitHub Actions" -c user.email="github-actions[bot]@users.noreply.github.com" \
               commit -m "Upgrade integration test results [skip ci]" -- 'test/base_results/upgrades/results_up*.csv'
             git -c credential.helper= -c 'credential.helper=!gh auth git-credential' \
-              push origin "HEAD:refs/heads/${GITHUB_REF_NAME}"
+              push origin "HEAD:refs/heads/${BRANCH}"
           fi

@@ -29,6 +29,11 @@ def instructions(lines):
 
 
 def patch(text: str, cert_dir: str | None) -> tuple[str, list[str]]:
+    """Return the Dockerfile text with each NREL certificate download replaced, and the PEM names found.
+
+    With cert_dir, each instruction that downloads a certificate is preceded by a COPY of cert_dir
+    and its download becomes a cp from that copy; without it, the download becomes `true`.
+    """
     output, names = [], []
     for block in instructions(text.splitlines(keepends=True)):
         joined = "".join(block)

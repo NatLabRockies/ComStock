@@ -23,6 +23,7 @@ LINE_END = re.compile(r"(\r\n|\n|\r)\Z")
 
 
 def sort_key(value: str):
+    """Order numbers numerically and before text, so e.g. bldg_id 9 sorts before 10."""
     try:
         return (0, float(value), "")
     except ValueError:
@@ -78,6 +79,7 @@ def split_raw_fields(record: str) -> tuple[list[str], str]:
 
 
 def within_tolerance(new: str, old: str, rel_tol: float, abs_tol: float) -> bool:
+    """Return True if both values are numbers that match within tolerance; text and NaN never match."""
     try:
         new_value, old_value = float(new), float(old)
     except ValueError:
@@ -116,6 +118,12 @@ def sort_results_csv(
     rel_tol: float = DEFAULT_REL_TOL,
     abs_tol: float = 0.0,
 ) -> dict:
+    """Write source to destination sorted by keys, keeping previous text for values within tolerance.
+
+    Fails on duplicate key values, since those rows would have no stable order. Returns a summary:
+    kept_within_tolerance (values that took the previous text), changed (a Counter of columns with
+    values beyond tolerance) and new_records (records with no match in previous).
+    """
     header, header_text, body = read_csv(source, keys)
     indexes = [header.index(key) for key in keys]
     body.sort(key=lambda record: tuple(sort_key(record[0][index]) for index in indexes))
