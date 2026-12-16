@@ -56,7 +56,8 @@ file and sample only those (see the script's docstring).
 ### `integration-tests` job
 
 1. Check out the branch head, which includes the sample commit, and download the
-   `integration-samples` artifact over it for runs that push no sample commit.
+   `integration-samples` artifact over it, for runs that skip the sample commit step
+   (pull requests from forks) even though the sample changed.
 2. Install OpenStudio, BuildStockBatch from the `comstock-publication-hook` branch,
    and ComStock postprocessing (Python 3.12).
 2. Run the Python postprocessing, plotting, and CSV-sorting tests before any

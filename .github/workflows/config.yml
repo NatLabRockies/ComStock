@@ -119,10 +119,9 @@ jobs:
   # Sample the full test bucket file from the current TSVs, pick a few buildings from that sample, and
   # commit them to the branch (on push and manual runs, and on pull requests from this repository).
   # integration-tests simulates these buildings: it checks out the branch head, which has the sample
-  # commit, and also downloads the sample artifact, so runs that commit nothing (such as pull requests
-  # from forks) still use the fresh sample. If full sampling
-  # proves too slow, see the backup approach in pick_integration_samples.py, which samples only the
-  # picked buckets.
+  # commit, and also downloads the sample artifact, so runs that skip the commit step (such as pull
+  # requests from forks) still use a changed sample. If full sampling proves too slow, see the backup
+  # approach in pick_integration_samples.py, which samples only the picked buckets.
   integration-samples:
     runs-on: ubuntu-24.04
     timeout-minutes: 180
@@ -286,7 +285,9 @@ jobs:
             test/test_plot_integration_branch_comparison.py \
             test/test_sort_results_csv.py
 
+      # Only main uploads to S3 (see the next step), and pull requests from forks get no secrets.
       - name: Configure AWS Credentials
+        if: ${{ github.ref == 'refs/heads/main' }}
         uses: aws-actions/configure-aws-credentials@v6.1.1
         with:
           aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
