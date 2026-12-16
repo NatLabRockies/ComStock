@@ -23,6 +23,8 @@ TEST_SAMPLE = REPO_DIR / 'samples' / 'crop-custom-sample-test.csv'
 # The two rules of buildstockbatch for an output directory: schemas/v0.5.yaml and hpc.py (Kestrel).
 OUTPUT_DIR_RULE = r'^(.*\/)?[a-z][a-z0-9_]*\/?$'
 KESTREL_OUTPUT_RULE = r'/(kfs\d/)?(scratch|projects)'
+# The folder of the CROP project on Kestrel. It has the structure of /kfs2/projects/eusscom.
+PROJECT_DIR = '/kfs2/projects/crop'
 
 
 def lines_of(name):
@@ -83,9 +85,6 @@ def test_format_is_that_of_the_ymls_in_use_on_kestrel(name):
     assert int(value(name, 'n_jobs')) >= 1
     assert 0.05 <= float(value(name, 'minutes_per_sim')) <= 480
     assert int(value(name, 'max_minutes_per_sim')) <= 1440
-    # A test run sends its results to no S3 bucket.
-    for key in ('aws', 'bucket', 'athena'):
-        assert values(name, key) == []
 
 
 @pytest.mark.parametrize('name', YMLS)
@@ -93,6 +92,15 @@ def test_output_directory_obeys_the_rules_of_buildstockbatch(name):
     output_dir = value(name, 'output_directory')
     assert re.match(OUTPUT_DIR_RULE, output_dir)
     assert re.match(KESTREL_OUTPUT_RULE, output_dir)
+
+
+@pytest.mark.parametrize('name', YMLS)
+def test_paths_are_in_the_project_folder_of_crop(name):
+    assert value(name, 'buildstock_directory') == PROJECT_DIR + '/repos/ComStock'
+    assert value(name, 'output_directory').startswith(PROJECT_DIR + '/runs/')
+    assert value(name, 'weather_files_path').startswith(PROJECT_DIR + '/weather/')
+    # A run sample is in the samples folder of the project; the test sample is in the clone.
+    assert value(name, 'sample_file').startswith((PROJECT_DIR + '/samples/', PROJECT_DIR + '/repos/ComStock/samples/'))
 
 
 def test_each_run_has_its_own_output_directory():

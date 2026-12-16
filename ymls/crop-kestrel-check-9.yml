@@ -4,24 +4,25 @@
 # The format is that of the ymls in use on Kestrel in 2026 (schema 0.5). Before the first run,
 # read "Test runs on Kestrel" in sampling/README.md: it gives the lines to check and the commands.
 schema_version: '0.5'
-buildstock_directory: /kfs2/projects/eusscom/repos/ComStock_crop
+buildstock_directory: /kfs2/projects/crop/repos/ComStock
 project_directory: national
-output_directory: /kfs2/projects/eusscom/runs/crop/test_runs/crop_check_9
-weather_files_path: /kfs2/projects/eusscom/weather/BuildStock_2018_FIPS_HI.zip
+output_directory: /kfs2/projects/crop/runs/test_runs/crop_check_9
+weather_files_path: /kfs2/projects/crop/weather/BuildStock_2018_FIPS_HI.zip
 
 sampler:
   type: precomputed
   args:
-    sample_file: /kfs2/projects/eusscom/repos/ComStock_crop/samples/crop-custom-sample-test.csv
+    sample_file: /kfs2/projects/crop/repos/ComStock/samples/crop-custom-sample-test.csv
 
 kestrel:
-  account: cscore
+  account: crop
   n_jobs: 1
   minutes_per_sim: 100
   postprocessing:
     time: 400
 
-# No aws block: the results stay in the output directory and go to no S3 bucket.
+# No aws block: the results stay in the output directory. To send them to S3 and Athena, add the
+# block of "Results on S3" in sampling/README.md with the bucket of CROP.
 postprocessing:
   keep_individual_timeseries: true
 
