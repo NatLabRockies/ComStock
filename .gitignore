@@ -70,3 +70,5 @@ documentation/reference_doc/*.out
 documentation/reference_doc/*.run.xml
 documentation/reference_doc/*.synctex*
 documentation/reference_doc/*.toc
+# Extracted TSV folders; only the zips are tracked
+/sampling/tsvs/*/

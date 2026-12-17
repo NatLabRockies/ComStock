@@ -51,6 +51,12 @@ pytest test/test_allocation.py::test_name        # single test
   AWS credentials (48 tests, about 2 minutes); run those by path for quick checks.
 - Install with `constraints.txt`; unpinned installs pull untested versions (e.g. pandas 3).
 
+### Sampling scripts
+```bash
+pytest sampling/tests        # CROP custom sample scripts; needs only pytest (no buildstockbatch, no AWS)
+```
+`sampling/tsv_sampling.py` itself imports buildstockbatch and has no tests. `sampling/README.md` gives its commands.
+
 ### Documentation
 `documentation/reference_doc/` is LaTeX (pdflatex + biber via `latexmkrc`). CI (`.github/workflows/reference_doc.yml`)
 first runs `python documentation/reference_doc/scripts/check_refs.py` and `check_tables.py`; run those before pushing doc changes.
