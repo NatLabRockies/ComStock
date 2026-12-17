@@ -174,6 +174,41 @@ $ python tsv_sampling.py v34crop1 2018 8634 1 autosize -r -p sample_input_202609
 
 `make_crop_tsv_zip.py` builds the zip from `tsvs-v34.zip` and lists its changes. The number at the end of the version increases with each change of the CROP files: add the change to `EDITS` in the script, raise `TARGET_VERSION`, and run the script. It does not overwrite a zip that exists.
 
+### Values of the floor area and the window-to-wall ratio
+In a ComStock sample, `building_area` and `window_wall_ratio` are the names of ranges, and `options_lookup.tsv` gives one fixed value for each range: `3001_8000` is always 5,500 ft2. A sample of any size therefore has 17 floor areas and 6 window-to-wall ratios. For the custom sample, `draw_range_values.py` replaces the range name with a value in that range. The sampler still draws the range, so each range keeps its ComStock probability.
+
+Each range has a list of N values at equal distances, and each value has an equal chance. Value k is `low + (k - 0.5) * (high - low) / N`. With an odd N the middle value is the present value of the range. With N = 5:
+
+| Option | Values |
+|---|---|
+| `3001_8000` | 3500, 4500, 5500, 6500, 7500 |
+| `26_50pct` | 0.284, 0.332, 0.38, 0.428, 0.476 |
+| `over_1mil` (taken as 1,000,001 to 1,200,000 ft2) | 1020000, 1060000, 1100000, 1140000, 1180000 |
+
+`_1000` and `_1pct` have no list: a model with one of them keeps the option name and its present value (1,000 ft2 and 0.01).
+
+Steps, after `tsv_sampling.py` and `join_geospatial.py`:
+
+1. Each value needs a row in `resources/options_lookup.tsv`, because buildstockbatch and `BuildExistingModel` look up every value of the sample file there. The rows for N = 5 are in the repository. For a different N, add its rows and commit the file before the run:
+
+    ```
+    $ python draw_range_values.py lookup --n 9
+    ```
+
+    The command adds only the rows that are missing and keeps every present row, so a ComStock sample and a custom sample run with one lookup file.
+
+2. Draw the values:
+
+    ```
+    $ python draw_range_values.py draw output-buildstocks/final/name_of_buildstock.csv --seed 20261208
+    ```
+
+    This writes `name_of_buildstock_crop_n5_seed20261208.csv` next to the input, and a record file `..._seed20261208.record.json` with the seed, N, the commit of the script, and the model count of each range and each value. Only the two columns change. The script reads the two files again and compares them before it reports success, and it never overwrites a file. An equal input, seed and N give an equal file.
+
+3. Give the new file as `sample_file` in the run yml, and run with the ComStock commit that has the lookup rows.
+
+What stays as in ComStock: the 8 inputs that depend on the floor area (`window_wall_ratio`, `building_size_lighting_tech` and the 6 `cook_*_counts`) are sampled for the range, so they are equal for all values of one range. In the results, `in.sqft` is the drawn floor area, and `in.window_to_wall_ratio_category` shows the drawn ratio and not the range.
+
 ### Tests
 The tests of the CROP scripts need only `pytest`, not buildstockbatch or AWS access. From the repository root:
 
