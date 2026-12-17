@@ -1,4 +1,4 @@
-# CROP test run on Kestrel, 1 of 3: the 9 models of the local model test, baseline only.
+# CROP test run on Kestrel, 1 of 3: the 9 models of samples/crop-custom-sample-test.csv, baseline only.
 # Purpose: the check of a custom sample by buildstockbatch (drawn floor area and window-to-wall
 # ratio values), and the first run of this commit and its image on Kestrel. It is also the test
 # of the setup of the CROP project on Kestrel: run it before every other run.

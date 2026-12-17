@@ -1,9 +1,8 @@
 # buildstockbatch configuration of the local test of the CROP custom sample: 9 models whose floor
 # area and window-to-wall ratio are drawn values and not range names (see "CROP custom sample" in
-# sampling/README.md). The test in the README runs the models with sampling/run_local_models.py,
-# which needs no buildstockbatch. On a computer where buildstock_local runs, use this file from
-# this folder with `buildstock_local crop-custom-sample-test.yml`, then check the results with
-# sampling/check_drawn_values.py.
+# sampling/README.md). For a computer where buildstock_local runs: use this file from this folder
+# with `buildstock_local crop-custom-sample-test.yml`, then check the results with
+# sampling/check_drawn_values.py. This configuration has not run yet.
 schema_version: '0.3'
 buildstock_directory: ../
 project_directory: national
@@ -28,8 +27,6 @@ workflow_generator:
     - measure_dir_name: SimulationOutputReport
     - measure_dir_name: comstock_sensitivity_reports
     - measure_dir_name: qoi_report
-      arguments:
-        run_qaqc: false
     - measure_dir_name: simulation_settings_check
       arguments:
         run_sim_settings_checks: true

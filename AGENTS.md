@@ -56,8 +56,6 @@ pytest test/test_allocation.py::test_name        # single test
 pytest sampling/tests        # CROP custom sample scripts; needs only pytest (no buildstockbatch, no AWS)
 ```
 `sampling/tsv_sampling.py` itself imports buildstockbatch and has no tests. `sampling/README.md` gives its commands.
-`sampling/run_local_models.py` builds and simulates the models of a small sample with the OpenStudio CLI and
-the gems of `.custom_gems`, without buildstockbatch (commands in `sampling/README.md`, about 2 minutes per model or more).
 `sampling/subset_sample.py` takes a small part of a sample for a test run and checks it as buildstockbatch checks a sample.
 
 ### Documentation
