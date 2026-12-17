@@ -1,6 +1,6 @@
-\begin{center}
+\begingroup
 \scriptsize
-\begin{longtable}{|p{1.7in}|p{1.6in}|p{0.9in}|p{0.7in}|p{0.75in}|p{0.55in}|}
+\begin{longtable}{|p{2.0in}|p{2.3in}|p{1.2in}|p{0.8in}|p{0.9in}|p{0.75in}|}
 \caption[Service Water Heating Draws by Space Type]{Service water heating draws by space type: the stock record each space type resolves to, and the building-type overrides the ComStock building type definitions apply on top of it. Peak flow is gal/h per ft\textsuperscript{2} of the space's floor area. ``Shared'' draws are served by the building water heater, ``One Per Space'' draws by a point-of-use heater in the space, and ``Dishwasher Booster'' draws by the 180\textdegree F booster loop.} \\ \hline
 \label{tab:swh_flow_rates}
 \textbf{Space Type} & \textbf{Record} & \textbf{Equipment} & \textbf{Peak Flow (gal/h-ft\textsuperscript{2})} & \textbf{Loop} & \textbf{Mixed Temp. (\textdegree F)} \\ \hline
@@ -52,4 +52,4 @@ retail & stock (StripMall Strip mall - type 1) & general & -- & One Per Space & 
 retail - mass merchandising & stock (StripMall Strip mall - type 1) & general & -- & One Per Space & 110 \\ \hline
  & Retail Standalone override & general & 0.00088 & Shared & 140 \\ \hline
 \end{longtable}
-\end{center}
+\endgroup

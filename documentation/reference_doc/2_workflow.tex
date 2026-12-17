@@ -6,14 +6,12 @@ At the heart of ComStock are the approximately 350,000 building energy models (B
 
 Creating and running the 350,000 BEMs that lie at the heart of ComStock---and then sharing the results---requires significant infrastructure. The workflow that defines, executes, and post-processes these BEMs is shown in Figure \ref{fig:comstock_workflow}. The remainder of this section contains an abridged discussion of the elements of this workflow and their role in creating the ComStock BEMs and the results data set. Each aspect of the workflow is revisited in detail in Section 4 as modeling assumptions and algorithms are discussed.
 
-\begin{figure}[h!]
+\begin{figure}
   \centering
-  \includegraphics[width=\textwidth]{figures/comstock_workflow.png}
+  \includegraphics[width=0.7\textwidth]{figures/comstock_workflow.png}
   \caption[Flowchart of the ComStock workflow]{Flowchart of the ComStock workflow.}
   \label{fig:comstock_workflow}
 \end{figure}
-
-\pagebreak
 
 ComStock accomplishes its goal of accurately representing the U.S. building stock through a three-part workflow process: \begin{enumerate}
     \item ComStock creates samples that represent the U.S. commercial building stock.
@@ -63,7 +61,7 @@ Results for a ComStock project are relative to a fixed point in the lifespan of 
 \section{BuildStockBatch}
 \label{sec:buildstockbatch}
 
-BuildStockBatch is a software library that executes ComStock and ResStock projects. ResStock is a residential building sector model and shares many workflow components with ComStock.  BuildStockBatch is typically used by NREL researchers on NREL's high-performance computing system, Eagle. However, the ResStock team has developed and demonstrated an Amazon Web Services (AWS)-based workflow that can be used by entities without access to the U.S. Department of Energy's (DOE's) high-performance computing system. BuildStockBatch can run up to tens of millions of simulations for a given ComStock (or ResStock) project. Although the number of simulations in these projects can vary greatly, BuildStockBatch scales by distributing simulations across a number of servers. The number of servers increases in proportion to the number of simulations, ranging from a few servers to hundreds of servers. After each server completes its requested simulations, it pushes the results to a remote file-system-based database.
+BuildStockBatch is a software library that executes ComStock and ResStock projects. ResStock is a residential building sector model and shares many workflow components with ComStock.  BuildStockBatch is typically used by NLR researchers on NLR's high-performance computing system, Eagle. However, the ResStock team has developed and demonstrated an Amazon Web Services (AWS)-based workflow that can be used by entities without access to the U.S. Department of Energy's (DOE's) high-performance computing system. BuildStockBatch can run up to tens of millions of simulations for a given ComStock (or ResStock) project. Although the number of simulations in these projects can vary greatly, BuildStockBatch scales by distributing simulations across a number of servers. The number of servers increases in proportion to the number of simulations, ranging from a few servers to hundreds of servers. After each server completes its requested simulations, it pushes the results to a remote file-system-based database.
 
 Currently, BuildStockBatch utilizes an Eagle high-performance computing workflow for ComStock. In the future, ComStock expects to provide a proof-of-concept BuildStockBatch implementation that uses AWS to execute a ComStock simulation. It is not yet clear whether funding will be allocated to support this workflow's use by third-party users, but the AWS-enabled code base will be publicly available when developed.
 

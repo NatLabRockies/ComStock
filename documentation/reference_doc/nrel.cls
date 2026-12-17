@@ -231,6 +231,9 @@
 \setlength\cftbeforesubsecskip{2pt}
 \setlength\cftaftertoctitleskip{-6pt}
 \setlength{\cftbeforetoctitleskip}{-6pt}
+% start the lists of figures and tables at the same height as the table of contents
+\setlength{\cftbeforeloftitleskip}{-6pt}
+\setlength{\cftbeforelottitleskip}{-6pt}
 
 % Rename the title of contents
 \addto{\captionsenglish}{\renewcommand*{\contentsname}{\fontsize{18}{18} Table of Contents}}
@@ -277,6 +280,7 @@
 	}
 
 % Section Headings
+% Only chapters (X) start on a new page; sections (X.X) and below run on.
 \renewcommand{\section}{%
 	\@startsection{section}{1}{\z@}
 	{-3.25ex \@plus -1ex \@minus -.2ex}
@@ -328,8 +332,34 @@
 	labelsep=period,
 	justification=centering,
 	singlelinecheck=true,
-	belowskip=-12pt,
+	belowskip=0pt,
 	aboveskip=12pt}
+
+% -------------------------------------------
+% Figure and table placement
+% -------------------------------------------
+% One placement rule for every float: here if it fits, else the top or bottom of a page,
+% else a float page. Leave the [..] specifier off figures and tables so this applies.
+\def\fps@figure{htbp}
+\def\fps@table{htbp}
+% Let floats share a page with text, and only allow float pages that are mostly full
+\renewcommand{\topfraction}{0.9}
+\renewcommand{\bottomfraction}{0.8}
+\renewcommand{\textfraction}{0.07}
+\renewcommand{\floatpagefraction}{0.8}
+\setcounter{topnumber}{3}
+\setcounter{bottomnumber}{2}
+\setcounter{totalnumber}{5}
+% Same gap between floats and text wherever the float lands
+\setlength{\floatsep}{16pt plus 2pt minus 2pt}
+\setlength{\textfloatsep}{16pt plus 2pt minus 2pt}
+\setlength{\intextsep}{16pt plus 2pt minus 2pt}
+% Same gap above and below tables that run over several pages
+\AtBeginDocument{\@ifpackageloaded{longtable}{\setlength{\LTpre}{12pt}\setlength{\LTpost}{6pt}}{}}
+% Start float pages at the top of the page instead of centering them vertically
+\setlength{\@fptop}{0pt}
+\setlength{\@fpsep}{16pt}
+\setlength{\@fpbot}{0pt plus 1fil}
 
 % number figures and tables continuously across chapters
 \RequirePackage{chngcntr}
@@ -520,7 +550,7 @@
 	\fancypagestyle{nrel}{%
 	\fancyhf{}
 	\renewcommand{\headrulewidth}{0pt}
-	\fancyfoot[C]{\thepage\\\vspace{1em} \fontsize{10pt}{10pt}\sffamily \textcolor{lightgray}{This report is available at no cost from the National Renewable Energy Laboratory (NREL) at \underline{\href{www.nrel.gov/publications}{www.nrel.gov/publications}}}}
+	\fancyfoot[C]{\thepage\\\vspace{1em} \fontsize{10pt}{10pt}\sffamily \textcolor{lightgray}{This report is available at no cost from the National Laboratory of the Rockies (NLR) at \underline{\href{www.nrel.gov/publications}{www.nrel.gov/publications}}}}
 }
 
 
