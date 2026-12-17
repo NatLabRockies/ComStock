@@ -33,13 +33,13 @@
       <filename>measure.rb</filename>
       <filetype>rb</filetype>
       <usage_type>script</usage_type>
-      <checksum>CA275879</checksum>
+      <checksum>60CC75EA</checksum>
     </file>
     <file>
       <filename>README.md</filename>
       <filetype>md</filetype>
       <usage_type>readme</usage_type>
-      <checksum>C34B3DC0</checksum>
+      <checksum>5E83F14E</checksum>
     </file>
     <file>
       <filename>calc_elec_bill.py</filename>
@@ -63675,7 +63675,7 @@
       <filename>utility_bills_test.rb</filename>
       <filetype>rb</filetype>
       <usage_type>test</usage_type>
-      <checksum>E751988A</checksum>
+      <checksum>1557D61C</checksum>
     </file>
   </files>
 </measure>
