@@ -43,7 +43,7 @@ The equipment schedule for elevators is irregular and unpredictable. Therefore, 
 
 From these calculations and assumptions, we derived an elevator schedule for each building type and each day of the week. An example of the elevator schedule for medium offices is shown in Figure~\ref{fig:medium_office_elevator_schedule} for weekdays, Saturdays, and Sundays. On weekdays, the most elevator traffic occurs at the beginning and end of the day, when people are coming in or leaving work for the day. There is also significant traffic during the lunch hour, as some people choose to leave the building for lunch. At all other times during the workday, the elevator load is approximately 40\% of the total load to account for inter-floor traffic and minimal change in the total building occupancy. For some buildings, the occupancy schedules are reduced on Saturdays and include no occupancy on Sundays, which is reflected in the elevator schedule. 
 
-\begin{figure}[ht!]
+\begin{figure}
     \centering 
     \includegraphics[]{figures/medium_office_elevator.png}
     \caption[Medium office elevator schedule]{Elevator fractional load schedule for medium offices on weekdays, Saturdays, and Sundays.}
@@ -51,8 +51,6 @@ From these calculations and assumptions, we derived an elevator schedule for eac
 \end{figure}
 
 The final aspect of modeling elevators is accounting for lighting and fans inside the elevator. Although these are minimal loads compared to the total elevator energy, they are still modeled in ComStock. The elevator lighting and fans are defined in the model by a total power in watts. These wattage values were calculated based on the number of elevators and the subsystem template in the model, thereby ensuring higher efficiencies for newer lighting and ventilation systems. The elevator lighting and fan schedules are assumed to be at full load at all times when the elevator schedule is greater than 0.
-
-\pagebreak
 
 \subsection{Kitchen Equipment}
 \label{sec:kitchen_equipment}
@@ -73,22 +71,22 @@ Kitchens in ComStock models are assigned a quantity of each equipment type. Thes
 
 This workflow also includes modifiers to the equipment counts shown in Table~\ref{tab:kitchen_cook_counts} to scale equipment count for different kitchen sizes. As mentioned previously, it is not expected that equipment scales linearly with kitchen size, but there is little information in the literature to suggest appropriate scaling (\cite{qsr_50pct_svs}). To account for equipment count scaling, we assume most typically-sized kitchens will have the same quantity of equipment. However, especially small and large kitchens will include scaling factors to account for very large changes in kitchen area that would likely correlate to higher/lower meals served. These factors were determined using engineering judgment and are summarized in Figure~\ref{fig:cooking_equipment_count_scaling_factors_by_building_type_and_area}. Additional scaling factors beyond those shown in Figure~\ref{fig:cooking_equipment_count_scaling_factors_by_building_type_and_area} were applied to Quick Service Restaurants and Full Service Restaurants below 10,000 square feet, as the initial scaling factors resulted in unrealistically high EUIs for very small restaurants. The following supplemental scaling factors were applied to equipment counts:
 \begin{itemize}
-\item Full Service Restaurants (all restaurant types): \\
+\item Full Service Restaurants (all restaurant types):
     \begin{itemize}
-    \item Under 5,000 square feet: equipment counts reduced by an additional 50\% \\
-    \item Between 5,000 and 10,000 square feet: equipment counts reduced by an additional 30\% \\
+    \item Under 5,000 square feet: equipment counts reduced by an additional 50\%
+    \item Between 5,000 and 10,000 square feet: equipment counts reduced by an additional 30\%
     \end{itemize}
-\item Quick Service Restaurants (all restaurant types): \\
+\item Quick Service Restaurants (all restaurant types):
     \begin{itemize}
-    \item Under 5,000 square feet: equipment counts reduced by an additional 10\% \\
-    \item Between 5,000 and 10,000 square feet: equipment counts reduced by an additional 50\%. \\
+    \item Under 5,000 square feet: equipment counts reduced by an additional 10\%
+    \item Between 5,000 and 10,000 square feet: equipment counts reduced by an additional 50\%.
     \end{itemize}
 \end{itemize}
 
 In summary, ComStock determines quantity and fuel type of cooking equipment based on sampling our probability distributions. A restaurant type is sampled for each model as per the prevenances shown by building type in Table~\ref{tab:kitchen_cook_counts}. This yields the corresponding equipment counts for the restaurant type shown in Table~\ref{tab:kitchen_cook_counts}, with square footage modifiers applied based on building size and type. Next, the equipment fuel type is sampled as per the prevalence shown in Table~\ref{tab:kitchen_prev_and_power} for each piece of equipment. Combined, this yields quantities of gas and electric cooking equipment for each ComStock sample. Note that kitchen spaces in ComStock additionally include some prevalence of electric load to account for non-major electrical appliances such as microwaves, heating lamps, toasters, coffee machines, electric kettles, etc. Additionally, the current implementation of cooking equipment in ComStock utilizes the same schedule for each equipment type. Future work could include implementing equipment-specific schedules for the various equipment types, which may better represent reality.
 
 
-\begin{figure}[ht!] \centering 
+\begin{figure} \centering 
     \includegraphics[
         page={1},
         %trim={1cm 18.3cm 1cm 1cm}, clip, % L B R T

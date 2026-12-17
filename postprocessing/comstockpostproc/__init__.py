@@ -16,10 +16,19 @@ from .results_dashboard import AthenaRunRef, ResultsDashboard, load_ami, load_cb
 # S3 exports + Athena tables, built only when missing. One call per run in a
 # driver; the timeseries plots, the AMI comparison and the dashboard read them.
 from .athena_tables import prepare_athena_tables, required_geo_exports
+from . import athena_tables  # athena_tables.export_levels checks a driver's export settings
 # The stock allocation (apportionment draw) as a portable file: fingerprint,
 # provenance, the sharing plan a driver follows.
 from . import allocation
 from .utils.hpc import *
+# Drivers end with run_or_submit(main, KESTREL_JOB): main() runs where it is started, except on a Kestrel
+# login node, where the driver is queued as a Slurm job instead (README, "Running on Kestrel").
+from . import kestrel
+from .kestrel import run_or_submit
+# A release's building energy models, from its runs on Kestrel to S3, checked against the published metadata
+# (README, "NREL Staff - Uploading a release's building energy models").
+from . import model_transfer
+from .model_transfer import transfer_models_to_s3
 
 from .__version__ import (
     __author__,

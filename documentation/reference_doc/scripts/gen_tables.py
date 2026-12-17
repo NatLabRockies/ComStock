@@ -151,9 +151,9 @@ for b in BT:
             ]
             flags = ', '.join(x for x in flags if x)
             rows += f"{esc(pretty[b])} & {esc(sub)} & {esc(fam_name(r['applicable_templates']))} & {esc(st)} & {num(v['ratio'], 4)} & {esc(flags)} \\\\ \\hline\n"
-write('space_type_ratios_all.tex', r"""\begin{center}
+write('space_type_ratios_all.tex', r"""\begingroup
 \scriptsize
-\begin{longtable}{|p{1.0in}|p{1.05in}|p{1.1in}|p{1.9in}|p{0.55in}|p{0.95in}|}
+\begin{longtable}{|p{1.15in}|p{1.0in}|p{2.0in}|p{2.2in}|p{0.6in}|p{1.05in}|}
 \caption[Space Type Ratios]{Space type ratios for every ComStock building type, subtype, and template family. Space types are space type names. A building-type-qualified name (``corridor - hospital'') carries its own schedules or loads; an unqualified name shares the stock-wide record for that use. The ``default'' space type absorbs floor area released by the minimum-area constraints, and the ``circulation'' space type is placed as a double-loaded corridor.} \\ \hline
 \label{tab:space_type_ratios_all}
 \textbf{Building Type} & \textbf{Subtype} & \textbf{Templates} & \textbf{Space Type} & \textbf{Fraction of Floor Area} & \textbf{Flags} \\ \hline
@@ -162,7 +162,7 @@ write('space_type_ratios_all.tex', r"""\begin{center}
 \textbf{Building Type} & \textbf{Subtype} & \textbf{Templates} & \textbf{Space Type} & \textbf{Fraction of Floor Area} & \textbf{Flags} \\ \hline
 \endhead
 @ROWS@\end{longtable}
-\end{center}
+\endgroup
 """, rows)
 
 # ---------------------------------------------------------------- space type ratios (example)
@@ -198,7 +198,7 @@ for n in used_list:
     if ov:
         src += '; override ' + esc(', '.join(ov))
     rows += f"{esc(n)} & {num(o19 and o19.get('occupancy_per_area'), 2)} & {num(oref and oref.get('occupancy_per_area'), 2)} & {src} \\\\ \\hline\n"
-write('occupancy_density_all.tex', r"""\begin{center}
+write('occupancy_density_all.tex', r"""\begingroup
 \scriptsize
 \begin{longtable}{|p{2.1in}|p{0.85in}|p{0.85in}|p{2.5in}|}
 \caption[Occupant Density by Space Type]{Occupant density (people per 1,000 ft\textsuperscript{2}) by space type. The 90.1 column applies to the ASHRAE 90.1-2004 and later and DEER 2007 and later templates; the DOE Ref column applies to the DOE Ref and earlier DEER templates. Building-type overrides from the ComStock building type definitions are noted where they apply.} \\ \hline
@@ -209,7 +209,7 @@ write('occupancy_density_all.tex', r"""\begin{center}
 \textbf{Space Type} & \textbf{90.1 Templates} & \textbf{DOE Ref Templates} & \textbf{Source} \\ \hline
 \endhead
 @ROWS@\end{longtable}
-\end{center}
+\endgroup
 """, rows)
 
 # ---------------------------------------------------------------- ventilation rates
@@ -230,7 +230,7 @@ for n in used_list:
     v19 = pick(vent.get(key), 'ComStock 90.1-2019')
     vref = pick(vent.get(key), 'ComStock DOE Ref Pre-1980')
     rows += f"{esc(n)} & {vent_text(v19)} & {vent_text(vref)} & {esc(short_src(v19 and v19.get('source')))} \\\\ \\hline\n"
-write('ventilation_rates.tex', r"""\begin{center}
+write('ventilation_rates.tex', r"""\begingroup
 \scriptsize
 \begin{longtable}{|p{2.1in}|p{1.05in}|p{1.05in}|p{2.1in}|}
 \caption[Design Outdoor Air Rates by Space Type]{Design outdoor air rates by space type, as cfm per person / cfm per ft\textsuperscript{2}. The 90.1 column applies to the ASHRAE 90.1-2004 and later and DEER 2007 and later templates; the DOE Ref column applies to the DOE Ref and earlier DEER templates, which carry the ventilation rates of the reference building models of their era. A space type with zero in both columns receives no outdoor air through its ventilation requirement.} \\ \hline
@@ -241,7 +241,7 @@ write('ventilation_rates.tex', r"""\begin{center}
 \textbf{Space Type} & \textbf{90.1 Templates} & \textbf{DOE Ref Templates} & \textbf{Source} \\ \hline
 \endhead
 @ROWS@\end{longtable}
-\end{center}
+\endgroup
 """, rows)
 
 # ---------------------------------------------------------------- electric equipment power density
@@ -264,7 +264,7 @@ for n in used_list:
         bt = r.get('standards_building_type')
         bt = 'any' if bt is None or bt == '*' else bt
         rows += f"{esc(n) if i == 0 else ''} & {esc(bt)} & {num(r['electric_equipment_per_area'], 2)} & {num(r.get('electric_equipment_fraction_radiant'), 2)} & {num(r.get('electric_equipment_fraction_latent'), 2)} & {num(r.get('electric_equipment_fraction_lost'), 2)} \\\\ \\hline\n"
-write('epds.tex', r"""\begin{center}
+write('epds.tex', r"""\begingroup
 \scriptsize
 \begin{longtable}{|p{2.2in}|p{1.3in}|p{0.7in}|p{0.6in}|p{0.6in}|p{0.6in}|}
 \caption[Electric Equipment Power Density]{Electric equipment power density by space type. Where the source data distinguishes a building type, the row matching the model's primary building type is used; ``any'' rows apply to every building type; a space type with no row for the building type uses the median across the building types that have one. Densities do not vary by template.} \\ \hline
@@ -275,7 +275,7 @@ write('epds.tex', r"""\begin{center}
 \textbf{Space Type} & \textbf{Building Type} & \textbf{EPD (W/ft\textsuperscript{2})} & \textbf{Fraction Radiant} & \textbf{Fraction Latent} & \textbf{Fraction Lost} \\ \hline
 \endhead
 @ROWS@\end{longtable}
-\end{center}
+\endgroup
 """, rows)
 
 # ---------------------------------------------------------------- gas equipment
@@ -290,7 +290,7 @@ for n in used_list:
     matches.sort(key=lambda r: sort_key(r.get('standards_building_type')))
     for i, r in enumerate(matches):
         rows += f"{esc(n) if i == 0 else ''} & {esc(r.get('standards_building_type') or 'any')} & {num(r['gas_equipment_per_area'], 1)} & {num(r.get('gas_equipment_fraction_radiant'), 2)} & {num(r.get('gas_equipment_fraction_latent'), 2)} & {num(r.get('gas_equipment_fraction_lost'), 2)} \\\\ \\hline\n"
-write('gas_equip.tex', r"""\begin{table}[h!]
+write('gas_equip.tex', r"""\begin{table}
 \scriptsize
 \centering
 \caption[Gas Equipment Power Density]{Gas equipment power density (Btu/hr-ft\textsuperscript{2}) by space type. Kitchen (food preparation) values are the placeholder loads that the kitchen equipment measure replaces with counted appliances, as described in Section~\ref{sec:kitchen_equipment}.}
@@ -323,9 +323,9 @@ for n in used_list:
             temp = num(v['mixed_water_temperature_f'], 0) if v.get('mixed_water_temperature_f') else 'as stock'
             rows += f"{esc(n) if first else ''} & {esc(pretty[b])} override & {esc('general' if k == '*' else k)} & {num(v.get('peak_flow_rate_gph_per_floor_area_ft2'), 5)} & {esc(v.get('loop_type') or 'as stock')} & {temp} \\\\ \\hline\n"
             first = False
-write('swh_flow_rates.tex', r"""\begin{center}
+write('swh_flow_rates.tex', r"""\begingroup
 \scriptsize
-\begin{longtable}{|p{1.7in}|p{1.6in}|p{0.9in}|p{0.7in}|p{0.75in}|p{0.55in}|}
+\begin{longtable}{|p{2.0in}|p{2.3in}|p{1.2in}|p{0.8in}|p{0.9in}|p{0.75in}|}
 \caption[Service Water Heating Draws by Space Type]{Service water heating draws by space type: the stock record each space type resolves to, and the building-type overrides the ComStock building type definitions apply on top of it. Peak flow is gal/h per ft\textsuperscript{2} of the space's floor area. ``Shared'' draws are served by the building water heater, ``One Per Space'' draws by a point-of-use heater in the space, and ``Dishwasher Booster'' draws by the 180\textdegree F booster loop.} \\ \hline
 \label{tab:swh_flow_rates}
 \textbf{Space Type} & \textbf{Record} & \textbf{Equipment} & \textbf{Peak Flow (gal/h-ft\textsuperscript{2})} & \textbf{Loop} & \textbf{Mixed Temp. (\textdegree F)} \\ \hline
@@ -334,7 +334,7 @@ write('swh_flow_rates.tex', r"""\begin{center}
 \textbf{Space Type} & \textbf{Record} & \textbf{Equipment} & \textbf{Peak Flow} & \textbf{Loop} & \textbf{Mixed Temp.} \\ \hline
 \endhead
 @ROWS@\end{longtable}
-\end{center}
+\endgroup
 """, rows)
 
 # ---------------------------------------------------------------- thermostat setpoints by space type
@@ -361,9 +361,9 @@ for n in used_list:
         continue
     src = (t.get('source_building_type') or 'curated') + (' (via base type)' if inherited else '')
     rows += f"{esc(n)} & {f2(t['heating_setpoint_c'])} & {d2(t['heating_setback_delta_c'])} & {f2(t['cooling_setpoint_c'])} & {d2(t['cooling_setback_delta_c'])} & {esc(src)} \\\\ \\hline\n"
-write('thermostat_setpoints_space_types.tex', r"""\begin{center}
+write('thermostat_setpoints_space_types.tex', r"""\begingroup
 \scriptsize
-\begin{longtable}{|p{2.2in}|p{0.7in}|p{0.7in}|p{0.7in}|p{0.7in}|p{1.2in}|}
+\begin{longtable}{|p{2.6in}|p{0.9in}|p{0.9in}|p{0.9in}|p{0.9in}|p{1.8in}|}
 \caption[Stock Thermostat Setpoints by Space Type]{Stock thermostat setpoints and unoccupied setback deltas by space type (\textdegree F). These are the values a space type carries before any sampled setpoint or setback is applied; a setback delta of zero means the space type holds its setpoint around the clock and never receives a sampled setback. The source column names the building type whose prototype thermostat schedules the record was derived from.} \\ \hline
 \label{tab:thermostat_setpoints_space_types}
 \textbf{Space Type} & \textbf{Heating Setpoint} & \textbf{Heating Setback Delta} & \textbf{Cooling Setpoint} & \textbf{Cooling Setback Delta} & \textbf{Source} \\ \hline
@@ -372,7 +372,7 @@ write('thermostat_setpoints_space_types.tex', r"""\begin{center}
 \textbf{Space Type} & \textbf{Heating Setpoint} & \textbf{Heating Setback Delta} & \textbf{Cooling Setpoint} & \textbf{Cooling Setback Delta} & \textbf{Source} \\ \hline
 \endhead
 @ROWS@\end{longtable}
-\end{center}
+\endgroup
 """, rows)
 
 # ---------------------------------------------------------------- exhaust
@@ -389,7 +389,7 @@ for n in used_list:
     rate = num(ex['exhaust_per_area'], 2) if ex else '--'
     src = esc(js(ex.get('building_type')) + ' ' + js(ex.get('space_type'))) if ex else '--'
     rows += f"{esc(n)} & {rate} & {src} & {esc(', '.join(ov) or '--')} \\\\ \\hline\n"
-write('exhaust_rates.tex', r"""\begin{table}[h!]
+write('exhaust_rates.tex', r"""\begin{table}
 \scriptsize
 \centering
 \caption[Zone Exhaust Rates by Space Type]{Zone exhaust rates (cfm per ft\textsuperscript{2} of space floor area) by space type, the prototype record each rate was carried over from, and the building-type overrides applied by the ComStock building type definitions. Kitchen exhaust draws half of its makeup air from the adjacent dining space.}
@@ -444,9 +444,9 @@ for n in used_list:
     else:
         occ_txt = 'none (unoccupied)'
     rows += f"{esc(n)} & {esc(occ_txt)} & {esc(der(L.get(s.get('interior_lighting_schedule'))))} & {esc(der(E.get(s.get('electric_equipment_schedule'))))} & {esc(der(Gs.get(s.get('gas_equipment_schedule'))))} & {esc(der(H.get(s.get('hot_water_equipment_schedule'))))} \\\\ \\hline\n"
-write('parametric_schedule_sets.tex', r"""\begin{center}
+write('parametric_schedule_sets.tex', r"""\begingroup
 \scriptsize
-\begin{longtable}{|p{1.5in}|p{1.6in}|p{0.95in}|p{0.95in}|p{0.8in}|p{0.8in}|}
+\begin{longtable}{|p{1.9in}|p{2.0in}|p{1.1in}|p{1.15in}|p{0.9in}|p{0.9in}|}
 \caption[Parametric Schedule Sets by Space Type]{Parametric schedule sets by space type. Occupancy lists the standalone start and end hour, the base and peak fractions, the number of control points, and the provenance of the fitted profile. Each load column lists the derivation type, the base and peak fractions, and the response parameter (r) where the derivation uses one.} \\ \hline
 \label{tab:parametric_schedule_sets}
 \textbf{Space Type} & \textbf{Occupancy} & \textbf{Lighting} & \textbf{Electric Equipment} & \textbf{Gas Equipment} & \textbf{Hot Water} \\ \hline
@@ -455,7 +455,7 @@ write('parametric_schedule_sets.tex', r"""\begin{center}
 \textbf{Space Type} & \textbf{Occupancy} & \textbf{Lighting} & \textbf{Electric Equipment} & \textbf{Gas Equipment} & \textbf{Hot Water} \\ \hline
 \endhead
 @ROWS@\end{longtable}
-\end{center}
+\endgroup
 """, rows)
 
 # ---------------------------------------------------------------- kitchen floor area
@@ -465,7 +465,7 @@ for b in BT:
     for st, v in r['space_types'].items():
         if st.startswith('food preparation'):
             rows += f"{esc(pretty[b])} & {esc(st)} & {num(100 * v['ratio'], 1)}\\% \\\\ \\hline\n"
-write('kitchen_floor_area.tex', r"""\begin{table}[h!]
+write('kitchen_floor_area.tex', r"""\begin{table}
 \small
 \centering
 \caption[Kitchen Space Type Percentage of Total Floor Area]{Kitchen (food preparation) space type percentage of total floor area}

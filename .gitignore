@@ -38,6 +38,7 @@ postprocessing/compare_runs.py
 postprocessing/compare_runs_mixed.py
 postprocessing/compare_upgrades.py
 postprocessing/results_dashboard_from_athena.py
+postprocessing/transfer_model_files_to_s3.py
 # Dashboard test drivers: runnable copies of the templates, one per run type.
 postprocessing/*_dbtest*.py
 postprocessing/*_test_dashboard.py

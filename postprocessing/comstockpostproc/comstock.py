@@ -38,6 +38,7 @@ from comstockpostproc.comstock_apportionment import Apportion
 from comstockpostproc.eia import EIA
 from comstockpostproc.gas_correction_model import GasCorrectionModelMixin
 from comstockpostproc.naming_mixin import NamingMixin
+from comstockpostproc import parallel
 from comstockpostproc.s3_utilities_mixin import S3UtilitiesMixin, write_geo_data
 from comstockpostproc.units_mixin import UnitsMixin
 from comstockpostproc import allocation
@@ -48,6 +49,11 @@ logger.setLevel(logging.INFO)
 
 COLUMN_DEFINITION_FILE_NAME = 'comstock_column_definitions.csv'
 ENUM_DEFINITION_FILE_NAME = 'comstock_enumeration_definitions.csv'
+UPGRADE_DEFINITION_FILE_NAME = 'comstock_upgrade_definitions.csv'
+# Cap on joblib workers for file writes. Each worker receives a pickled copy of a
+# collected DataFrame, so the memory cost scales with worker count while the writes
+# themselves are IO bound.
+MAX_WRITE_WORKERS = 4
 CURRENT_DIR = os.path.dirname(os.path.abspath(__file__))
 RESOURCE_DIR = os.path.join(CURRENT_DIR, 'resources')
 
@@ -69,7 +75,7 @@ class ComStock(NamingMixin, UnitsMixin, GasCorrectionModelMixin, S3UtilitiesMixi
     def __init__(self, s3_base_dir, comstock_run_name, comstock_run_version, comstock_year, athena_table_name,
         truth_data_version, buildstock_csv_name = 'buildstock.csv', acceptable_failure_percentage=0.01, drop_failed_runs=True,
         color_hex=NamingMixin.COLOR_COMSTOCK_BEFORE, weighted_energy_units='tbtu', weighted_demand_units='gw', weighted_ghg_units='co2e_mmt', weighted_utility_units='billion_usd', skip_missing_columns=False,
-        reload_from_cache=False, make_comparison_plots=True, make_timeseries_plots=True, include_upgrades=True, upgrade_ids_to_skip=[], timeseries_locations_to_plot={}, upgrade_ids_for_comparison={}, rename_upgrades=False, output_dir=None, aws_profile_name=None):
+        reload_from_cache=False, make_comparison_plots=True, make_timeseries_plots=True, include_upgrades=True, upgrade_ids_to_skip=[], timeseries_locations_to_plot={}, upgrade_ids_for_comparison={}, rename_upgrades=False, upgrade_aliases=False, output_dir=None, aws_profile_name=None):
         """
         A class to load and transform ComStock data for export, analysis, and comparison.
         Args:
@@ -103,6 +109,10 @@ class ComStock(NamingMixin, UnitsMixin, GasCorrectionModelMixin, S3UtilitiesMixi
         self.hvac_metadata_file_name = 'hvac_metadata.csv'
         self.rename_upgrades = rename_upgrades
         self.rename_upgrades_file_name = 'rename_upgrades.json'
+        # True: figures use each upgrade's short plot_alias from resources/comstock_upgrade_definitions.csv instead of
+        # its publication name, in their labels and in the measure comparison's upNN_<name> folders. Only the plotting
+        # frame and the timeseries name map change; exported and cached files keep the publication name.
+        self.upgrade_aliases = upgrade_aliases
         self.athena_table_name = athena_table_name
         self.data = None
         self.fkt = None  # TODO verify that we should initialize this?
@@ -129,13 +139,17 @@ class ComStock(NamingMixin, UnitsMixin, GasCorrectionModelMixin, S3UtilitiesMixi
         self.weighted_ghg_units = weighted_ghg_units
         self.weighted_utility_units = weighted_utility_units
         self.skip_missing_columns = skip_missing_columns
+        # False: the baseline only. Measure results already in the run's data folder (from an earlier pass with
+        # measures) are neither downloaded, loaded nor reloaded from cache; see skips_upgrade.
         self.include_upgrades = include_upgrades
-        self.upgrade_ids_to_skip = upgrade_ids_to_skip
+        # Accept ints, numpy ints or zero-padded strings ('01'); every comparison below uses ints
+        self.upgrade_ids_to_skip = [int(u) for u in (upgrade_ids_to_skip or [])]
         self.upgrade_ids_for_comparison = upgrade_ids_for_comparison
         self.upgrade_ids_to_process = []
         self.timeseries_locations_to_plot = timeseries_locations_to_plot
         self.unweighted_weighted_map = {}
         self.cached_parquet = [] # List of parquet files to reload and export
+        self.base_agg_cache = {} # Baseline aggregates keyed by aggregation level, reused across upgrades
         # TODO our current credential setup aren't playing well with this approach but does with the s3 ServiceResource
         # We are currently unable to list the HeadObject for automatically uploaded data
         # Consider migrating all usage to s3 ServiceResource instead.
@@ -174,15 +188,23 @@ class ComStock(NamingMixin, UnitsMixin, GasCorrectionModelMixin, S3UtilitiesMixi
         self.download_data()
 
         # Get upgrades to process based on available results parquet files
-        results_paths = glob.glob(os.path.join(self.data_dir, 'results_up*.parquet'))
-        results_paths.sort()
-        for results_path in results_paths:
-            upgrade_id = np.int64(os.path.basename(results_path).replace('results_up', '').replace('.parquet', ''))
-            if upgrade_id in self.upgrade_ids_to_skip:
-                continue
-            self.upgrade_ids_to_process.append(upgrade_id)
+        self.upgrade_ids_to_process, left_out = self.results_upgrade_ids()
+        if left_out:
+            logger.info(f'Leaving out upgrade(s) {[int(u) for u in left_out]} found in {self.data_dir} '
+                        f'(upgrade_ids_to_skip={self.upgrade_ids_to_skip}, include_upgrades={self.include_upgrades})')
+
+        # Upgrades with no measure id, reported now rather than after the processing: in.upgrade_measure_id is added
+        # at the end of the load. A rename map changes the names after this point, so that case is left to the end.
+        if self.include_upgrades and not self.rename_upgrades:
+            self.check_upgrade_measure_ids()
 
         pl.enable_string_cache()
+        # reload_from_cache: True reloads the cached simulation outputs (raises when there are none),
+        # False rebuilds them from the results files, 'auto' reloads when they can stand in for the
+        # results files (simulation_outputs_cache) and rebuilds otherwise.
+        if reload_from_cache == 'auto':
+            reload_from_cache, why = self.simulation_outputs_cache()
+            logger.info(f'{self.dataset_name}: cached simulation outputs {why}')
         if reload_from_cache:
             pqt_glob = f'{self.output_dir["fs_path"]}/cached_simulation_outputs/**/cached_simulation_outputs_upgrade*.parquet'
             upgrade_pqts = []
@@ -197,7 +219,7 @@ class ComStock(NamingMixin, UnitsMixin, GasCorrectionModelMixin, S3UtilitiesMixi
                 for file_path in upgrade_pqts:
                     bn = os.path.basename(file_path)
                     up_id = int(bn.replace('cached_simulation_outputs_upgrade', '').replace('.parquet', ''))
-                    if up_id in self.upgrade_ids_to_skip:
+                    if self.skips_upgrade(up_id):
                         logger.info(f'Skipping reload for upgrade {up_id}')
                         continue
                     logger.info(f'Reloading data from: {file_path}')
@@ -216,76 +238,88 @@ class ComStock(NamingMixin, UnitsMixin, GasCorrectionModelMixin, S3UtilitiesMixi
                         })
         else:
 
-            # Get upgrades to process based on available results parquet files
-            upgrade_ids = []
-            results_paths = glob.glob(os.path.join(self.data_dir, 'results_up*.parquet'))
-            results_paths.sort()
-            for results_path in results_paths:
-                upgrade_id = np.int64(os.path.basename(results_path).replace('results_up', '').replace('.parquet', ''))
+            # The upgrades found above: results files on disk, less the ones this run leaves out
+            upgrade_ids = list(self.upgrade_ids_to_process)
 
-                # Skip specified upgrades
-                if upgrade_id in self.upgrade_ids_to_skip:
-                    logger.info(f'Skipping upgrade {upgrade_id}')
-                    continue
-
-                upgrade_ids.append(upgrade_id)
-
-            # Import columns from buildstock, results.csv, and other files
-            up_lazyframes = []
+            # Import columns from buildstock, results.csv, and other files: one cache file per upgrade,
+            # built in worker processes when the machine has room for them (comstockpostproc.parallel)
             upgrade_ids.sort()
-            for upgrade_id in upgrade_ids:
-                self.data = None
-                self.load_data(upgrade_id, acceptable_failure_percentage, drop_failed_runs)
-                self.add_buildstock_csv_columns()
-                self.data = self.downselect_imported_columns(self.data)
-                self.rename_columns_and_convert_units()
-                self.set_column_data_types()
-                self.fix_supermarket_building_type_name()
-                self.remove_unused_as_simulated_geog_cols()
-                # Calculate/generate columns based on imported columns
-                # self.add_aeo_nems_building_type_column()  # TODO POLARS figure out apply function
-                self.add_missing_energy_columns()
-                self.add_enduse_total_energy_columns()
-                self.add_energy_intensity_columns()
-                self.add_load_intensity_columns()
-                self.add_normalized_qoi_columns()
-                self.add_peak_intensity_columns()
-                self.add_vintage_column()
-                self.add_dataset_column()
-                self.add_state_id_column()
-                # self.add_upgrade_building_id_column()  # TODO POLARS figure out apply function
-                self.add_hvac_metadata()
-                self.add_building_type_group()
-                self.add_enduse_fuel_group_columns()
-                self.add_enduse_group_columns()
-                self.add_addressable_segments_columns()
-                self.combine_emissions_cols()
-                self.add_emissions_intensity_columns()
-                self.add_criteria_pollutant_emissions_intensity_columns()
-                self.get_comstock_unscaled_monthly_energy_consumption()
-                self.add_unweighted_savings_columns()
-                # Downselect the self.data to just the upgrade
-                self.data = self.data.filter(pl.col(self.UPGRADE_ID) == upgrade_id)
-                # self._sightGlass_metadata_check(self.data)
-                # Write self.data to parquet file, hive partition on upgrade to make later processing faster
-                file_name = f'cached_simulation_outputs_upgrade{upgrade_id}.parquet'
-                upgrade_dir = f'{self.output_dir["fs_path"]}/cached_simulation_outputs/upgrade={upgrade_id}'
-                if isinstance(self.output_dir['fs'], s3fs.S3FileSystem):
-                    upgrade_dir = f's3://{upgrade_dir}'
-                else:
-                    os.makedirs(upgrade_dir, exist_ok=True)
-                file_path = f'{upgrade_dir}/{file_name}'
+            # With an athena_table_name the step also queries the run's monthly energy through
+            # self.athena_client and keeps it in self.monthly_data, so it stays in this process.
+            built = parallel.run_per_upgrade(
+                self, '_cache_simulation_outputs_for_upgrade',
+                [(u, dict(acceptable_failure_percentage=acceptable_failure_percentage,
+                          drop_failed_runs=drop_failed_runs)) for u in upgrade_ids],
+                label='simulation outputs', in_process=self.athena_table_name is not None)
+            up_lazyframes = []
+            for upgrade_id, (file_path, umap) in built.items():
+                # The savings columns each upgrade's step named; the same for every upgrade
+                if umap is not self.unweighted_weighted_map:
+                    self.unweighted_weighted_map.update(umap)
                 self.cached_parquet.append((upgrade_id, file_path)) #cached_parquet is a list of parquets used to export and reload
-                logger.info(f'Caching to: {file_path}')
-                self.data = self.data.select(self.reorder_columns(self.data.columns))
-                self.data = self.data.drop('upgrade')  # upgrade column will be read from hive partition dir name
-                with self.output_dir['fs'].open(file_path, "wb") as f:
-                    self.data.write_parquet(f, use_pyarrow=True, pyarrow_options={"use_dictionary": False})
                 up_lazyframes.append(file_path)
 
             # Create a single LazyFrame that includes all upgrades
             self.data = pl.scan_parquet(up_lazyframes, hive_partitioning=True, storage_options=self.output_dir['storage_options'])
             self._aggregate_failure_summaries()
+
+        # The measure id each upgrade keeps across releases, from its publication name
+        self.add_upgrade_measure_id_column()
+        if self.upgrade_aliases:
+            self.check_upgrade_aliases()
+
+    def _cache_simulation_outputs_for_upgrade(self, upgrade_id, acceptable_failure_percentage=0.01,
+                                              drop_failed_runs=True):
+        """Load, transform and cache one upgrade's results (with its baseline, which the savings
+        columns need); returns the cached file's path. Runs in a worker process or in this one."""
+        self.data = None
+        self.load_data(upgrade_id, acceptable_failure_percentage, drop_failed_runs)
+        self.add_buildstock_csv_columns()
+        self.data = self.downselect_imported_columns(self.data)
+        self.rename_columns_and_convert_units()
+        self.set_column_data_types()
+        self.fix_supermarket_building_type_name()
+        self.remove_unused_as_simulated_geog_cols()
+        # Calculate/generate columns based on imported columns
+        # self.add_aeo_nems_building_type_column()  # TODO POLARS figure out apply function
+        self.add_missing_energy_columns()
+        self.add_enduse_total_energy_columns()
+        self.add_energy_intensity_columns()
+        self.add_load_intensity_columns()
+        self.add_normalized_qoi_columns()
+        self.add_peak_intensity_columns()
+        self.add_vintage_column()
+        self.add_dataset_column()
+        self.add_state_id_column()
+        # self.add_upgrade_building_id_column()  # TODO POLARS figure out apply function
+        self.add_hvac_metadata()
+        self.add_building_type_group()
+        self.add_enduse_fuel_group_columns()
+        self.add_enduse_group_columns()
+        self.add_addressable_segments_columns()
+        self.combine_emissions_cols()
+        self.add_emissions_intensity_columns()
+        self.add_criteria_pollutant_emissions_intensity_columns()
+        self.get_comstock_unscaled_monthly_energy_consumption()
+        self.add_unweighted_savings_columns()
+        # Downselect the self.data to just the upgrade
+        self.data = self.data.filter(pl.col(self.UPGRADE_ID) == upgrade_id)
+        # self._sightGlass_metadata_check(self.data)
+        # Write self.data to parquet file, hive partition on upgrade to make later processing faster
+        file_name = f'cached_simulation_outputs_upgrade{upgrade_id}.parquet'
+        upgrade_dir = f'{self.output_dir["fs_path"]}/cached_simulation_outputs/upgrade={upgrade_id}'
+        if isinstance(self.output_dir['fs'], s3fs.S3FileSystem):
+            upgrade_dir = f's3://{upgrade_dir}'
+        else:
+            os.makedirs(upgrade_dir, exist_ok=True)
+        file_path = f'{upgrade_dir}/{file_name}'
+        logger.info(f'Caching to: {file_path}')
+        self.data = self.data.select(self.reorder_columns(self.data.columns))
+        self.data = self.data.drop('upgrade')  # upgrade column will be read from hive partition dir name
+        with self.output_dir['fs'].open(file_path, "wb") as f:
+            self.data.write_parquet(f, use_pyarrow=True, pyarrow_options={"use_dictionary": False})
+        self.data = None  # the caller scans every upgrade's file
+        return file_path
 
     def _aggregate_failure_summaries(self):
         # Aggregate and deduplicate lines from all failure_summary_*.csv files, then remove them
@@ -376,7 +410,7 @@ class ComStock(NamingMixin, UnitsMixin, GasCorrectionModelMixin, S3UtilitiesMixi
                     m = re.search('results_up(.*).parquet', obj_name)
                     if not m:
                         continue
-                    upgrade_id = m.group(1)
+                    upgrade_id = int(m.group(1))  # file names are zero-padded ('results_up01.parquet')
                     if upgrade_id in self.upgrade_ids_to_skip:
                         logger.info(f'Skipping data download for upgrade {upgrade_id}')
                         continue
@@ -652,12 +686,15 @@ class ComStock(NamingMixin, UnitsMixin, GasCorrectionModelMixin, S3UtilitiesMixi
             if upgrade_id == 0:
                 up_res = up_res.with_columns([pl.lit(self.BASE_NAME).alias('apply_upgrade.upgrade_name')])
                 a_up_col = 'apply_upgrade.applicable'
-                if up_res[a_up_col].dtype == pl.Boolean:
-                    up_res = up_res.with_columns([pl.lit(True).alias(a_up_col)])
-                    logger.debug('Adding apply_upgrade.applicable to baseline as Boolean')
-                elif up_res[a_up_col].dtype == pl.Utf8:
+                if a_up_col in up_res.columns and up_res[a_up_col].dtype == pl.Utf8:
                     up_res = up_res.with_columns([pl.lit('True').alias(a_up_col)])
                     logger.debug('Adding apply_upgrade.applicable to baseline as String')
+                else:
+                    # Boolean, or a Null-typed column: buildstockbatch writes no applicability for
+                    # the baseline, and every baseline row is applicable by definition. Without this
+                    # branch the nulls were filled with False below.
+                    up_res = up_res.with_columns([pl.lit(True).alias(a_up_col)])
+                    logger.debug('Adding apply_upgrade.applicable to baseline as Boolean')
 
             # Fill Nulls in measure-within-upgrade applicability columns with False
             for c, dt in up_res.schema.items():
@@ -702,7 +739,9 @@ class ComStock(NamingMixin, UnitsMixin, GasCorrectionModelMixin, S3UtilitiesMixi
 
                 # Add building IDs that are missing to the list of "failed" buildings
                 assert type(up_res) is pl.DataFrame
-                missing_ids = [id for id in buildstock['sample_building_id'] if id not in up_res.get_column("building_id").to_list()]
+                # A set: rebuilding the id list for every buildstock row made this O(n^2), hours on a 100k run
+                result_ids = set(up_res.get_column("building_id").to_list())
+                missing_ids = [id for id in buildstock['sample_building_id'] if id not in result_ids]
                 base_failed_ids.update(missing_ids)
 
             # Determine the verified success/failure/NA status
@@ -1189,7 +1228,9 @@ class ComStock(NamingMixin, UnitsMixin, GasCorrectionModelMixin, S3UtilitiesMixi
         # Read the buildstock.csv and join columns onto annual results by building ID
         file_path = os.path.join(self.truth_data_dir, self.ejscreen_file_name)
         ejscreen = pl.scan_csv(file_path).select(col_def_names)
-        ejscreen = ejscreen.with_columns([pl.col(tract_col).cast(pl.Utf8)])
+        # The 11-digit tract ID is inferred as an integer, which drops the leading zero of
+        # state FIPS codes 01-09 (AL, AK, AZ, AR, CA, CO, CT); pad it back before slicing.
+        ejscreen = ejscreen.with_columns([pl.col(tract_col).cast(pl.Utf8).str.zfill(11)])
 
         # Convert EJSCREEN census tract ID to gisjoin format
         ejscreen = ejscreen.with_columns((
@@ -1236,7 +1277,8 @@ class ComStock(NamingMixin, UnitsMixin, GasCorrectionModelMixin, S3UtilitiesMixi
         # Read the buildstock.csv and join columns onto annual results by building ID
         file_path = os.path.join(self.truth_data_dir, self.cejst_file_name)
         cejst = pl.scan_csv(file_path).select(col_def_names)
-        cejst = cejst.with_columns([pl.col(tract_col).cast(pl.Utf8)])
+        # Same leading-zero problem as EJSCREEN: pad the tract ID back to 11 digits.
+        cejst = cejst.with_columns([pl.col(tract_col).cast(pl.Utf8).str.zfill(11)])
 
         # Convert CEJST census tract ID to gisjoin format
         cejst = cejst.with_columns((
@@ -1253,8 +1295,9 @@ class ComStock(NamingMixin, UnitsMixin, GasCorrectionModelMixin, S3UtilitiesMixi
         # Merge in the CEJST columns
         input_lf = input_lf.join(cejst, on=self.TRACT_ID, how='left')
 
-	    # Fill nulls in CEJST data with False (assume NOT disadvantaged)
-        input_lf = input_lf.with_columns(pl.col(self.TRACT_ID).fill_null(False))
+        # Tracts without a CEJST match (for example 2020-vintage tract IDs that are absent from
+        # the 2010-based CEJST file) are left null rather than assumed not disadvantaged.
+        # (The previous fill targeted the tract-ID column and had no effect.)
 
         assert isinstance(input_lf, pl.LazyFrame)
 
@@ -1586,6 +1629,7 @@ class ComStock(NamingMixin, UnitsMixin, GasCorrectionModelMixin, S3UtilitiesMixi
         expected_missing = (
             self.COLS_GEOG
             + self.COLS_UTIL_BILL_RESULTS
+            + self.UTIL_ELEC_BILL_LABEL + [self.UTIL_BILL_EIA_ID]  # kept at tract level only
         )
         for export_col_name, export_col_units in export_cols.iter_rows():
             expected_unitless_cols = [self.FLR_AREA, self.col_name_to_weighted(self.FLR_AREA)]
@@ -1615,6 +1659,68 @@ class ComStock(NamingMixin, UnitsMixin, GasCorrectionModelMixin, S3UtilitiesMixi
 
         return cols_to_keep
 
+
+    def cast_columns_to_definitions(self, input_lf):
+        """Cast exported columns to the data_type declared in the column definitions.
+
+        Parquet otherwise takes whatever type the data happens to infer: a baseline-only export
+        writes all-zero float columns as integers, measure arguments arrive as strings, and types
+        drift between releases. Columns without a definition, or with a blank data_type, are left
+        as they are, and columns defined as boolean are not cast.
+
+        Only conversions that keep every value are made:
+        - integer to float, categorical to text, and text to a number. Text casts are strict, so
+          text that is not a number fails the export instead of becoming a silent null.
+        - float to integer, for whole numbers only. polars drops decimals even in a strict cast
+          (2.5 becomes 2), so a value with decimals is turned into NaN first and the strict cast
+          then fails the export when it is written; the polars error names the column and shows
+          the value as NaN.
+        A number or a true/false value is never turned into text (2.0 would be written as '2.0',
+        and an ID would lose its leading zeros), and a true/false value is never turned into a
+        number: such columns raise a TypeError before anything is cast, so the definitions or the
+        data get fixed instead.
+        """
+        type_map = {'float': pl.Float64, 'integer': pl.Int64, 'string': pl.Utf8, 'boolean': pl.Boolean}
+        col_defs = pl.read_csv(os.path.join(RESOURCE_DIR, COLUMN_DEFINITION_FILE_NAME))
+        def_types = {}
+        for name, dtype in col_defs.select(['new_col_name', 'data_type']).iter_rows():
+            if name is None or dtype not in type_map:
+                continue
+            def_types[name] = type_map[dtype]
+
+        casts = []
+        kinds = {}  # 'Int64 to Float64' -> number of columns, for the log
+        refused = []
+        for col, current in input_lf.collect_schema().items():
+            target = def_types.get(col.split('..')[0], def_types.get(col))
+            if target is None or current == target:
+                continue
+            if target == pl.Boolean:
+                # No exported column needs this today; a string-to-boolean mapping is a judgment call
+                logger.warning(f'Not casting {col} from {current} to Boolean; update the column definitions or the data')
+                continue
+            if current == pl.Boolean or (current.is_numeric() and target == pl.Utf8):
+                refused.append(f'{col} ({current} to {target})')
+                continue
+            expr = pl.col(col)
+            if current in (pl.Categorical, pl.Enum) or isinstance(current, (pl.Categorical, pl.Enum)):
+                expr = expr.cast(pl.Utf8)
+            if current.is_float() and target.is_integer():
+                expr = pl.when(expr.is_null() | (expr == expr.round(0))).then(expr).otherwise(float('nan'))
+            casts.append(expr.cast(target, strict=True).alias(col))
+            kind = f'{current} to {target}'
+            kinds[kind] = kinds.get(kind, 0) + 1
+            logger.debug(f'Casting {col} from {current} to {target} per {COLUMN_DEFINITION_FILE_NAME}')
+
+        if refused:
+            raise TypeError(f'Not casting these exported columns to the types in {COLUMN_DEFINITION_FILE_NAME}, '
+                            f'because their values would change; fix the definitions or the data: {", ".join(refused)}')
+        if casts:
+            summary = ', '.join(f'{n} {kind}' for kind, n in sorted(kinds.items(), key=lambda kv: -kv[1]))
+            logger.info(f'Casting {len(casts)} exported columns to the data types in {COLUMN_DEFINITION_FILE_NAME}: {summary}')
+            input_lf = input_lf.with_columns(casts)
+
+        return input_lf
 
     def reorder_columns(self, unsorted_cols):
         # Reorder columns for easier comprehension
@@ -1900,7 +2006,22 @@ class ComStock(NamingMixin, UnitsMixin, GasCorrectionModelMixin, S3UtilitiesMixi
             self.data = self.data.with_columns(
                 (pl.col(engy_col) / pl.col(self.FLR_AREA)).alias(eui_col))
 
+    @staticmethod
+    def run_has_load_components(column_names):
+        """True when the run reports load components (loads_summary measure, special runs only).
+
+        Normal runs do not include that measure, and the load-component rows in the column
+        definitions default to FALSE (a special run sets them to TRUE), so the columns are
+        absent by design; callers use this to skip them quietly instead of logging each one
+        as missing.
+        """
+        return any(c.startswith(('loads_summary.', 'out.loads.')) for c in column_names)
+
     def add_load_intensity_columns(self):
+        # Load components are reported only by special runs
+        if not self.run_has_load_components(self.data.columns):
+            logger.info('Run has no load component results (special runs only); skipping load intensity columns.')
+            return
         # Create load intensity column for each load column
         for load_col in self.load_component_cols():
             if load_col not in self.data.columns:
@@ -2079,6 +2200,167 @@ class ComStock(NamingMixin, UnitsMixin, GasCorrectionModelMixin, S3UtilitiesMixi
             pl.lit(self.dataset_name).alias(self.DATASET)
         ])
         self.data = self.data.with_columns(pl.col(self.DATASET))
+
+    def skips_upgrade(self, upgrade_id):
+        """True for an upgrade this run leaves out: one in upgrade_ids_to_skip, or any measure when
+        include_upgrades is False. Measure results left in the run's data folder by an earlier pass with
+        measures are then neither loaded nor reloaded from cache, and nothing (bills, exports) is built
+        from them."""
+        return int(upgrade_id) in self.upgrade_ids_to_skip or (not self.include_upgrades and int(upgrade_id) != 0)
+
+    def results_upgrade_ids(self):
+        """(used, left_out): upgrade ids of the results_upNN.parquet files in the run's data folder, in
+        order, split by skips_upgrade."""
+        used, left_out = [], []
+        for results_path in sorted(glob.glob(os.path.join(self.data_dir, 'results_up*.parquet'))):
+            upgrade_id = np.int64(os.path.basename(results_path).replace('results_up', '').replace('.parquet', ''))
+            (left_out if self.skips_upgrade(upgrade_id) else used).append(upgrade_id)
+        return used, left_out
+
+    def simulation_outputs_cache(self):
+        """(reusable, why): can the cached simulation outputs (output/ComStock <version>/
+        cached_simulation_outputs/) stand in for the results files? Only when every upgrade this run
+        processes has one, written after its results_upNN.parquet: a cache that lacks an upgrade (a pass
+        that died partway, an upgrade taken off the skip list) or predates replaced results is rebuilt.
+        Not seen from here: changed postprocessing code, which is what reload_from_cache=False is for."""
+        fs = self.output_dir['fs']
+        on_s3 = isinstance(fs, s3fs.S3FileSystem)
+        root = f'{self.output_dir["fs_path"]}/cached_simulation_outputs'
+        results = self.results_files()
+        missing, older = [], []
+        for up in sorted(int(u) for u in self.upgrade_ids_to_process):
+            cache = f'{root}/upgrade={up}/cached_simulation_outputs_upgrade{up}.parquet'
+            if not fs.exists(f's3://{cache}' if on_s3 else cache):
+                missing.append(up)
+            elif not on_s3 and up in results and os.path.getmtime(results[up]) > os.path.getmtime(cache):
+                older.append(up)
+        if missing:
+            return False, f'missing for upgrade(s) {missing}: building them all from the results files'
+        if older:
+            return False, f'older than the results files of upgrade(s) {older}: rebuilding them all'
+        return True, f'found for every upgrade: reloading {root}'
+
+    def results_files(self):
+        """{upgrade id: path} of the results_upNN.parquet files in the run's data folder."""
+        return {int(os.path.basename(p).replace('results_up', '').replace('.parquet', '')): p
+                for p in glob.glob(os.path.join(self.data_dir, 'results_up*.parquet'))}
+
+    def upgrade_definitions(self):
+        # One row per upgrade publication name: its measure_id from measure_name_crosswalk.csv, which an upgrade keeps
+        # across releases while its upgrade number (its position in the yml) and sometimes its name change, and a
+        # short plot_alias for figures. Read once per object; blank or repeated entries are reported.
+        defs = getattr(self, '_upgrade_definitions', None)
+        if defs is None:
+            defs = pl.read_csv(os.path.join(RESOURCE_DIR, UPGRADE_DEFINITION_FILE_NAME), infer_schema_length=0)
+            rows = defs.to_dicts()
+            for col in ('upgrade_name', 'measure_id', 'plot_alias'):
+                blank = [i + 2 for i, r in enumerate(rows) if not r[col]]
+                if blank:
+                    logger.warning(f'{UPGRADE_DEFINITION_FILE_NAME}: no {col} on line(s) {blank}')
+                values = [r[col] for r in rows if r[col]]
+                repeated = sorted({v for v in values if values.count(v) > 1})
+                if repeated:
+                    logger.warning(f'{UPGRADE_DEFINITION_FILE_NAME}: the same {col} on more than one line: {repeated}')
+            self._upgrade_definitions = defs
+        return defs
+
+    def upgrade_alias_map(self):
+        defs = self.upgrade_definitions()
+        return {name: alias for name, alias in zip(defs['upgrade_name'], defs['plot_alias']) if name and alias}
+
+    def run_upgrade_names(self):
+        # (upgrade id, publication name) of every upgrade this run loaded, by id
+        pairs = self.data.select(pl.col(self.UPGRADE_ID), pl.col(self.UPGRADE_NAME).cast(pl.Utf8)).unique().collect()
+        return sorted(pairs.iter_rows())
+
+    def results_upgrade_names(self):
+        """{upgrade id: [publication names]} of the upgrades this run processes, read from the
+        apply_upgrade.upgrade_name column of their results files, one column per file, before anything
+        is processed. The baseline is left out: it is always named BASE_NAME."""
+        files, names = self.results_files(), {}
+        for up in sorted(int(u) for u in self.upgrade_ids_to_process):
+            if up == 0 or up not in files:
+                continue
+            try:
+                found = (pl.scan_parquet(files[up]).select(pl.col('apply_upgrade.upgrade_name').cast(pl.Utf8))
+                         .drop_nulls().unique().collect().to_series().to_list())
+            except Exception as exc:  # noqa: BLE001
+                logger.info(f'Could not read the upgrade name from {files[up]} ({exc}); it is checked after the load')
+                continue
+            if found:
+                names[up] = sorted(found)
+        return names
+
+    def check_upgrade_measure_ids(self):
+        """Report, before the processing starts, every upgrade whose publication name has no measure_id in
+        comstock_upgrade_definitions.csv, with the lines to add; in.upgrade_measure_id would be empty for it.
+        The run goes on either way. Returns the (upgrade id, name) pairs it reported."""
+        defs = self.upgrade_definitions()
+        known = {name for name, mid in zip(defs['upgrade_name'], defs['measure_id']) if name and mid}
+        missing = [(up, name) for up, found in self.results_upgrade_names().items() for name in found
+                   if name not in known]
+        self._measure_ids_reported = {name for _, name in missing}
+        if missing:
+            upgrades = '\n'.join(f'    {up}: {name}' for up, name in missing)
+            lines = '\n'.join('    "{}",<measure_id>,<plot_alias>'.format(name.replace('"', '""')) for _, name in missing)
+            logger.warning(
+                f'{len(missing)} upgrade(s) of this run have no measure_id in {UPGRADE_DEFINITION_FILE_NAME}, so '
+                f'{self.UPGRADE_MEASURE_ID} will be empty for them:\n{upgrades}\n'
+                f'To fix it, add a line per upgrade to comstockpostproc/resources/{UPGRADE_DEFINITION_FILE_NAME}:\n'
+                f'{lines}\n'
+                "taking the measure_id from the release's measure_name_crosswalk.csv (a new measure gets the next "
+                "free one; for a release, change the release's upgrade table, which generates this file). Then "
+                'rerun: the id is looked up at every load, so the caches are reused, but Athena tables exported '
+                'before the fix keep the empty id until a pass with REBUILD_ATHENA_TABLES = True.')
+        return missing
+
+    def add_upgrade_measure_id_column(self):
+        # Computed from the publication name on every load rather than cached, so simulation output caches written
+        # before this column existed still export it. An upgrade the definitions file does not list gets a null.
+        defs = self.upgrade_definitions()
+        name_to_id = {name: mid for name, mid in zip(defs['upgrade_name'], defs['measure_id']) if name and mid}
+        pairs = self.run_upgrade_names()
+        ids_by_name = {}
+        for up_id, name in pairs:
+            ids_by_name.setdefault(name, []).append(up_id)
+        shared = {name: ids for name, ids in ids_by_name.items() if len(ids) > 1}
+        if shared:
+            logger.warning(f'Upgrades with the same name share a measure id, and figures merge them: {shared}')
+        # Names check_upgrade_measure_ids already reported before the processing are not repeated here.
+        reported = getattr(self, '_measure_ids_reported', set())
+        missing = [f'{up_id}: {name}' for up_id, name in pairs if name not in name_to_id and name not in reported]
+        if missing:
+            logger.warning(f'{UPGRADE_DEFINITION_FILE_NAME} has no measure_id for {len(missing)} upgrade(s), so '
+                           f'{self.UPGRADE_MEASURE_ID} is empty for them: {missing}. Add each publication name with '
+                           'its measure_id from measure_name_crosswalk.csv.')
+        self.data = self.data.with_columns(
+            pl.col(self.UPGRADE_NAME).cast(pl.Utf8)
+            .replace_strict(name_to_id, default=None, return_dtype=pl.Utf8)
+            .alias(self.UPGRADE_MEASURE_ID))
+
+    def check_upgrade_aliases(self):
+        # upgrade_aliases=True: report at load, rather than at the first figure, the upgrades whose figures and folders
+        # will keep the publication name, and any alias two upgrades would share (their figures would merge them).
+        aliases = self.upgrade_alias_map()
+        pairs = self.run_upgrade_names()
+        missing = [f'{up_id}: {name}' for up_id, name in pairs if name not in aliases]
+        if missing:
+            logger.warning(f'upgrade_aliases=True, but {UPGRADE_DEFINITION_FILE_NAME} has no plot_alias for '
+                           f'{len(missing)} upgrade(s); their figures and folders keep the publication name: '
+                           f'{missing}')
+        names_by_alias = {}
+        for up_id, name in pairs:
+            if name in aliases:
+                names_by_alias.setdefault(aliases[name], set()).add(name)
+        shared = {alias: sorted(names) for alias, names in names_by_alias.items() if len(names) > 1}
+        if shared:
+            logger.warning(f'upgrade_aliases=True, but these aliases stand for more than one upgrade, so figures '
+                           f'would merge them: {shared}')
+
+    def apply_upgrade_aliases(self, input_lf):
+        # Publication names -> plot aliases, for a frame used only in figures (upgrade_aliases=True, checked at load by
+        # check_upgrade_aliases). A name with no alias keeps its publication name.
+        return input_lf.with_columns(pl.col(self.UPGRADE_NAME).cast(pl.Utf8).replace(self.upgrade_alias_map()))
 
     def add_state_id_column(self):
         self.data = self.data.with_columns(
@@ -2402,6 +2684,9 @@ class ComStock(NamingMixin, UnitsMixin, GasCorrectionModelMixin, S3UtilitiesMixi
 
         # Scan plotting_data to create one huge LazyFrame
         self.plotting_data = pl.scan_parquet(up_agg_paths, hive_partitioning=True)
+        if getattr(self, 'upgrade_aliases', False):
+            # Figures only: the cache files above keep the publication names
+            self.plotting_data = self.apply_upgrade_aliases(self.plotting_data)
 
         return self.plotting_data
 
@@ -2416,7 +2701,9 @@ class ComStock(NamingMixin, UnitsMixin, GasCorrectionModelMixin, S3UtilitiesMixi
         if not self.output_dir['fs'].exists(alloc_wts_bills_dir):
             raise Exception(f"{alloc_wts_bills_dir} does not exist. Ensure create_allocated_weights_plus_util_bills_for_upgrade has been called previously.")
         state_pqts = []
-        pqt_glob = f'{alloc_wts_bills_dir}/**/cached_allocated_weights_plus_bills_*.parquet'
+        # Every parquet file in the folder: upgrade<N>_<state>.parquet, or the longer
+        # cached_allocated_weights_plus_bills_upgrade<N>_<state>.parquet of older caches
+        pqt_glob = f'{alloc_wts_bills_dir}/**/*.parquet'
         for p in self.output_dir['fs'].glob(pqt_glob):
             if isinstance(self.output_dir['fs'], s3fs.S3FileSystem):
                 state_pqts.append(f's3://{p}')
@@ -2450,7 +2737,39 @@ class ComStock(NamingMixin, UnitsMixin, GasCorrectionModelMixin, S3UtilitiesMixi
 
         return alloc_wts
 
-    def create_allocated_weights_plus_util_bills_for_upgrade(self, upgrade_id):
+    def create_allocated_weights_plus_util_bills(self, upgrade_ids=None, reuse=True):
+        """create_allocated_weights_plus_util_bills_for_upgrade for every upgrade (default: all
+        the run processes), in worker processes when the machine has room for them
+        (comstockpostproc.parallel). Returns {upgrade_id: cache folder}."""
+        if upgrade_ids is None:
+            upgrade_ids = self.upgrade_ids_to_process
+        done = parallel.run_per_upgrade(
+            self, 'create_allocated_weights_plus_util_bills_for_upgrade',
+            [(u, dict(reuse=reuse)) for u in upgrade_ids], label='bills')
+        folders = {}
+        for upgrade_id, (folder, umap) in done.items():
+            # The bill columns every upgrade's step names, as the loop left them
+            if umap is not self.unweighted_weighted_map:
+                self.unweighted_weighted_map.update(umap)
+            folders[upgrade_id] = folder
+        return folders
+
+    def export_metadata_and_annual_results(self, geo_exports, upgrade_ids=None, output_dir=None):
+        """export_metadata_and_annual_results_for_upgrade for every upgrade (default: all the run
+        processes), in worker processes when the machine has room for them (comstockpostproc.parallel)."""
+        if upgrade_ids is None:
+            upgrade_ids = self.upgrade_ids_to_process
+        done = parallel.run_per_upgrade(
+            self, 'export_metadata_and_annual_results_for_upgrade',
+            [(u, dict(geo_exports=geo_exports, output_dir=output_dir)) for u in upgrade_ids],
+            label='export')
+        parallel.keep_map_of_last(self, done)
+
+    def create_allocated_weights_plus_util_bills_for_upgrade(self, upgrade_id, reuse=True):
+        """Weights plus utility bills for one upgrade, cached in output/ComStock <version>/
+        cached_allocated_weights_plus_bills/upgrade=<id>/. reuse=True reloads that folder when it was
+        built from the run's current stock allocation and rebuilds it otherwise; reuse=False rebuilds it
+        regardless (the bills code or its inputs changed)."""
 
         # Ensure this is a valid upgrade ID
         avail_up_ids = pl.Series(self.data.select(pl.col(self.UPGRADE_ID)).unique().collect()).to_list()
@@ -2469,6 +2788,18 @@ class ComStock(NamingMixin, UnitsMixin, GasCorrectionModelMixin, S3UtilitiesMixi
         if isinstance(self.output_dir['fs'], s3fs.S3FileSystem):
             alloc_wts_bills_root = f's3://{alloc_wts_bills_root}'
         alloc_wts_bills_dir = f'{alloc_wts_bills_root}/upgrade={upgrade_id}'
+        if not reuse and self.output_dir['fs'].exists(alloc_wts_bills_dir):
+            logger.info(f'Rebuilding the bills for upgrade {upgrade_id} (reuse=False): removing {alloc_wts_bills_dir}')
+            self.output_dir['fs'].rm(alloc_wts_bills_dir, recursive=True)
+        if self.output_dir['fs'].exists(alloc_wts_bills_dir) and not isinstance(self.output_dir['fs'], s3fs.S3FileSystem):
+            # The bills come from the results too: replaced results make them stale, the same
+            # rule the cached simulation outputs follow (simulation_outputs_cache).
+            results = self.results_files().get(int(upgrade_id))
+            built = [os.path.getmtime(p) for p in glob.glob(f'{alloc_wts_bills_dir}/**/*.parquet', recursive=True)]
+            if results and built and os.path.getmtime(results) > min(built):
+                logger.warning(f'{alloc_wts_bills_dir} is older than {os.path.basename(results)}: '
+                               f'rebuilding the bills for upgrade {upgrade_id}')
+                self.output_dir['fs'].rm(alloc_wts_bills_dir, recursive=True)
         if self.output_dir['fs'].exists(alloc_wts_bills_dir):
             # The bills are derived from the stock allocation. A folder built from
             # another draw, or before draws carried an id, is rebuilt rather than
@@ -2481,7 +2812,8 @@ class ComStock(NamingMixin, UnitsMixin, GasCorrectionModelMixin, S3UtilitiesMixi
                 self.output_dir['fs'].rm(alloc_wts_bills_dir, recursive=True)
         if self.output_dir['fs'].exists(alloc_wts_bills_dir):
             state_pqts = []
-            pqt_glob = f'{alloc_wts_bills_dir}/**/cached_allocated_weights_plus_bills_*.parquet'
+            # Every parquet file in the folder, older caches' longer file names included
+            pqt_glob = f'{alloc_wts_bills_dir}/**/*.parquet'
             for p in self.output_dir['fs'].glob(pqt_glob):
                 if isinstance(self.output_dir['fs'], s3fs.S3FileSystem):
                     state_pqts.append(f's3://{p}')
@@ -2603,18 +2935,29 @@ class ComStock(NamingMixin, UnitsMixin, GasCorrectionModelMixin, S3UtilitiesMixi
             utility_bills_join.assert_unique_on(util_bills_by_state, [self.BLDG_ID, self.STATE_ABBRV], col_state_util_result)
             alloc_wts = alloc_wts.join(util_bills_by_state, on=[self.BLDG_ID, self.STATE_ABBRV], how='left')
 
-        # fill missing utility bill costs with state average
+        # The measure writes no natural gas, propane or fuel oil bill for a building that uses none
+        # of that fuel, so the join leaves it null; that bill is $0.
         alloc_wts = alloc_wts.with_columns(
-            [pl.when('usd' in column)
-               .then(pl.col(column)
-                       .fill_null(pl.col(self.UTIL_STATE_AVG_ELEC_COST))
-                    )
-               .when('label' in column)
-               .then(pl.col(column)
-                       .fill_null('state_average_rate')
-                    )
-            for column in self.UTIL_ELEC_BILL_VALS]
+            [pl.col(c).fill_null(0) for c in [self.UTIL_STATE_AVG_GAS_COST, self.UTIL_STATE_AVG_PROP_COST, self.UTIL_STATE_AVG_FUEL_COST]]
         )
+
+        # fill missing utility bill costs with state average.
+        # The measure writes nothing for a utility when no URDB rate applies, so every statistic
+        # is null on those rows. The state-average bill is annual kWh times the state price, with
+        # no demand or fixed charge, so it fills the total and energy-charge statistics and the
+        # demand and fixed charges are zero.
+        # These are Python conditions on the column name, not polars expressions. Columns that
+        # are neither a cost nor a label (num_bills) are left as parsed; the previous when/when
+        # chain had no otherwise and replaced them with null.
+        state_avg_bill_cols = ('out.utility_bills.electricity_bill_', 'out.utility_bills.electricity_energycharge_bill_')
+        fill_exprs = []
+        for column in self.UTIL_ELEC_BILL_VALS:
+            if 'usd' in column:
+                fill_value = pl.col(self.UTIL_STATE_AVG_ELEC_COST) if column.startswith(state_avg_bill_cols) else pl.lit(0)
+                fill_exprs.append(pl.col(column).fill_null(fill_value).alias(column))
+            elif 'label' in column:
+                fill_exprs.append(pl.col(column).fill_null('state_average_rate').alias(column))
+        alloc_wts = alloc_wts.with_columns(fill_exprs)
 
         alloc_wts = alloc_wts.with_columns(
             [pl.col(column).cast(pl.Int64) for column in self.UTIL_ELEC_BILL_COSTS + [self.UTIL_ELEC_BILL_NUM_BILLS]]
@@ -2672,7 +3015,10 @@ class ComStock(NamingMixin, UnitsMixin, GasCorrectionModelMixin, S3UtilitiesMixi
         state_pqts = []
         for state_abbv, state_alloc_wts in alloc_wts.group_by(self.STATE_ABBRV):
             state_abbv = state_abbv[0]
-            cached_file_name = f'cached_allocated_weights_plus_bills_upgrade{upgrade_id}_{state_abbv}.parquet'
+            # Short name: the folders above already say what it is, and the whole path must stay under
+            # Windows' 260 characters. A rebuild removes the upgrade folder first, so old and new names
+            # never sit side by side.
+            cached_file_name = f'upgrade{upgrade_id}_{state_abbv}.parquet'
             logger.info(f'Caching {cached_file_name}')
             alloc_wts_bills_state_dir = f'{alloc_wts_bills_dir}/{self.STATE_ABBRV}={state_abbv}'
             if not isinstance(self.output_dir['fs'], s3fs.S3FileSystem):
@@ -2743,7 +3089,21 @@ class ComStock(NamingMixin, UnitsMixin, GasCorrectionModelMixin, S3UtilitiesMixi
             + geo_agg_cols
         ).agg(
             [
-                pl.col([self.BLDG_WEIGHT] + weighted_util_cols + cost_cols + [self.UTIL_ELEC_BILL_NUM_BILLS]).sum(),
+                pl.col([self.BLDG_WEIGHT] + weighted_util_cols).sum(),
+                # The unweighted per-building bills and the rate count are averaged, weighted by
+                # the allocated weights, not summed: apportionment can draw one model several times
+                # in the same tract, so a sum multiplied the building's bill by its number of draws
+                # (37% of 2025 R3 per-building rows were inflated by 1.5x or more). Within a tract
+                # every draw shares one utility, so this is the building's exact bill; at county or
+                # state level it is the weight-averaged bill across the tracts the model represents.
+                *[
+                    pl.when(pl.col(col).is_not_null().any())
+                      .then((pl.col(col) * pl.col(self.BLDG_WEIGHT)).sum()
+                            / (pl.col(self.BLDG_WEIGHT) * pl.col(col).is_not_null()).sum())
+                      .otherwise(None)
+                      .alias(col)
+                    for col in cost_cols + [self.UTIL_ELEC_BILL_NUM_BILLS]
+                ],
                 pl.col([self.FLR_AREA] + bill_label_cols + eia_id_cols).first()
             ]
         )
@@ -2762,6 +3122,40 @@ class ComStock(NamingMixin, UnitsMixin, GasCorrectionModelMixin, S3UtilitiesMixi
 
         return wtd_agg_outs
 
+    def baseline_aggregate_for_geography(self, base_alloc_wts, geography_filters, geographic_aggregation_levels):
+        """Aggregate the baseline allocated weights, reusing the result across upgrades.
+
+        Callers always pass the upgrade 0 allocated weights, which do not change for
+        the life of the run, but export_metadata_and_annual_results_for_upgrade is
+        invoked once per upgrade and would otherwise rebuild this from the tract-level
+        data every time.
+
+        Only the unfiltered case is cached. When geography_filters is set the caller is
+        iterating first-level geographies at census tract resolution, where each entry
+        would hold a tract-level frame and the cache would grow with every state.
+        """
+        if geography_filters:
+            return self.aggregate_allocated_weights_to_geography(
+                base_alloc_wts,
+                geography_filters,
+                geographic_aggregation_levels
+            ).collect().lazy()
+
+        cache_key = tuple(str(lvl) for lvl in geographic_aggregation_levels)
+        base_agg_alloc_wts = self.base_agg_cache.get(cache_key)
+        if base_agg_alloc_wts is None:
+            logger.info(f'Aggregating baseline allocated weights for: {list(cache_key)}')
+            base_agg_alloc_wts = self.aggregate_allocated_weights_to_geography(
+                base_alloc_wts,
+                geography_filters,
+                geographic_aggregation_levels
+            ).collect()
+            self.base_agg_cache[cache_key] = base_agg_alloc_wts
+        else:
+            logger.info(f'Reusing cached baseline aggregate for: {list(cache_key)}')
+
+        return base_agg_alloc_wts.lazy()
+
     def create_weighted_aggregate_output(self,
                                         up_alloc_wts,
                                         sim_outs,
@@ -2770,15 +3164,21 @@ class ComStock(NamingMixin, UnitsMixin, GasCorrectionModelMixin, S3UtilitiesMixi
                                         geographic_aggregation_levels=[],
                                         column_downselection=None):
 
-        # Aggregate the upgrade's allocated weights for this geographic resolution
+        # Aggregate the upgrade's allocated weights for this geographic resolution.
+        # Collecting is a deliberate materialization barrier, not a convenience. The
+        # aggregate is small (one row per building x geography) but its source is the
+        # tract-level allocated weights, which run to tens of millions of rows. Left
+        # lazy, the savings math below references this frame from branches that polars
+        # cannot common-subexpression across, so the tract-level scan and group_by get
+        # replanned and re-executed once per reference.
         up_agg_alloc_wts = self.aggregate_allocated_weights_to_geography(
                                                 up_alloc_wts,
                                                 geography_filters,
                                                 geographic_aggregation_levels
-        )
+        ).collect().lazy()
 
         # Aggregate the baseline's allocated weights for this geographic resolution
-        base_agg_alloc_wts = self.aggregate_allocated_weights_to_geography(
+        base_agg_alloc_wts = self.baseline_aggregate_for_geography(
                                                 base_alloc_wts,
                                                 geography_filters,
                                                 geographic_aggregation_levels
@@ -2791,6 +3191,15 @@ class ComStock(NamingMixin, UnitsMixin, GasCorrectionModelMixin, S3UtilitiesMixi
 
         # Calculate utility bill savings columns on the aggregate data
         up_agg_alloc_wts = self.add_weighted_utility_cost_savings_columns(up_agg_alloc_wts, base_agg_alloc_wts, geo_agg_cols)
+
+        # Per-building dollar savings for the headline bills (the total bill, the mean-rate and state-average electricity
+        # bills, and the natural gas, propane and fuel oil bills). Each plain bill is its intensity times the building's
+        # floor area, so the dollar savings are the savings intensity times the floor area.
+        up_agg_alloc_wts = up_agg_alloc_wts.with_columns([
+            (pl.col(self.col_name_to_savings(self.col_name_to_area_intensity(col), None)) * pl.col(self.FLR_AREA))
+            .alias(self.col_name_to_savings(col, None))
+            for col in [self.UTIL_BILL_TOTAL_MEAN] + self.COLS_UTIL_BILLS + [self.UTIL_STATE_AVG_ELEC_COST]
+        ])
 
         # Drop the raw string utility bill results columns from the simulation outputs
         sim_outs = sim_outs.drop(self.COLS_UTIL_BILL_RESULTS)
@@ -2825,6 +3234,9 @@ class ComStock(NamingMixin, UnitsMixin, GasCorrectionModelMixin, S3UtilitiesMixi
         ordered_cols = self.reorder_columns(self.columns_for_export(wtd_agg_outs, column_downselection))
         wtd_agg_outs = wtd_agg_outs.select(ordered_cols)
 
+        # Cast exported columns to the data types declared in the column definitions
+        wtd_agg_outs = self.cast_columns_to_definitions(wtd_agg_outs)
+
         # Drop the dataset and completed_status columns
         # since these aren't useful to the target audience
         # TODO comstockpostproc should control these exports via comstock_column_definitions
@@ -2848,25 +3260,63 @@ class ComStock(NamingMixin, UnitsMixin, GasCorrectionModelMixin, S3UtilitiesMixi
         assert isinstance(wtd_agg_outs, pl.LazyFrame)
         return wtd_agg_outs
 
+    def write_geo_data_files(self, combos_to_write, n_parallel):
+        """Write the queued geography files, in parallel only where that helps.
+
+        Each combo carries a fully collected DataFrame that joblib has to pickle into
+        a worker process, so the peak cost is roughly the frame plus the pickle buffer
+        plus the worker's copy. The national_by_state export queues exactly one file,
+        where that round trip buys nothing.
+        """
+        if not combos_to_write:
+            return
+
+        if len(combos_to_write) == 1:
+            logger.info('Writing 1 file in process')
+            write_tstart = datetime.datetime.now()
+            write_geo_data(combos_to_write[0])
+            logger.info(f"Write time: {(datetime.datetime.now() - write_tstart).total_seconds()} seconds")
+            return
+
+        n_jobs = MAX_WRITE_WORKERS if n_parallel < 0 else n_parallel
+        n_jobs = min(n_jobs, len(combos_to_write))
+        logger.info(f'Writing {len(combos_to_write)} files using {n_jobs} workers')
+        write_tstart = datetime.datetime.now()
+        with Parallel(n_jobs=n_jobs) as parallel:
+            parallel(delayed(write_geo_data)(combo) for combo in combos_to_write)
+        logger.info(f"Write time: {(datetime.datetime.now() - write_tstart).total_seconds()} seconds")
+
     def export_metadata_and_annual_results_for_upgrade(self, upgrade_id, geo_exports, n_parallel=-1, output_dir=None):
         # Use self.output_dir if output_dir is not specified
         if output_dir is None:
             output_dir = self.output_dir
 
-        # # Define the geographic partitions to export
+        # # Define the geographic partitions to export (the published release set, as run by
+        # # SightGlassDataProcessing telescope/comstock.py)
         # geo_exports = [
-        # {'geo_top_dir': 'national',
-        #     'partition_cols': {},
-        #     'aggregation_levels': ['national'],
-        #    'data_types': ['detailed', 'full', 'basic'],
-        #    'file_types': ['csv', 'parquet'],
+        # {'geo_top_dir': 'by_state_and_county',
+        #     'partition_cols': {
+        #         comstock.STATE_ABBRV: 'state',
+        #         comstock.COUNTY_ID: 'county',
+        #     },
+        #     'aggregation_levels': [comstock.TRACT_ID],  # Full tract resolution: the per-building files
+        #     'data_types': ['full', 'basic'],
+        #     'file_types': ['csv', 'parquet'],
         # },
         # {'geo_top_dir': 'by_state_and_county',
         #     'partition_cols': {
         #         comstock.STATE_ABBRV: 'state',
         #         comstock.COUNTY_ID: 'county',
         #     },
-        #     'aggregation_levels': [None, comstock.COUNTY_ID],  # The only one by at full resolution (no agg)
+        #     'aggregation_levels': [comstock.COUNTY_ID],  # Aggregated to county
+        #     'data_types': ['full', 'basic'],
+        #     'file_types': ['csv', 'parquet'],
+        # },
+        # {'geo_top_dir': 'national',
+        #     'partition_cols': {},
+        #     # One file for the country at building x state grain. The plain 'national' level
+        #     # (one row per building) is not used and is not supported.
+        #     'aggregation_levels': [comstock.STATE_ABBRV],
         #     'data_types': ['full', 'basic'],
         #     'file_types': ['csv', 'parquet'],
         # },
@@ -3067,11 +3517,9 @@ class ComStock(NamingMixin, UnitsMixin, GasCorrectionModelMixin, S3UtilitiesMixi
                                     combos_to_write.append(combo)
 
                             self.create_and_export_long_loads_data(geo_data)
-                        # Write files in parallel
-                        logger.info(f'Writing {len(combos_to_write)} files in parallel')
+                        # Write the queued files
                         write_tstart = datetime.datetime.now()
-                        with Parallel(n_jobs=n_parallel) as parallel:
-                            parallel(delayed(write_geo_data)(combo) for combo in combos_to_write)
+                        self.write_geo_data_files(combos_to_write, n_parallel)
                         logger.info(f"Write time for {first_geo_combo}: {(datetime.datetime.now() - write_tstart).total_seconds()} seconds")
                         # # Attempting to avoid crashes
                         # wtd_agg_outs.clear()
@@ -3139,11 +3587,9 @@ class ComStock(NamingMixin, UnitsMixin, GasCorrectionModelMixin, S3UtilitiesMixi
                                 combo = (data_type_df, output_dir, file_type, file_path)
                                 combos_to_write.append(combo)
 
-                    # Write files in parallel
-                    logger.info(f'Writing {len(combos_to_write)} files in parallel')
+                    # Write the queued files
                     write_tstart = datetime.datetime.now()
-                    with Parallel(n_jobs=n_parallel) as parallel:
-                        parallel(delayed(write_geo_data)(combo) for combo in combos_to_write)
+                    self.write_geo_data_files(combos_to_write, n_parallel)
                     logger.info(f"Write time for {aggregation_level}: {(datetime.datetime.now() - write_tstart).total_seconds()} seconds")
 
             ge_tend = datetime.datetime.now()
@@ -3269,10 +3715,14 @@ class ComStock(NamingMixin, UnitsMixin, GasCorrectionModelMixin, S3UtilitiesMixi
                                 base_sim_outs: pl.LazyFrame,
                                 keep_n_per_apportionment_group=False,
                                 reload_from_cache=False,
-                                allocation_path=None):
+                                allocation_path=None,
+                                weights=None):
         """Give this run its stock allocation: a model for every (bootstrapped) building
         in the estimate, with the weight that makes the model stand for it.
 
+          weights            the templates' WEIGHTS setting, in place of the two below:
+                             'auto' (reload_from_cache='auto') or a path or s3:// URL
+                             (allocation_path). See allocation.weights_arguments.
           allocation_path    use THIS draw (local or s3://): one made for another run
                              on the same sample, or the one a published run was
                              postprocessed with, so plots made here match. Checked
@@ -3292,6 +3742,13 @@ class ComStock(NamingMixin, UnitsMixin, GasCorrectionModelMixin, S3UtilitiesMixi
         # This function doesn't support already CBECS-weighted self.data - error out
         if self.CBECS_WEIGHTS_APPLIED:
             raise RuntimeError('Unable to apply apportionment weighting after CBECS weighting - reverse order.')
+
+        if weights is not None:
+            if reload_from_cache is not False or allocation_path is not None:
+                raise ValueError('create_allocated_weights: give weights= or reload_from_cache/allocation_path, not both')
+            how = allocation.weights_arguments(weights)
+            reload_from_cache = how.get('reload_from_cache', False)
+            allocation_path = how.get('allocation_path')
 
         # Path to cached allocated weights file
         fkt_file_path = self.allocation_path
@@ -3563,16 +4020,19 @@ class ComStock(NamingMixin, UnitsMixin, GasCorrectionModelMixin, S3UtilitiesMixi
 
         # Get the list of existing column names
         existing_col_names = input_lf.collect_schema().names()  # Requires collecting LazyFrame
+        # Load components are reported only by special runs; skip them quietly otherwise
+        load_cols = self.load_component_cols() if self.run_has_load_components(existing_col_names) else []
         logger.debug('Converting units in the weighted columns')
         for col in (self.GHG_FUEL_COLS +
                     [self.ANN_GHG_EGRID, self.ANN_GHG_CAMBIUM] +
+                    [self.ANN_PEAK_ELEC_DEMAND_KW] +
                     self.COLS_TOT_ANN_ENGY +
                     self.COLS_GEN_ANN_ENGY +
                     self.COLS_ENDUSE_ANN_ENGY +
                     self.COLS_GROCERY_REFRIG_DEFROST_ENDUSE +
                     self.COLS_ENDUSE_GROUP_TOT_ANN_ENGY +
                     self.COLS_ENDUSE_GROUP_ANN_ENGY +
-                    self.load_component_cols()):
+                    load_cols):
 
             if not col in existing_col_names:
                 logger.warning(f'Missing column needed for adding weighted columns: {col}')
@@ -3594,24 +4054,25 @@ class ComStock(NamingMixin, UnitsMixin, GasCorrectionModelMixin, S3UtilitiesMixi
         assert isinstance(input_lf, pl.LazyFrame)
 
         logger.debug('Adding weighted savings columns')
-        #based on the unweighted savings columns, generate the weighted savings columns
-        if self.include_upgrades:
-            for unweighted_saving_cols, weighted_saving_cols in self.unweighted_weighted_map.items():
-                # logger.info(f'Handling {unweighted_saving_cols} to {weighted_saving_cols}')
-                if weighted_saving_cols in existing_col_names:
-                    logger.info(f'Already added weighted savings column: {weighted_saving_cols}')
-                    continue
+        # Based on the unweighted savings columns, generate the weighted savings columns.
+        # This also runs for a baseline-only export (all zeros), so the exported schema does
+        # not depend on whether upgrades were processed alongside the baseline.
+        for unweighted_saving_cols, weighted_saving_cols in self.unweighted_weighted_map.items():
+            # logger.info(f'Handling {unweighted_saving_cols} to {weighted_saving_cols}')
+            if weighted_saving_cols in existing_col_names:
+                logger.info(f'Already added weighted savings column: {weighted_saving_cols}')
+                continue
 
-                # Check if the unweighted savings column actually exists before trying to use it
-                if unweighted_saving_cols not in existing_col_names:
-                    logger.debug(f'Skipping {unweighted_saving_cols} as it does not exist (likely processing baseline)')
-                    continue
+            # Check if the unweighted savings column actually exists before trying to use it
+            if unweighted_saving_cols not in existing_col_names:
+                logger.debug(f'Skipping {unweighted_saving_cols} as it does not exist')
+                continue
 
-                old_unit = self.units_from_col_name(unweighted_saving_cols)
-                new_unit = self.units_from_col_name(weighted_saving_cols)
-                conv_fact = self.conv_fact(old_unit, new_unit)
-                input_lf: pl.LazyFrame = input_lf.with_columns((pl.col(unweighted_saving_cols) * pl.col(self.BLDG_WEIGHT) * conv_fact).alias(weighted_saving_cols))
-                logger.debug(f'Adding {unweighted_saving_cols} * {self.BLDG_WEIGHT} * {conv_fact} -> {weighted_saving_cols}')
+            old_unit = self.units_from_col_name(unweighted_saving_cols)
+            new_unit = self.units_from_col_name(weighted_saving_cols)
+            conv_fact = self.conv_fact(old_unit, new_unit)
+            input_lf: pl.LazyFrame = input_lf.with_columns((pl.col(unweighted_saving_cols) * pl.col(self.BLDG_WEIGHT) * conv_fact).alias(weighted_saving_cols))
+            logger.debug(f'Adding {unweighted_saving_cols} * {self.BLDG_WEIGHT} * {conv_fact} -> {weighted_saving_cols}')
 
         assert isinstance(input_lf, pl.LazyFrame)
 
@@ -3678,6 +4139,9 @@ class ComStock(NamingMixin, UnitsMixin, GasCorrectionModelMixin, S3UtilitiesMixi
     def add_weighted_utility_cost_savings_columns(self, input_lf, baseline_lf, geo_agg_cols):
         # the data contains the weighted extracted utility bills for the apportioned tract
         # This method will calculate the weighted utility cost savings by each metric - min, median_low, median_high, mean, max, and state average
+        # Each scenario's electricity bills use the rates that apply to that scenario's own peak demand and annual use, so an
+        # upgrade can change the applicable rates, or move a building to or from the state-average bill; savings compare the
+        # two bills as computed.
 
         logger.debug('Adding weighted utility cost savings')
 
@@ -3706,31 +4170,35 @@ class ComStock(NamingMixin, UnitsMixin, GasCorrectionModelMixin, S3UtilitiesMixi
                 input_lf = input_lf.with_columns(pl.lit(0.0).alias(weighted_col))
             return input_lf
 
-        val_and_id_cols = val_cols + geo_agg_cols + [self.BLDG_ID]
+        # Join the baseline values on by building and geography, then derive both the
+        # absolute and percent savings in a single pass.
+        #
+        # This previously built the two savings frames with pl.concat(how='horizontal')
+        # over separately sorted upgrade and baseline frames, then joined both back on.
+        # That aligned rows by position rather than by key, and because horizontal
+        # concat is a fully materializing barrier that polars cannot common-
+        # subexpression across, each of the four references replanned the tract-level
+        # scan and group_by behind these frames. Joining on the keys is both cheaper
+        # and correct if the two sides ever stop lining up row for row.
+        join_cols = [self.BLDG_ID] + geo_agg_cols
 
-        base_vals = baseline_lf.select(val_and_id_cols).sort([self.BLDG_ID] + geo_agg_cols).clone()
-        base_vals = base_vals.rename(lambda col_name: col_name + '_base')
+        base_vals = baseline_lf.select(val_cols + join_cols).rename(
+            {col: f'{col}_base' for col in val_cols}
+        ).cast({self.BLDG_ID: pl.Int64})
 
-        up_vals = input_lf.select(val_and_id_cols).sort([self.BLDG_ID] + geo_agg_cols).clone()
+        input_lf = input_lf.cast({self.BLDG_ID: pl.Int64})
+        input_lf = input_lf.join(base_vals, how='left', on=join_cols)
 
-        # absolute savings
-        abs_svgs = pl.concat([up_vals, base_vals], how='horizontal').with_columns(
+        # Percent savings are filled to 0.0 where the baseline is null or the division
+        # produced NaN. Absolute savings are deliberately left unfilled, and a zero
+        # baseline still yields an infinite percent, both matching prior behavior.
+        input_lf = input_lf.with_columns(
             [(pl.col(f'{col}_base') - pl.col(col)).alias(abs_svgs_cols[col]) for col in val_cols]
-        ).select(list(abs_svgs_cols.values()) + geo_agg_cols + [self.BLDG_ID])
+            + [((pl.col(f'{col}_base') - pl.col(col)) / pl.col(f'{col}_base') * 100)
+               .fill_nan(0.0).fill_null(0.0).alias(pct_svgs_cols[col]) for col in val_cols]
+        )
 
-        # percent savings
-        pct_svgs = pl.concat([up_vals, base_vals], how='horizontal').with_columns(
-            [((pl.col(f'{col}_base') - pl.col(col)) / pl.col(f'{col}_base') * 100).alias(pct_svgs_cols[col]) for col in val_cols]
-        ).select(list(pct_svgs_cols.values()) + geo_agg_cols + [self.BLDG_ID])
-
-        pct_svgs = pct_svgs.fill_null(0.0)
-        pct_svgs = pct_svgs.fill_nan(0.0)
-
-        abs_svgs = abs_svgs.cast({self.BLDG_ID: pl.Int64})
-        pct_svgs = pct_svgs.cast({self.BLDG_ID: pl.Int64})
-
-        input_lf = input_lf.join(abs_svgs, how='left', on=[self.BLDG_ID] + geo_agg_cols)
-        input_lf = input_lf.join(pct_svgs, how='left', on=[self.BLDG_ID] + geo_agg_cols)
+        input_lf = input_lf.drop([f'{col}_base' for col in val_cols])
 
         return input_lf
 
@@ -5037,6 +5505,9 @@ class ComStock(NamingMixin, UnitsMixin, GasCorrectionModelMixin, S3UtilitiesMixi
         # Create upgrade ID to name mapping from existing data
         upgrade_name_mapping = self.data.select(self.UPGRADE_ID, self.UPGRADE_NAME).unique().collect().sort(self.UPGRADE_ID).to_dict(as_series=False)
         dict_upid_to_upname = dict(zip(upgrade_name_mapping[self.UPGRADE_ID], upgrade_name_mapping[self.UPGRADE_NAME]))
+        if getattr(self, 'upgrade_aliases', False):
+            aliases = self.upgrade_alias_map()
+            dict_upid_to_upname = {up_id: aliases.get(name, name) for up_id, name in dict_upid_to_upname.items()}
 
         # Determine geographic types for all locations
         state_locations = []

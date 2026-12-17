@@ -17,6 +17,27 @@ class ComStockSensitivityReports < OpenStudio::Measure::ReportingMeasure
     return 'Hourly'
   end
 
+  # unitary systems with a DX heating coil and a fuel-fired supplemental heating coil (i.e., dual fuel / hybrid heating)
+  # @param model [OpenStudio::Model::Model] OpenStudio model object
+  # @return [Array<Hash>] list of { unitary_system:, dx_coil:, gas_coil: } names
+  def hybrid_heating_coil_pairs(model)
+    pairs = []
+    model.getAirLoopHVACUnitarySystems.sort.each do |unitary_system|
+      next unless unitary_system.heatingCoil.is_initialized && unitary_system.supplementalHeatingCoil.is_initialized
+
+      dx_coil = unitary_system.heatingCoil.get
+      next unless dx_coil.to_CoilHeatingDXSingleSpeed.is_initialized ||
+                  dx_coil.to_CoilHeatingDXMultiSpeed.is_initialized ||
+                  dx_coil.to_CoilHeatingDXVariableSpeed.is_initialized
+
+      gas_coil = unitary_system.supplementalHeatingCoil.get
+      next unless gas_coil.to_CoilHeatingGas.is_initialized || gas_coil.to_CoilHeatingGasMultiStage.is_initialized
+
+      pairs << { unitary_system: unitary_system.name.to_s, dx_coil: dx_coil.name.to_s, gas_coil: gas_coil.name.to_s }
+    end
+    return pairs
+  end
+
   # human readable description
   def description
     return 'In order to train the surrogate model for ComStock, we need to have more summary information about the
@@ -136,6 +157,8 @@ class ComStockSensitivityReports < OpenStudio::Measure::ReportingMeasure
     result << OpenStudio::IdfObject.load("Output:Variable,*,Cooling Coil #{elec} Energy,RunPeriod;").get # J
     result << OpenStudio::IdfObject.load("Output:Variable,*,Heating Coil #{elec} Energy,RunPeriod;").get # J
     result << OpenStudio::IdfObject.load("Output:Variable,*,Heating Coil #{gas} Energy,RunPeriod;").get # J
+    result << OpenStudio::IdfObject.load("Output:Variable,*,Heating Coil #{fuel_oil} Energy,RunPeriod;").get # J
+    result << OpenStudio::IdfObject.load('Output:Variable,*,Heating Coil Propane Energy,RunPeriod;').get # J
     result << OpenStudio::IdfObject.load("Output:Variable,*,Heating Coil Defrost #{elec} Energy,RunPeriod;").get # J
     result << OpenStudio::IdfObject.load("Output:Variable,*,Heating Coil Crankcase Heater #{elec} Energy,RunPeriod;").get # J
     result << OpenStudio::IdfObject.load('Output:Variable,*,Heating Coil Heating Energy,RunPeriod;').get # J
@@ -195,6 +218,14 @@ class ComStockSensitivityReports < OpenStudio::Measure::ReportingMeasure
       else
         next
       end
+    end
+
+    # request zone timestep heating energy for DX and supplemental gas coils on hybrid heating unitary systems
+    # used to calculate DX heating load during timesteps when the gas coil is also heating
+    # requested only for these coils to limit output size
+    hybrid_heating_coil_pairs(model).each do |pair|
+      result << OpenStudio::IdfObject.load("Output:Variable,#{pair[:dx_coil]},Heating Coil Heating Energy,Timestep;").get # J
+      result << OpenStudio::IdfObject.load("Output:Variable,#{pair[:gas_coil]},Heating Coil Heating Energy,Timestep;").get # J
     end
 
     # result << OpenStudio::IdfObject.load("Output:Variable,*,Fan #{elec} Energy,RunPeriod;").get # J
@@ -1836,7 +1867,8 @@ class ComStockSensitivityReports < OpenStudio::Measure::ReportingMeasure
             vrf_total_heating_supplemental_load_gas_j += supplemental_coil_heating_energy_j
 
             supplemental_coil = supplemental_coil.to_CoilHeatingGas.get
-            supplemental_gas_j = sql_get_report_variable_data_double(runner, sql, supplemental_coil, "Heating Coil #{gas} Energy")
+            # read the fuel the coil burns (natural gas, propane, or fuel oil); all count as supplemental gas
+            supplemental_gas_j = sql_get_report_variable_data_double(runner, sql, supplemental_coil, "Heating Coil #{supplemental_coil.fuelType} Energy")
           else
             runner.registerWarning("Unrecognized coil type for vrf indoor unit supplemntal heating coil #{supplemental_coil.name}.")
           end
@@ -2406,27 +2438,27 @@ class ComStockSensitivityReports < OpenStudio::Measure::ReportingMeasure
       capacity_w, coil_design_cop = get_cooling_coil_capacity_and_cop(runner, model, coil)
       dx_cooling_total_capacity_w += capacity_w
 
-      # get DX Cooling Coil efficiency ratings
+      # get DX Cooling Coil efficiency ratings (AHRI 210/240-2023 EER2/SEER2 and AHRI 340/360-2022 IEER, from the EnergyPlus 2023 standard ratings table)
       coil_eer = 0.0
-      var_val_query = "SELECT Value FROM TabularDataWithStrings WHERE ReportName = 'EquipmentSummary' AND ReportForString = 'Entire Facility' AND TableName = 'DX Cooling Coils' AND RowName = '#{coil.name.get.to_s.upcase}' AND ColumnName = 'EER'"
+      var_val_query = "SELECT Value FROM TabularDataWithStrings WHERE ReportName = 'EquipmentSummary' AND ReportForString = 'Entire Facility' AND TableName = 'DX Cooling Coil Standard Ratings 2023' AND RowName = '#{coil.name.get.to_s.upcase}' AND ColumnName = 'EER2'"
       val = sql.execAndReturnFirstDouble(var_val_query)
       if val.is_initialized
         coil_eer = val.get
       else
-        runner.registerWarning("Coil 'EER' not available for DX cooling coil '#{coil.name}'.")
+        runner.registerWarning("Coil 'EER2' not available for DX cooling coil '#{coil.name}'.")
       end
 
       coil_seer_std = 0.0
-      var_val_query = "SELECT Value FROM TabularDataWithStrings WHERE ReportName = 'EquipmentSummary' AND ReportForString = 'Entire Facility' AND TableName = 'DX Cooling Coils' AND RowName = '#{coil.name.get.to_s.upcase}' AND ColumnName = 'SEER Standard'"
+      var_val_query = "SELECT Value FROM TabularDataWithStrings WHERE ReportName = 'EquipmentSummary' AND ReportForString = 'Entire Facility' AND TableName = 'DX Cooling Coil Standard Ratings 2023' AND RowName = '#{coil.name.get.to_s.upcase}' AND ColumnName = 'SEER2 Standard'"
       val = sql.execAndReturnFirstDouble(var_val_query)
       if val.is_initialized
         coil_seer_std = val.get
       else
-        runner.registerWarning("Coil 'SEER Standard' not available for DX cooling coil '#{coil.name}'.")
+        runner.registerWarning("Coil 'SEER2 Standard' not available for DX cooling coil '#{coil.name}'.")
       end
 
       coil_ieer = 0.0
-      var_val_query = "SELECT Value FROM TabularDataWithStrings WHERE ReportName = 'EquipmentSummary' AND ReportForString = 'Entire Facility' AND TableName = 'DX Cooling Coils' AND RowName = '#{coil.name.get.to_s.upcase}' AND ColumnName = 'IEER'"
+      var_val_query = "SELECT Value FROM TabularDataWithStrings WHERE ReportName = 'EquipmentSummary' AND ReportForString = 'Entire Facility' AND TableName = 'DX Cooling Coil Standard Ratings 2023' AND RowName = '#{coil.name.get.to_s.upcase}' AND ColumnName = 'IEER'"
       val = sql.execAndReturnFirstDouble(var_val_query)
       if val.is_initialized
         coil_ieer = val.get
@@ -2491,25 +2523,25 @@ class ComStockSensitivityReports < OpenStudio::Measure::ReportingMeasure
     runner.registerValue('com_report_hvac_dx_cooling_total_electric_j', dx_cooling_total_electric_j)
     runner.registerValue('com_report_hvac_dx_cooling_total_load_j', dx_cooling_total_load_j)
 
-    # report out DX cooling SEERs, EERs, IEERs at each size category
+    # report out DX cooling SEER2s, EER2s, IEERs at each size category
     dx_cooling_design_seer_0_to_30_kbtuh = dx_cooling_0_to_30_kbtuh_total_load_j > 0.0 ? dx_cooling_load_weighted_design_seer_0_to_30_kbtuh / dx_cooling_0_to_30_kbtuh_total_load_j : 0
-    runner.registerValue('com_report_hvac_dx_cooling_design_seer_0_to_30_kbtuh', dx_cooling_design_seer_0_to_30_kbtuh)
+    runner.registerValue('com_report_hvac_dx_cooling_design_seer_2_0_to_30_kbtuh', dx_cooling_design_seer_0_to_30_kbtuh)
     dx_cooling_design_seer_30_to_65_kbtuh = dx_cooling_30_to_65_kbtuh_total_load_j > 0.0 ? dx_cooling_load_weighted_design_seer_30_to_65_kbtuh / dx_cooling_30_to_65_kbtuh_total_load_j : 0
-    runner.registerValue('com_report_hvac_dx_cooling_design_seer_30_to_65_kbtuh', dx_cooling_design_seer_30_to_65_kbtuh)
+    runner.registerValue('com_report_hvac_dx_cooling_design_seer_2_30_to_65_kbtuh', dx_cooling_design_seer_30_to_65_kbtuh)
     dx_cooling_design_eer_65_to_135_kbtuh = dx_cooling_65_to_135_kbtuh_total_load_j > 0.0 ? dx_cooling_load_weighted_design_eer_65_to_135_kbtuh / dx_cooling_65_to_135_kbtuh_total_load_j : 0
-    runner.registerValue('com_report_hvac_dx_cooling_design_eer_65_to_135_kbtuh', dx_cooling_design_eer_65_to_135_kbtuh)
+    runner.registerValue('com_report_hvac_dx_cooling_design_eer_2_65_to_135_kbtuh', dx_cooling_design_eer_65_to_135_kbtuh)
     dx_cooling_design_ieer_65_to_135_kbtuh = dx_cooling_65_to_135_kbtuh_total_load_j > 0.0 ? dx_cooling_load_weighted_design_ieer_65_to_135_kbtuh / dx_cooling_65_to_135_kbtuh_total_load_j : 0
     runner.registerValue('com_report_hvac_dx_cooling_design_ieer_65_to_135_kbtuh', dx_cooling_design_ieer_65_to_135_kbtuh)
     dx_cooling_design_eer_135_to_240_kbtuh = dx_cooling_135_to_240_kbtuh_total_load_j > 0.0 ? dx_cooling_load_weighted_design_eer_135_to_240_kbtuh / dx_cooling_135_to_240_kbtuh_total_load_j : 0
-    runner.registerValue('com_report_hvac_dx_cooling_design_eer_135_to_240_kbtuh', dx_cooling_design_eer_135_to_240_kbtuh)
+    runner.registerValue('com_report_hvac_dx_cooling_design_eer_2_135_to_240_kbtuh', dx_cooling_design_eer_135_to_240_kbtuh)
     dx_cooling_design_ieer_135_to_240_kbtuh = dx_cooling_135_to_240_kbtuh_total_load_j > 0.0 ? dx_cooling_load_weighted_design_ieer_135_to_240_kbtuh / dx_cooling_135_to_240_kbtuh_total_load_j : 0
     runner.registerValue('com_report_hvac_dx_cooling_design_ieer_135_to_240_kbtuh', dx_cooling_design_ieer_135_to_240_kbtuh)
     dx_cooling_design_eer_240_to_760_kbtuh = dx_cooling_240_to_760_kbtuh_total_load_j > 0.0 ? dx_cooling_load_weighted_design_eer_240_to_760_kbtuh / dx_cooling_240_to_760_kbtuh_total_load_j : 0
-    runner.registerValue('com_report_hvac_dx_cooling_design_eer_240_to_760_kbtuh', dx_cooling_design_eer_240_to_760_kbtuh)
+    runner.registerValue('com_report_hvac_dx_cooling_design_eer_2_240_to_760_kbtuh', dx_cooling_design_eer_240_to_760_kbtuh)
     dx_cooling_design_ieer_240_to_760_kbtuh = dx_cooling_240_to_760_kbtuh_total_load_j > 0.0 ? dx_cooling_load_weighted_design_ieer_240_to_760_kbtuh / dx_cooling_240_to_760_kbtuh_total_load_j : 0
     runner.registerValue('com_report_hvac_dx_cooling_design_ieer_240_to_760_kbtuh', dx_cooling_design_ieer_240_to_760_kbtuh)
     dx_cooling_design_eer_760_plus_kbtuh = dx_cooling_760_plus_kbtuh_total_load_j > 0.0 ? dx_cooling_load_weighted_design_eer_760_plus_kbtuh / dx_cooling_760_plus_kbtuh_total_load_j : 0
-    runner.registerValue('com_report_hvac_dx_cooling_design_eer_760_plus_kbtuh', dx_cooling_design_eer_760_plus_kbtuh)
+    runner.registerValue('com_report_hvac_dx_cooling_design_eer_2_760_plus_kbtuh', dx_cooling_design_eer_760_plus_kbtuh)
     dx_cooling_design_ieer_760_plus_kbtuh = dx_cooling_760_plus_kbtuh_total_load_j > 0.0 ? dx_cooling_load_weighted_design_ieer_760_plus_kbtuh / dx_cooling_760_plus_kbtuh_total_load_j : 0
     runner.registerValue('com_report_hvac_dx_cooling_design_ieer_760_plus_kbtuh', dx_cooling_design_ieer_760_plus_kbtuh)
 
@@ -2676,11 +2708,11 @@ class ComStockSensitivityReports < OpenStudio::Measure::ReportingMeasure
         supplemental_coil_heating_energy_j = sql_get_report_variable_data_double(runner, sql, supplemental_coil, 'Heating Coil Heating Energy')
 
         # supplemental heating coil electric or gas energy
-        fuel = supplemental_coil_type == 'gas' ? gas : elec
+        # a 'gas' coil is any CoilHeatingGas; read the fuel it burns (natural gas, propane, or fuel oil)
         if supplemental_coil_type == 'electric'
-          supplemental_electric_j = sql_get_report_variable_data_double(runner, sql, supplemental_coil, "Heating Coil #{fuel} Energy")
+          supplemental_electric_j = sql_get_report_variable_data_double(runner, sql, supplemental_coil, "Heating Coil #{elec} Energy")
         elsif supplemental_coil_type == 'gas'
-          supplemental_gas_j = sql_get_report_variable_data_double(runner, sql, supplemental_coil, "Heating Coil #{fuel} Energy")
+          supplemental_gas_j = sql_get_report_variable_data_double(runner, sql, supplemental_coil, "Heating Coil #{gas_coil.fuelType} Energy")
         end
       end
       dx_heating_total_supplemental_load_j += supplemental_coil_heating_energy_j
@@ -2689,14 +2721,14 @@ class ComStockSensitivityReports < OpenStudio::Measure::ReportingMeasure
       dx_heating_total_supplemental_electric_j += supplemental_electric_j
       dx_heating_total_supplemental_gas_j += supplemental_gas_j
 
-      # get DX Heating Coil efficiency rating
+      # get DX Heating Coil efficiency rating (AHRI 210/240-2023 HSPF2)
       coil_hspf = 0.0
-      var_val_query = "SELECT Value FROM TabularDataWithStrings WHERE ReportName = 'EquipmentSummary' AND ReportForString = 'Entire Facility' AND TableName = 'DX Heating Coils' AND RowName = '#{coil.name.get.to_s.upcase}' AND ColumnName = 'HSPF'"
+      var_val_query = "SELECT Value FROM TabularDataWithStrings WHERE ReportName = 'EquipmentSummary' AND ReportForString = 'Entire Facility' AND TableName = 'DX Heating Coils AHRI 2023' AND RowName = '#{coil.name.get.to_s.upcase}' AND ColumnName = 'HSPF2'"
       val = sql.execAndReturnFirstDouble(var_val_query)
       if val.is_initialized
         coil_hspf = val.get
       else
-        runner.registerWarning("Coil 'HSPF' not available for DX heating coil '#{coil.name}'.")
+        runner.registerWarning("Coil 'HSPF2' not available for DX heating coil '#{coil.name}'.")
       end
 
       # get Heating Coil Heating Energy
@@ -2769,11 +2801,11 @@ class ComStockSensitivityReports < OpenStudio::Measure::ReportingMeasure
     dx_heating_design_cop_0F = dx_heating_total_dx_load_j > 0.0 ? dx_heating_load_weighted_design_cop_0F / dx_heating_total_dx_load_j : 0.0
     runner.registerValue('com_report_hvac_dx_heating_design_cop_0f', dx_heating_design_cop_0F)
 
-    # report out DX heating HSPFs and COPs at each size category
+    # report out DX heating HSPF2s and COPs at each size category
     dx_heating_design_hspf_0_to_30_kbtuh = dx_heating_0_to_30_kbtuh_total_load_j > 0.0 ? dx_heating_load_weighted_design_hspf_0_to_30_kbtuh / dx_heating_0_to_30_kbtuh_total_load_j : 0
-    runner.registerValue('com_report_hvac_dx_heating_design_hspf_0_to_30_kbtuh', dx_heating_design_hspf_0_to_30_kbtuh)
+    runner.registerValue('com_report_hvac_dx_heating_design_hspf_2_0_to_30_kbtuh', dx_heating_design_hspf_0_to_30_kbtuh)
     dx_heating_design_hspf_30_to_65_kbtuh = dx_heating_30_to_65_kbtuh_total_load_j > 0.0 ? dx_heating_load_weighted_design_hspf_30_to_65_kbtuh / dx_heating_30_to_65_kbtuh_total_load_j : 0
-    runner.registerValue('com_report_hvac_dx_heating_design_hspf_30_to_65_kbtuh', dx_heating_design_hspf_30_to_65_kbtuh)
+    runner.registerValue('com_report_hvac_dx_heating_design_hspf_2_30_to_65_kbtuh', dx_heating_design_hspf_30_to_65_kbtuh)
     dx_heating_design_cop_65_to_135_kbtuh = dx_heating_65_to_135_kbtuh_total_load_j > 0.0 ? dx_heating_load_weighted_design_cop_65_to_135_kbtuh / dx_heating_65_to_135_kbtuh_total_load_j : 0
     runner.registerValue('com_report_hvac_dx_heating_design_cop_65_to_135_kbtuh', dx_heating_design_cop_65_to_135_kbtuh)
     dx_heating_design_cop_135_to_240_kbtuh = dx_heating_135_to_240_kbtuh_total_load_j > 0.0 ? dx_heating_load_weighted_design_cop_135_to_240_kbtuh / dx_heating_135_to_240_kbtuh_total_load_j : 0
@@ -2996,6 +3028,39 @@ class ComStockSensitivityReports < OpenStudio::Measure::ReportingMeasure
                          com_report_unitary_sys_cycling_excess_electricity_cooling_pcnt)
     runner.registerValue('com_report_unitary_sys_cycling_excess_electricity_heating_pcnt',
                          com_report_unitary_sys_cycling_excess_electricity_heating_pcnt)
+
+    # calculate DX heating load during hybrid heating
+    # sums DX heating coil energy in zone timesteps where the supplemental gas coil is also heating
+    # this variable is to support the difference between two operating scenarios
+    #  1) simultaneous DX heating and gas coil heating
+    #  2) gas coil heating only and DX compressor locked out
+    # zone timestep is used because hourly averages would count DX heating in an entire hour when the gas coil runs for part of it
+    com_report_hvac_dx_heating_load_during_hybrid_heating_j = 0.0
+    hybrid_heating_coil_pairs(model).each do |pair|
+      dx_heating_j = convert_timeseries_to_list(sql.timeSeries(ann_env_pd, 'Zone Timestep', 'Heating Coil Heating Energy', pair[:dx_coil].upcase))
+      gas_heating_j = convert_timeseries_to_list(sql.timeSeries(ann_env_pd, 'Zone Timestep', 'Heating Coil Heating Energy', pair[:gas_coil].upcase))
+      if dx_heating_j.nil? || gas_heating_j.nil? || dx_heating_j.size != gas_heating_j.size
+        runner.registerWarning("Zone timestep heating coil energy not available for '#{pair[:unitary_system]}'; excluded from DX heating load during hybrid heating.")
+        next
+      end
+
+      dx_heating_j.each_with_index do |dx_j, i|
+        com_report_hvac_dx_heating_load_during_hybrid_heating_j += dx_j if gas_heating_j[i] > 0.0
+      end
+    end
+    runner.registerValue('com_report_hvac_dx_heating_load_during_hybrid_heating_j', com_report_hvac_dx_heating_load_during_hybrid_heating_j)
+
+    # air loop counts from upgrade_hvac_add_heat_pump_rtu, which stores them on the building because an upgrade
+    # measure's own registered values don't reach the ComStock results; 0 when that measure did not change the model
+    building_props = model.getBuilding.additionalProperties
+    ['hprtu_air_loops_replaced',
+     'hprtu_air_loops_outside_cfm_per_ton',
+     'hprtu_air_loops_outside_cfm_per_ton_min_oa',
+     'hprtu_air_loops_with_removed_stages',
+     'hprtu_air_loops_with_removed_stages_min_oa'].each do |name|
+      count = building_props.getFeatureAsInteger(name)
+      runner.registerValue("com_report_hvac_#{name}", count.is_initialized ? count.get : 0)
+    end
 
     # Get the outdoor air temp timeseries and calculate heating and cooling degree days
     # Per ISO 15927-6, "Accumulated hourly temperature differences shall be calculated according to 4.4 when hourly data are available. When hourly data are not available, the approximate method given in 4.5, based on the maximum and minimum temperatures each day, may be used."
