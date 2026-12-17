@@ -209,8 +209,8 @@ Steps, after `tsv_sampling.py` and `join_geospatial.py`:
 
 What stays as in ComStock: the 8 inputs that depend on the floor area (`window_wall_ratio`, `building_size_lighting_tech` and the 6 `cook_*_counts`) are sampled for the range, so they are equal for all values of one range. In the results, `in.sqft` is the drawn floor area, and `in.window_to_wall_ratio_category` shows the drawn ratio and not the range.
 
-### Local model test of drawn values
-`samples/crop-custom-sample-test.csv` has 9 models with drawn values, for a test on a local computer. The sample is a `v34crop1` sample of one strip mall segment and one small hotel segment of sampling region 19, with the values set by hand from the N = 5 lists:
+### Model test of drawn values
+`samples/crop-custom-sample-test.csv` has 9 models with drawn values, for a small test run. The sample is a `v34crop1` sample of one strip mall segment and one small hotel segment of sampling region 19, with the values set by hand from the N = 5 lists:
 
 | Model | Building type | Floor area | Window-to-wall ratio | Why |
 |---|---|---|---|---|
@@ -224,24 +224,21 @@ What stays as in ComStock: the 8 inputs that depend on the floor area (`window_w
 | 8 | strip mall | 5500 | 0.18 | The present values of the two ranges, as numbers |
 | 9 | small hotel | 1200 | 0.06 | A type with many space types at the lowest value of `1001_3000` |
 
-`run_local_models.py` builds and simulates the models with the OpenStudio CLI, without buildstockbatch. For each model it writes a workflow file with `BuildExistingModel` and the reporting measure `comstock_sensitivity_reports`, and runs it with the command that buildstockbatch uses. It needs:
-
-- OpenStudio 3.10.0: `openstudio` on the path, or the variable `OPENSTUDIO_EXE`, or `--openstudio`.
-- The custom gems in `.custom_gems`: the "Ruby measures" setup of `AGENTS.md`.
-- The weather files of the models. `--weather` takes a folder or a zip, for example `BuildStock_TMY3_FIPS.zip` (786 MB) from `https://data.nlr.gov/system/files/156/BuildStock_TMY3_FIPS.zip`. The script copies only the files of the models (about 9 MB for this sample). Without `--weather` it reads the `weather` folder of the repository.
-
-From this folder:
+The models run under buildstockbatch. `ymls/crop-custom-sample-test.yml` is the configuration of the 9 models for a computer where `buildstock_local` runs (`comstock_local_run.md`). It has not run yet. From the `ymls` folder:
 
 ```
-$ python run_local_models.py ../samples/crop-custom-sample-test.csv --output ../crop_custom_sample_test_output --weather path/to/BuildStock_TMY3_FIPS.zip
-$ python check_drawn_values.py ../samples/crop-custom-sample-test.csv ../crop_custom_sample_test_output/results.csv
+$ buildstock_local crop-custom-sample-test.yml
 ```
 
-The output folder must be new. It gets one folder for each model (`in.osw`, `out.osw`, `openstudio_output.log`, `run/`), `results.csv` with the column names of a buildstockbatch results file, and `run_record.json`. `--jobs` sets how many models run at one time (default 4). On a computer with 16 cores, the 9 models took 18 minutes with `--jobs 9`, and the output folder was 0.9 GB.
+Then give the baseline results CSV of the run to the check script. From this folder:
+
+```
+$ python check_drawn_values.py ../samples/crop-custom-sample-test.csv ../crop_custom_sample_test_output/results_csvs/results_up00.csv.gz
+```
 
 The test is good if each model completes with the floor area and the window-to-wall ratio of the sample file. The floor area must be equal. The window-to-wall ratio is measured on the model, so a difference of 0.02 is permitted (`--wwr-tolerance`). The exit code of `check_drawn_values.py` is 1 if a model failed, has no result, or has a different value. Model 8 must give the results of a model with the names `3001_8000` and `11_25pct`.
 
-`run_local_models.py` does not check the sample file against `options_lookup.tsv` as buildstockbatch does before a run, so the first buildstockbatch run of a custom sample is the test of that check. `ymls/crop-custom-sample-test.yml` is the buildstockbatch configuration of the same 9 models, for a computer where `buildstock_local` runs (`comstock_local_run.md`). Give the baseline results CSV of such a run (`results_up00.csv.gz`) to `check_drawn_values.py` in the same way.
+On 2026-12-15 the 9 models were built and simulated with the OpenStudio CLI (3.10.0) and the measures of this repository, without buildstockbatch, and all 9 passed this check. The script of that run is not kept in the repository. That run did not check the sample file against `options_lookup.tsv` as buildstockbatch does before a run, so the first buildstockbatch run of a custom sample is the test of that check.
 
 ### Tests
 The tests of the CROP scripts need only `pytest`, not buildstockbatch or AWS access. From the repository root:

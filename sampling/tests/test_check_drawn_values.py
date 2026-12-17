@@ -1,6 +1,6 @@
 # ComStock™, Copyright (c) 2025 Alliance for Sustainable Energy, LLC. All rights reserved.
 # See top level LICENSE.txt file for license terms.
-"""Tests of check_drawn_values.py and of the sample file of the local model test.
+"""Tests of check_drawn_values.py and of the sample file of the model test.
 
 No run output is in the repository, so the results files of these tests are made up. Their
 column names are the names in postprocessing/comstockpostproc/resources/comstock_column_definitions.csv.
@@ -111,7 +111,7 @@ def test_missing_results_column_names_similar_columns(tmp_path):
 
 
 # ---------------------------------------------------------------------------------------------
-# The sample file of the local model test
+# The sample file of the model test
 # ---------------------------------------------------------------------------------------------
 
 def read_test_sample():
