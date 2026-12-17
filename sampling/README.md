@@ -209,6 +209,37 @@ Steps, after `tsv_sampling.py` and `join_geospatial.py`:
 
 What stays as in ComStock: the 8 inputs that depend on the floor area (`window_wall_ratio`, `building_size_lighting_tech` and the 6 `cook_*_counts`) are sampled for the range, so they are equal for all values of one range. In the results, `in.sqft` is the drawn floor area, and `in.window_to_wall_ratio_category` shows the drawn ratio and not the range.
 
+### Model test of drawn values
+`samples/crop-custom-sample-test.csv` has 9 models with drawn values, for a small test run. The sample is a `v34crop1` sample of one strip mall segment and one small hotel segment of sampling region 19, with the values set by hand from the N = 5 lists:
+
+| Model | Building type | Floor area | Window-to-wall ratio | Why |
+|---|---|---|---|---|
+| 1 | strip mall | 3500 | `_1pct` | Lowest value of `3001_8000`; a fixed option keeps its name |
+| 2 | strip mall | 7500 | `_1pct` | Highest value of `3001_8000` |
+| 3 | strip mall | 1200 | 0.028 | Lowest value of `1001_3000` and of `2_10pct` |
+| 4 | strip mall | 2800 | 0.092 | Highest value of `1001_3000` and of `2_10pct` |
+| 5 | strip mall | 28200 | 0.124 | Highest value of `12001_30000`, lowest of `11_25pct` |
+| 6 | strip mall | 1600 | 0.236 | Highest value of `11_25pct` |
+| 7 | strip mall | 6500 | 0.476 | Highest value of `26_50pct`, 2 stories |
+| 8 | strip mall | 5500 | 0.18 | The present values of the two ranges, as numbers |
+| 9 | small hotel | 1200 | 0.06 | A type with many space types at the lowest value of `1001_3000` |
+
+The models run under buildstockbatch. `ymls/crop-custom-sample-test.yml` is the configuration of the 9 models for a computer where `buildstock_local` runs (`comstock_local_run.md`). It has not run yet. From the `ymls` folder:
+
+```
+$ buildstock_local crop-custom-sample-test.yml
+```
+
+Then give the baseline results CSV of the run to the check script. From this folder:
+
+```
+$ python check_drawn_values.py ../samples/crop-custom-sample-test.csv ../crop_custom_sample_test_output/results_csvs/results_up00.csv.gz
+```
+
+The test is good if each model completes with the floor area and the window-to-wall ratio of the sample file. The floor area must be equal. The window-to-wall ratio is measured on the model, so a difference of 0.02 is permitted (`--wwr-tolerance`). The exit code of `check_drawn_values.py` is 1 if a model failed, has no result, or has a different value. Model 8 must give the results of a model with the names `3001_8000` and `11_25pct`.
+
+On 2026-12-15 the 9 models were built and simulated with the OpenStudio CLI (3.10.0) and the measures of this repository, without buildstockbatch, and all 9 passed this check. The script of that run is not kept in the repository. That run did not check the sample file against `options_lookup.tsv` as buildstockbatch does before a run, so the first buildstockbatch run of a custom sample is the test of that check.
+
 ### Tests
 The tests of the CROP scripts need only `pytest`, not buildstockbatch or AWS access. From the repository root:
 

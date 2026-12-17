@@ -1,0 +1,38 @@
+# buildstockbatch configuration of the local test of the CROP custom sample: 9 models whose floor
+# area and window-to-wall ratio are drawn values and not range names (see "CROP custom sample" in
+# sampling/README.md). For a computer where buildstock_local runs: use this file from this folder
+# with `buildstock_local crop-custom-sample-test.yml`, then check the results with
+# sampling/check_drawn_values.py. This configuration has not run yet.
+schema_version: '0.3'
+buildstock_directory: ../
+project_directory: national
+output_directory: ../crop_custom_sample_test_output
+weather_files_url: https://data.nlr.gov/system/files/156/BuildStock_TMY3_FIPS.zip
+
+sampler:
+  type: precomputed
+  args:
+    sample_file: ../samples/crop-custom-sample-test.csv
+
+baseline:
+  n_buildings_represented: 9
+  custom_gems: True
+
+os_version: 3.10.0
+os_sha: 86d7e215a1
+workflow_generator:
+  type: commercial_default
+  args:
+    reporting_measures:
+    - measure_dir_name: SimulationOutputReport
+    - measure_dir_name: comstock_sensitivity_reports
+    - measure_dir_name: qoi_report
+    - measure_dir_name: simulation_settings_check
+      arguments:
+        run_sim_settings_checks: true
+    - measure_dir_name: emissions_reporting
+    - measure_dir_name: utility_bills
+    - measure_dir_name: run_directory_cleanup
+    timeseries_csv_export:
+        reporting_frequency: Timestep
+        inc_output_variables: false
