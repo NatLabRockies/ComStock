@@ -1,14 +1,22 @@
-# CROP test run on Kestrel, 1 of 3: the 9 models of samples/crop-custom-sample-test.csv, baseline only.
+# CROP test run on Kestrel, 1 of 3: the 9 models of samples/crop-custom-sample-test.csv, baseline only, uploads to S3.
 # Purpose: the check of a custom sample by buildstockbatch (drawn floor area and window-to-wall
-# ratio values), and the first run of this commit and its image on Kestrel. It is also the test
-# of the setup of the CROP project on Kestrel: run it before every other run.
-# The format is that of the ymls in use on Kestrel in 2026 (schema 0.5). Before the first run,
-# read "Test runs on Kestrel" in sampling/README.md: it gives the lines to check and the commands.
-schema_version: '0.5'
+# ratio values). It is also the test of the setup of the CROP project on Kestrel for this branch:
+# run it before every other run.
+# The settings are those of the first CROP test run that worked on Kestrel (the 8 models of
+# samples/bsb-integration-test.csv, baseline only). "Test runs on Kestrel" in sampling/README.md
+# gives the checks before the run and the check of its results.
+# Submit from this folder with the crop env active:
+#   module load python/3.12.12
+#   source /kfs2/projects/crop/buildstock/envs/crop-bsb/bin/activate
+#   buildstock_kestrel --validateonly crop-kestrel-check-9.yml
+#   buildstock_kestrel crop-kestrel-check-9.yml
+# Refresh the temporary keys in /kfs2/projects/crop/buildstock/aws_credentials.sh first.
+schema_version: '0.3'
 buildstock_directory: /kfs2/projects/crop/repos/ComStock
 project_directory: national
-output_directory: /kfs2/projects/crop/runs/test_runs/crop_check_9
+output_directory: /kfs2/projects/crop/runs/tests/crop_check_9
 weather_files_path: /kfs2/projects/crop/weather/BuildStock_2018_FIPS_HI.zip
+sys_image_dir: /kfs2/projects/crop/buildstock/apptainer_images
 
 sampler:
   type: precomputed
@@ -18,32 +26,33 @@ sampler:
 kestrel:
   account: crop
   n_jobs: 1
-  minutes_per_sim: 100
-  # 60 minutes are enough for 9 models, and a job with a short time limit starts sooner.
+  minutes_per_sim: 60
   postprocessing:
     time: 60
+    n_workers: 1
 
-# No aws block: the results stay in the output directory. To send them to S3 and Athena, add the
-# block of "Results on S3" in sampling/README.md with the bucket of CROP.
 postprocessing:
-  keep_individual_timeseries: true
+  keep_individual_timeseries: false
+  aws:
+    region_name: 'us-east-1'
+    s3:
+      bucket: crop-comstock-data
+      prefix: comstock/tests/
 
 baseline:
   n_buildings_represented: 9
   custom_gems: True
 
-# On Kestrel the gems come from the image and not from resources/Gemfile, so the image must have
-# the comstock-typical commit of the Gemfile. The image file is
-# /kfs2/shared-projects/buildstock/apptainer_images/OpenStudio-<os_version>.<os_sha>-Apptainer.sif.
-# os_sha is the first 12 characters of the comstock-typical ref of resources/Gemfile.
-# os_version is not set: give the tag of the image file that has this os_sha.
-os_version: set_the_image_tag
-os_sha: c444e474ca3c
-max_minutes_per_sim: 360
+# On Kestrel the gems come from the image and not from resources/Gemfile. The image file is
+# OpenStudio-<os_version>.<os_sha>-Apptainer.sif in sys_image_dir: os_sha is the build of
+# OpenStudio 3.10.0, and ct_adca4dea names the comstock-typical commit of the image.
+# sampling/README.md compares it with the commit of the Gemfile.
+os_version: os_3_10_0_ct_adca4dea
+os_sha: 86d7e215a1
+max_minutes_per_sim: 240
 
 workflow_generator:
   type: commercial_default
-  version: '2024.07.18'
   args:
     reporting_measures:
     - measure_dir_name: SimulationOutputReport
@@ -56,5 +65,5 @@ workflow_generator:
     - measure_dir_name: utility_bills
     - measure_dir_name: run_directory_cleanup
     timeseries_csv_export:
-       reporting_frequency: Timestep
-       inc_output_variables: false
+      reporting_frequency: Timestep
+      inc_output_variables: false

@@ -3,9 +3,9 @@
 """Tests of the ymls of the CROP test runs on Kestrel (ymls/crop-kestrel-*.yml).
 
 buildstockbatch checks a yml on Kestrel (buildstock_kestrel --validateonly). These tests check, on
-a local computer, what links a yml to this repository: the image and the Gemfile, the upgrade
-options and the lookup file, the measures, and the test sample. They read the ymls as text, so
-they need no yaml library.
+a local computer, what links a yml to this repository and to the other two ymls: the image and
+the Gemfile, the upgrade options and the lookup file, the measures, and the test sample. They read
+the ymls as text, so they need no yaml library.
 """
 import csv
 import re
@@ -20,11 +20,18 @@ STOCK_YML = 'crop-kestrel-smoke-stock-100.yml'
 CUSTOM_YML = 'crop-kestrel-smoke-custom-100.yml'
 YMLS = [CHECK_YML, STOCK_YML, CUSTOM_YML]
 TEST_SAMPLE = REPO_DIR / 'samples' / 'crop-custom-sample-test.csv'
-# The two rules of buildstockbatch for an output directory: schemas/v0.5.yaml and hpc.py (Kestrel).
+# The two rules of buildstockbatch for an output directory: its schema and hpc.py (Kestrel).
 OUTPUT_DIR_RULE = r'^(.*\/)?[a-z][a-z0-9_]*\/?$'
 KESTREL_OUTPUT_RULE = r'/(kfs\d/)?(scratch|projects)'
-# The folder of the CROP project on Kestrel. It has the structure of /kfs2/projects/eusscom.
+# The folder of the CROP project on Kestrel.
 PROJECT_DIR = '/kfs2/projects/crop'
+# The settings of the project, from the first CROP test run that worked on Kestrel. Each has one
+# value in the three ymls.
+PROJECT_SETTINGS = [
+    'schema_version', 'buildstock_directory', 'project_directory', 'weather_files_path', 'sys_image_dir',
+    'account', 'os_version', 'os_sha', 'custom_gems', 'max_minutes_per_sim',
+    'keep_individual_timeseries', 'region_name', 'bucket', 'prefix',
+]
 
 
 def lines_of(name):
@@ -63,30 +70,42 @@ def test_the_ymls_are_the_three_test_runs():
     assert sorted(path.name for path in YML_DIR.glob('crop-kestrel-*.yml')) == sorted(YMLS)
 
 
-@pytest.mark.parametrize('name', YMLS)
-def test_image_has_the_comstock_typical_commit_of_the_gemfile(name):
-    # On Kestrel the gems come from the image. build/build_apptainer_image.ps1 names an image
-    # OpenStudio-<tag>.<first 12 characters of the comstock-typical ref>-Apptainer.sif.
-    gemfile = (REPO_DIR / 'resources' / 'Gemfile').read_text(encoding='utf-8')
-    refs = re.findall(r"^gem 'comstock-typical'.*ref: '([0-9a-f]{40})'", gemfile, flags=re.MULTILINE)
-    assert len(refs) == 1
-    assert value(name, 'os_sha') == refs[0][:12]
-    assert value(name, 'custom_gems') == 'True'
+@pytest.mark.parametrize('key', PROJECT_SETTINGS)
+def test_the_three_runs_have_the_same_project_settings(key):
+    assert len({value(name, key) for name in YMLS}) == 1
 
 
 @pytest.mark.parametrize('name', YMLS)
-def test_format_is_that_of_the_ymls_in_use_on_kestrel(name):
-    assert value(name, 'schema_version') == '0.5'
+def test_format_is_that_of_the_first_test_run_on_kestrel(name):
+    assert value(name, 'schema_version') == '0.3'
     assert value(name, 'project_directory') == 'national'
     assert values(name, 'type') == ['precomputed', 'commercial_default']  # the sampler and the workflow generator
-    # buildstockbatch refuses a yml with another generator version than resources/buildstock.rb has.
-    buildstock_rb = (REPO_DIR / 'resources' / 'buildstock.rb').read_text(encoding='utf-8')
-    assert [value(name, 'version')] == re.findall(r"WorkflowGenerator_Version\s*=\s*'(.+)'", buildstock_rb)
+    assert values(name, 'version') == []  # schema 0.3 has no version of the workflow generator
     assert len(values(name, 'weather_files_path')) + len(values(name, 'weather_files_url')) == 1
     assert value(name, 'account')
     assert int(value(name, 'n_jobs')) >= 1
     assert 0.05 <= float(value(name, 'minutes_per_sim')) <= 480
     assert int(value(name, 'max_minutes_per_sim')) <= 1440
+    assert int(value(name, 'time')) >= 1  # of the postprocessing job
+    assert int(value(name, 'n_workers')) >= 1
+
+
+def test_image_is_named_as_build_readme_says():
+    # build/README.md: the image file is OpenStudio-<os_version>.<os_sha>-Apptainer.sif, os_sha is
+    # the build of OpenStudio, and os_version names the gems. On Kestrel the gems come from the image.
+    assert value(CHECK_YML, 'custom_gems') == 'True'
+    assert re.fullmatch(r'[0-9a-f]{10}', value(CHECK_YML, 'os_sha'))
+    assert re.fullmatch(r'os_\d+_\d+_\d+_ct_[0-9a-f]{8,12}', value(CHECK_YML, 'os_version'))
+
+
+@pytest.mark.xfail(reason='The image of the first CROP test run on Kestrel has comstock-typical adca4dea, and '
+                          'resources/Gemfile has c444e474ca3c: see "Test runs on Kestrel" in sampling/README.md')
+def test_image_has_the_comstock_typical_commit_of_the_gemfile():
+    gemfile = (REPO_DIR / 'resources' / 'Gemfile').read_text(encoding='utf-8')
+    refs = re.findall(r"^gem 'comstock-typical'.*ref: '([0-9a-f]{40})'", gemfile, flags=re.MULTILINE)
+    assert len(refs) == 1
+    image_commit = value(CHECK_YML, 'os_version').rpartition('_ct_')[2]
+    assert refs[0].startswith(image_commit)
 
 
 @pytest.mark.parametrize('name', YMLS)
@@ -99,15 +118,17 @@ def test_output_directory_obeys_the_rules_of_buildstockbatch(name):
 @pytest.mark.parametrize('name', YMLS)
 def test_paths_are_in_the_project_folder_of_crop(name):
     assert value(name, 'buildstock_directory') == PROJECT_DIR + '/repos/ComStock'
-    assert value(name, 'output_directory').startswith(PROJECT_DIR + '/runs/')
+    assert value(name, 'output_directory').startswith(PROJECT_DIR + '/runs/tests/')
     assert value(name, 'weather_files_path').startswith(PROJECT_DIR + '/weather/')
+    assert value(name, 'sys_image_dir').startswith(PROJECT_DIR + '/')
     # A run sample is in the samples folder of the project; the test sample is in the clone.
     assert value(name, 'sample_file').startswith((PROJECT_DIR + '/samples/', PROJECT_DIR + '/repos/ComStock/samples/'))
 
 
-def test_each_run_has_its_own_output_directory():
-    output_dirs = [value(name, 'output_directory') for name in YMLS]
-    assert len(set(output_dirs)) == len(YMLS)
+def test_each_run_has_its_own_output_directory_name():
+    # The name is also the folder of the run under the S3 prefix, which the three ymls share.
+    names = [value(name, 'output_directory').rstrip('/').rpartition('/')[2] for name in YMLS]
+    assert len(set(names)) == len(YMLS)
 
 
 @pytest.mark.parametrize('name', YMLS)

@@ -85,10 +85,10 @@ is a stale copy that no run reads; only `buildstock.csv` is read from `lib/housi
 
 `ymls/` holds buildstockbatch run configs (`national.yml` lists upgrades, reporting measures, OS version);
 `national/` is the buildstockbatch project directory (housing characteristics, seed, weather).
-`national.yml` has an old format (schema 0.3). `ymls/crop-kestrel-*.yml` have the format in use on Kestrel
-(schema 0.5); `sampling/README.md` ("Test runs on Kestrel") gives their commands. On Kestrel the gems come
-from the container image, not from `resources/Gemfile`: a yml's `os_sha` is the first 12 characters of the
-Gemfile's `comstock-typical` ref (`build/README.md`), and a change of that ref needs a new image.
+`ymls/crop-kestrel-*.yml` are the CROP test runs on Kestrel; `sampling/README.md` ("Test runs on Kestrel")
+gives their settings and commands. On Kestrel the gems come from the container image that a yml names with
+`sys_image_dir`, `os_version` and `os_sha`, not from `resources/Gemfile`: a change of the Gemfile's
+`comstock-typical` ref needs a new image (`build/README.md`).
 
 **Model-building library:** measures `require 'comstock-typical'`, a fork of openstudio-standards pinned by git
 SHA in `resources/Gemfile`. It keeps the `OpenstudioStandards` namespace. Do not write a bare
