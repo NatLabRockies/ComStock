@@ -10,10 +10,6 @@ With --previous (the committed integration sample), its buildings are kept first
 TSVs shows up as changed characteristics of the same buildings rather than a new set of buildings.
 A previous building is kept only if its bucket columns still match, since a building ID names a
 different bucket row once the bucket file changes. Delete the committed sample to pick afresh.
-
-Backup approach, if sampling the full bucket file takes too long: run this on the bucket file itself
-with --renumber and --columns building_type hvac_system_type, then sample only the picked rows by
-passing the output to tsv_sampling.py with -p and n_samples equal to its row count.
 """
 
 import argparse
@@ -71,7 +67,6 @@ def main():
     parser.add_argument("-n", "--n_rows", type=int, required=True, help="Number of rows to pick")
     parser.add_argument("--columns", nargs="+", default=DEFAULT_COLUMNS, help="Columns to cover, in priority order")
     parser.add_argument("--previous", type=Path, help="Earlier picks to keep where they still match")
-    parser.add_argument("--renumber", action="store_true", help="Number the picked rows 1 to n (for a bucket file)")
     args = parser.parse_args()
 
     fieldnames, rows = read_rows(args.input)
@@ -86,8 +81,7 @@ def main():
     with args.output.open("w", newline="", encoding="utf-8") as f:
         writer = csv.DictWriter(f, fieldnames=fieldnames, lineterminator="\n")
         writer.writeheader()
-        for number, row in enumerate(picked, 1):
-            writer.writerow({**row, "Building": number} if args.renumber else row)
+        writer.writerows(picked)
 
     for row in picked:
         print(f"Building {row['Building']}: " + ", ".join(f"{c}={row[c]}" for c in args.columns))

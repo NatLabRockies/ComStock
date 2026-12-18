@@ -120,8 +120,7 @@ jobs:
   # commit them to the branch (on push and manual runs, and on pull requests from this repository).
   # integration-tests simulates these buildings: it checks out the branch head, which has the sample
   # commit, and also downloads the sample artifact, so runs that skip the commit step (such as pull
-  # requests from forks) still use a changed sample. If full sampling proves too slow, see the backup
-  # approach in pick_integration_samples.py, which samples only the picked buckets.
+  # requests from forks) still use a changed sample.
   integration-samples:
     runs-on: ubuntu-24.04
     timeout-minutes: 180
