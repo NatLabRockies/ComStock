@@ -5,6 +5,24 @@ require 'openstudio'
 
 # start the measure
 class SimulationOutputReport < OpenStudio::Measure::ReportingMeasure
+  # HVAC capacities from EnergyPlus sizing results differ in their last digits between otherwise identical
+  # runs, likely because floating-point math differs between CPUs. Registering them with this many
+  # significant digits keeps results the same on every run. Other outputs come from EnergyPlus tabular
+  # reports, which EnergyPlus already rounds.
+  SIGNIFICANT_DIGITS = 6
+
+  # Rounds a Float to a number of significant digits; returns any other value, and zero, NaN and infinite
+  # values, unchanged.
+  #
+  # @param value [Object] value to round
+  # @param digits [Integer] significant digits to keep
+  # @return [Object] the rounded Float, or value unchanged
+  def round_to_significant_digits(value, digits)
+    return value unless value.is_a?(Float) && value.finite? && !value.zero?
+
+    value.round(digits - 1 - Math.log10(value.abs).floor).to_f
+  end
+
   # define the name that a user will see, this method may be deprecated as
   # the display name in PAT comes from the name field in measure.xml
   def name
@@ -268,6 +286,7 @@ class SimulationOutputReport < OpenStudio::Measure::ReportingMeasure
       cooling_component_cap_w = sql_file.execAndReturnFirstDouble(cooling_capacity_query)
       cooling_capacity_w += cooling_component_cap_w.get if cooling_component_cap_w.is_initialized
     end
+    cooling_capacity_w = round_to_significant_digits(cooling_capacity_w, SIGNIFICANT_DIGITS)
     runner.registerValue('hvac_cooling_capacity_w', cooling_capacity_w)
     runner.registerInfo("Registering #{cooling_capacity_w.round(2)} for hvac_cooling_capacity_w.")
 
@@ -287,6 +306,7 @@ class SimulationOutputReport < OpenStudio::Measure::ReportingMeasure
       heating_component_cap_w = sql_file.execAndReturnFirstDouble(heating_capacity_query)
       heating_capacity_w += heating_component_cap_w.get if heating_component_cap_w.is_initialized
     end
+    heating_capacity_w = round_to_significant_digits(heating_capacity_w, SIGNIFICANT_DIGITS)
     runner.registerValue('hvac_heating_capacity_w', heating_capacity_w)
     runner.registerInfo("Registering #{heating_capacity_w.round(2)} for hvac_heating_capacity_w.")
 

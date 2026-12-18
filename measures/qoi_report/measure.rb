@@ -43,6 +43,25 @@ require 'date'
 
 # start the measure
 class QOIReport < OpenStudio::Measure::ReportingMeasure
+  # Values calculated from EnergyPlus results differ in their last digits between otherwise identical runs,
+  # likely because floating-point math differs between CPUs. Registering them with this many significant
+  # digits keeps results the same on every run. Daily peaks come from single timesteps, so they drift more
+  # (up to about 1e-9 relative) than averages and totals (below 1e-11). Peak timing hours do not drift.
+  DAILY_PEAK_SIGNIFICANT_DIGITS = 4
+  SIGNIFICANT_DIGITS = 6
+
+  # Rounds a Float to a number of significant digits; returns any other value, and zero, NaN and infinite
+  # values, unchanged.
+  #
+  # @param value [Object] value to round
+  # @param digits [Integer] significant digits to keep
+  # @return [Object] the rounded Float, or value unchanged
+  def round_to_significant_digits(value, digits)
+    return value unless value.is_a?(Float) && value.finite? && !value.zero?
+
+    value.round(digits - 1 - Math.log10(value.abs).floor).to_f
+  end
+
   # human readable name
   def name
     'QOI Report'
@@ -438,11 +457,13 @@ class QOIReport < OpenStudio::Measure::ReportingMeasure
     seasons.each do |season, temperature_range|
       # Average daily base magnitude (by season) (3)
       report_sim_output(runner, "average_minimum_daily_use_#{season}_kw",
-                        average_daily_use(timeseries, temperature_range, 'min'), '', '')
+                        average_daily_use(timeseries, temperature_range, 'min'), '', '',
+                        significant_digits: SIGNIFICANT_DIGITS)
 
       # Average daily peak magnitude (by season) (3)
       report_sim_output(runner, "average_maximum_daily_use_#{season}_kw",
-                        average_daily_use(timeseries, temperature_range, 'max'), '', '')
+                        average_daily_use(timeseries, temperature_range, 'max'), '', '',
+                        significant_digits: SIGNIFICANT_DIGITS)
 
       # Average daily peak timing (by season) (3)
       report_sim_output(runner, "average_maximum_daily_timing_#{season}_hour",
@@ -450,7 +471,8 @@ class QOIReport < OpenStudio::Measure::ReportingMeasure
 
       # Top 10 daily seasonal peak magnitude (2)
       report_sim_output(runner, "average_of_top_ten_highest_peaks_use_#{season}_kw",
-                        average_daily_use(timeseries, temperature_range, 'max', 10), '', '')
+                        average_daily_use(timeseries, temperature_range, 'max', 10), '', '',
+                        significant_digits: SIGNIFICANT_DIGITS)
 
       # Top 10 seasonal timing of peak (2)
       report_sim_output(runner, "average_of_top_ten_highest_peaks_timing_#{season}_hour",
@@ -460,27 +482,31 @@ class QOIReport < OpenStudio::Measure::ReportingMeasure
     months.each do |month, month_val|
       # Daily peak minimum by month (12)
       report_sim_output(runner, "minimum_daily_peak_#{month}_kw",
-                        daily_peak_stats_by_month(timeseries, month_val, 'min'), '', '')
+                        daily_peak_stats_by_month(timeseries, month_val, 'min'), '', '',
+                        significant_digits: DAILY_PEAK_SIGNIFICANT_DIGITS)
 
       # Daily peak first quartile (25%) by month (12)
       report_sim_output(runner, "q1_daily_peak_#{month}_kw", daily_peak_stats_by_month(timeseries, month_val, 'q1'),
-                        '', '')
+                        '', '', significant_digits: DAILY_PEAK_SIGNIFICANT_DIGITS)
 
       # Daily peak median by month (12)
       report_sim_output(runner, "median_daily_peak_#{month}_kw",
-                        daily_peak_stats_by_month(timeseries, month_val, 'med'), '', '')
+                        daily_peak_stats_by_month(timeseries, month_val, 'med'), '', '',
+                        significant_digits: DAILY_PEAK_SIGNIFICANT_DIGITS)
 
       # Daily peak third quartile (75%) by month (12)
       report_sim_output(runner, "q3_daily_peak_#{month}_kw", daily_peak_stats_by_month(timeseries, month_val, 'q3'),
-                        '', '')
+                        '', '', significant_digits: DAILY_PEAK_SIGNIFICANT_DIGITS)
 
       # Daily peak maximum by month (12)
       report_sim_output(runner, "maximum_daily_peak_#{month}_kw",
-                        daily_peak_stats_by_month(timeseries, month_val, 'max'), '', '')
+                        daily_peak_stats_by_month(timeseries, month_val, 'max'), '', '',
+                        significant_digits: DAILY_PEAK_SIGNIFICANT_DIGITS)
 
       # Daily peak average by month (12)
       report_sim_output(runner, "mean_daily_peak_#{month}_kw",
-                        daily_peak_stats_by_month(timeseries, month_val, 'mean'), '', '')
+                        daily_peak_stats_by_month(timeseries, month_val, 'mean'), '', '',
+                        significant_digits: DAILY_PEAK_SIGNIFICANT_DIGITS)
 
       if grid_region_intialized
         # Daily peak average during grid peak window by month (12)
@@ -488,14 +514,16 @@ class QOIReport < OpenStudio::Measure::ReportingMeasure
                           "mean_daily_peak_grid_window_#{month}_kw",
                           daily_peak_stats_on_grid_peak_by_month(model, 4, timeseries, month_val, 'mean'),
                           '',
-                          '')
+                          '',
+                          significant_digits: SIGNIFICANT_DIGITS)
 
         # Daily peak average on grid peak by month (12)
         report_sim_output(runner,
                           "mean_daily_peak_grid_peak_#{month}_kw",
                           daily_peak_stats_on_grid_peak_by_month(model, 1, timeseries, month_val, 'mean'),
                           '',
-                          '')
+                          '',
+                          significant_digits: SIGNIFICANT_DIGITS)
       end
 
       # Daily peak timing median by month (12)
@@ -504,7 +532,8 @@ class QOIReport < OpenStudio::Measure::ReportingMeasure
 
       # Energy by month (12)
       report_sim_output(runner, "total_electricity_use_#{month}_kwh", monthly_energy(timeseries, month_val, 'total'),
-                        '', '')
+                        '', '',
+                        significant_digits: SIGNIFICANT_DIGITS)
     end
 
     sql_file.close
@@ -753,8 +782,10 @@ class QOIReport < OpenStudio::Measure::ReportingMeasure
   # @param os_units [TODO] TODO
   # @param desired_units [TODO] TODO
   # @param percent_of_val [TODO] TODO
+  # @param significant_digits [Integer, nil] significant digits to round to; nil does not round
   # @return [TODO] TODO
-  def report_sim_output(runner, name, total_val, os_units, desired_units, percent_of_val = 1.0)
+  def report_sim_output(runner, name, total_val, os_units, desired_units, percent_of_val = 1.0,
+                        significant_digits: nil)
     if total_val.nil?
       runner.registerInfo("Registering (blank) for #{name}.")
       return
@@ -765,6 +796,7 @@ class QOIReport < OpenStudio::Measure::ReportingMeasure
                    else
                      OpenStudio.convert(total_val, os_units, desired_units).get
                    end
+    val_in_units = round_to_significant_digits(val_in_units, significant_digits) if significant_digits
     runner.registerValue(name, val_in_units)
     runner.registerInfo("Registering #{val_in_units.round(2)} for #{name}.")
   end

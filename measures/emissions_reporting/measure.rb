@@ -54,6 +54,34 @@ end
 
 # start the measure
 class EmissionsReporting < OpenStudio::Measure::ReportingMeasure
+  # Values calculated from EnergyPlus results differ in their last digits between otherwise identical runs,
+  # likely because floating-point math differs between CPUs. Registering them with this many significant
+  # digits keeps results the same on every run; drift so far has stayed below 1e-11 relative.
+  SIGNIFICANT_DIGITS = 6
+
+  # Rounds a Float to a number of significant digits; returns any other value, and zero, NaN and infinite
+  # values, unchanged.
+  #
+  # @param value [Object] value to round
+  # @param digits [Integer] significant digits to keep
+  # @return [Object] the rounded Float, or value unchanged
+  def round_to_significant_digits(value, digits)
+    return value unless value.is_a?(Float) && value.finite? && !value.zero?
+
+    value.round(digits - 1 - Math.log10(value.abs).floor).to_f
+  end
+
+  # Registers a value with runner.registerValue, rounding a Float to SIGNIFICANT_DIGITS significant digits.
+  #
+  # @param runner [OpenStudio::Measure::OSRunner] OpenStudio measure runner
+  # @param name [String] output name
+  # @param value [Object] output value
+  # @param units [Array<String>] optional units
+  # @return [void]
+  def register_value(runner, name, value, *units)
+    runner.registerValue(name, round_to_significant_digits(value, SIGNIFICANT_DIGITS), *units)
+  end
+
   # define the name that a user will see, this method may be deprecated as
   # the display name in PAT comes from the name field in measure.xml
   def name
@@ -582,15 +610,15 @@ class EmissionsReporting < OpenStudio::Measure::ReportingMeasure
       annual_natural_gas_emissions_so2_kg += natural_gas_values.map { |v| v * j_to_kbtu * natural_gas_emissions_factor_so2_kg_per_kbtu }.sum
     end
     runner.registerInfo("Annual natural gas emissions (kg CO2e): #{annual_natural_gas_emissions_co2e_kg.round(2)}")
-    runner.registerValue('annual_natural_gas_ghg_emissions_kg', annual_natural_gas_emissions_co2e_kg)
+    register_value(runner, 'annual_natural_gas_ghg_emissions_kg', annual_natural_gas_emissions_co2e_kg)
     runner.registerInfo("Annual natural gas NOx emissions (kg): #{annual_natural_gas_emissions_nox_kg}")
-    runner.registerValue('annual_natural_gas_nox_emissions_kg', annual_natural_gas_emissions_nox_kg)
+    register_value(runner, 'annual_natural_gas_nox_emissions_kg', annual_natural_gas_emissions_nox_kg)
     runner.registerInfo("Annual natural gas CO emissions (kg): #{annual_natural_gas_emissions_co_kg}")
-    runner.registerValue('annual_natural_gas_co_emissions_kg', annual_natural_gas_emissions_co_kg)
+    register_value(runner, 'annual_natural_gas_co_emissions_kg', annual_natural_gas_emissions_co_kg)
     runner.registerInfo("Annual natural gas PM emissions (kg): #{annual_natural_gas_emissions_pm_kg}")
-    runner.registerValue('annual_natural_gas_pm_emissions_kg', annual_natural_gas_emissions_pm_kg)
+    register_value(runner, 'annual_natural_gas_pm_emissions_kg', annual_natural_gas_emissions_pm_kg)
     runner.registerInfo("Annual natural gas SO2 emissions (kg): #{annual_natural_gas_emissions_so2_kg}")
-    runner.registerValue('annual_natural_gas_so2_emissions_kg', annual_natural_gas_emissions_so2_kg)
+    register_value(runner, 'annual_natural_gas_so2_emissions_kg', annual_natural_gas_emissions_so2_kg)
 
     # get run period fuel oil values
     annual_fuel_oil_emissions_co2e_kg = 0.0
@@ -610,15 +638,15 @@ class EmissionsReporting < OpenStudio::Measure::ReportingMeasure
       annual_fuel_oil_emissions_so2_kg += fuel_oil_values.map { |v| v * j_to_kbtu * fuel_oil_emissions_factor_so2_kg_per_kbtu }.sum
     end
     runner.registerInfo("Annual fuel oil emissions (kg CO2e): #{annual_fuel_oil_emissions_co2e_kg.round(2)}")
-    runner.registerValue('annual_fuel_oil_ghg_emissions_kg', annual_fuel_oil_emissions_co2e_kg)
+    register_value(runner, 'annual_fuel_oil_ghg_emissions_kg', annual_fuel_oil_emissions_co2e_kg)
     runner.registerInfo("Annual fuel oil NOx emissions (kg): #{annual_fuel_oil_emissions_nox_kg}")
-    runner.registerValue('annual_fuel_oil_nox_emissions_kg', annual_fuel_oil_emissions_nox_kg)
+    register_value(runner, 'annual_fuel_oil_nox_emissions_kg', annual_fuel_oil_emissions_nox_kg)
     runner.registerInfo("Annual fuel oil CO emissions (kg): #{annual_fuel_oil_emissions_co_kg}")
-    runner.registerValue('annual_fuel_oil_co_emissions_kg', annual_fuel_oil_emissions_co_kg)
+    register_value(runner, 'annual_fuel_oil_co_emissions_kg', annual_fuel_oil_emissions_co_kg)
     runner.registerInfo("Annual fuel oil PM emissions (kg): #{annual_fuel_oil_emissions_pm_kg}")
-    runner.registerValue('annual_fuel_oil_pm_emissions_kg', annual_fuel_oil_emissions_pm_kg)
+    register_value(runner, 'annual_fuel_oil_pm_emissions_kg', annual_fuel_oil_emissions_pm_kg)
     runner.registerInfo("Annual fuel oil SO2 emissions (kg): #{annual_fuel_oil_emissions_so2_kg}")
-    runner.registerValue('annual_fuel_oil_so2_emissions_kg', annual_fuel_oil_emissions_so2_kg)
+    register_value(runner, 'annual_fuel_oil_so2_emissions_kg', annual_fuel_oil_emissions_so2_kg)
 
     # get run period propane values
     annual_propane_emissions_co2e_kg = 0.0
@@ -638,15 +666,15 @@ class EmissionsReporting < OpenStudio::Measure::ReportingMeasure
       annual_propane_emissions_so2_kg += propane_values.map { |val| val * j_to_kbtu * propane_emissions_factor_so2_kg_per_kbtu }.sum
     end
     runner.registerInfo("Annual propane emissions (kg CO2e): #{annual_propane_emissions_co2e_kg.round(2)}")
-    runner.registerValue('annual_propane_ghg_emissions_kg', annual_propane_emissions_co2e_kg)
+    register_value(runner, 'annual_propane_ghg_emissions_kg', annual_propane_emissions_co2e_kg)
     runner.registerInfo("Annual propane NOx emissions (kg): #{annual_propane_emissions_nox_kg}")
-    runner.registerValue('annual_propane_nox_emissions_kg', annual_propane_emissions_nox_kg)
+    register_value(runner, 'annual_propane_nox_emissions_kg', annual_propane_emissions_nox_kg)
     runner.registerInfo("Annual propane CO emissions (kg): #{annual_propane_emissions_co_kg}")
-    runner.registerValue('annual_propane_co_emissions_kg', annual_propane_emissions_co_kg)
+    register_value(runner, 'annual_propane_co_emissions_kg', annual_propane_emissions_co_kg)
     runner.registerInfo("Annual propane PM emissions (kg): #{annual_propane_emissions_pm_kg}")
-    runner.registerValue('annual_propane_pm_emissions_kg', annual_propane_emissions_pm_kg)
+    register_value(runner, 'annual_propane_pm_emissions_kg', annual_propane_emissions_pm_kg)
     runner.registerInfo("Annual propane SO2 emissions (kg): #{annual_propane_emissions_so2_kg}")
-    runner.registerValue('annual_propane_so2_emissions_kg', annual_propane_emissions_so2_kg)
+    register_value(runner, 'annual_propane_so2_emissions_kg', annual_propane_emissions_so2_kg)
 
     # get run period district cooling values
     annual_district_cooling_emissions_co2e_kg = 0
@@ -658,7 +686,7 @@ class EmissionsReporting < OpenStudio::Measure::ReportingMeasure
       annual_district_cooling_emissions_co2e_kg += district_cooling_values.map { |val| val * j_to_kbtu * district_cooling_emissions_factor_co2e_kg_per_kbtu }.sum
     end
     runner.registerInfo("Annual hourly district cooling emissions (kg CO2e): #{annual_district_cooling_emissions_co2e_kg.round(2)}")
-    runner.registerValue('annual_district_cooling_ghg_emissions_kg', annual_district_cooling_emissions_co2e_kg)
+    register_value(runner, 'annual_district_cooling_ghg_emissions_kg', annual_district_cooling_emissions_co2e_kg)
 
     # get run period district heating values
     annual_district_heating_emissions_co2e_kg = 0
@@ -677,7 +705,7 @@ class EmissionsReporting < OpenStudio::Measure::ReportingMeasure
       annual_district_heating_emissions_co2e_kg += district_heating_steam_values.map { |val| val * j_to_kbtu * district_heating_emissions_factor_co2e_kg_per_kbtu }.sum
     end
     runner.registerInfo("Annual hourly district heating emissions (kg CO2e): #{annual_district_heating_emissions_co2e_kg.round(2)}")
-    runner.registerValue('annual_district_heating_ghg_emissions_kg', annual_district_heating_emissions_co2e_kg)
+    register_value(runner, 'annual_district_heating_ghg_emissions_kg', annual_district_heating_emissions_co2e_kg)
 
     # fuel end-use emissions
     enduses.push(['TotalHVAC']).flatten.each do |enduse|
@@ -693,7 +721,7 @@ class EmissionsReporting < OpenStudio::Measure::ReportingMeasure
         total_enduse_gas_emissions_co2e_kg = gas_enduse_values.map { |val| val * j_to_kbtu * natural_gas_emissions_factor_co2e_kg_per_kbtu }.sum
       end
       runner.registerInfo("Annual total natural gas #{enduse} emissions (kg CO2e): #{total_enduse_gas_emissions_co2e_kg.round(2)}")
-      runner.registerValue("annual_#{enduse.underscore}_natural_gas_ghg_emissions_kg", total_enduse_gas_emissions_co2e_kg)
+      register_value(runner, "annual_#{enduse.underscore}_natural_gas_ghg_emissions_kg", total_enduse_gas_emissions_co2e_kg)
 
       # get run period propane end-use values
       total_enduse_propane_emissions_co2e_kg = 0
@@ -705,7 +733,7 @@ class EmissionsReporting < OpenStudio::Measure::ReportingMeasure
         total_enduse_propane_emissions_co2e_kg = propane_enduse_values.map { |val| val * j_to_kbtu * propane_emissions_factor_co2e_kg_per_kbtu }.sum
       end
       runner.registerInfo("Annual total propane #{enduse} emissions (kg CO2e): #{total_enduse_propane_emissions_co2e_kg.round(2)}.")
-      runner.registerValue("annual_#{enduse.underscore}_propane_ghg_emissions_kg", total_enduse_propane_emissions_co2e_kg)
+      register_value(runner, "annual_#{enduse.underscore}_propane_ghg_emissions_kg", total_enduse_propane_emissions_co2e_kg)
 
       # get run period fuel oil end-use values
       total_enduse_fuel_oil_emissions_co2e_kg = 0
@@ -717,7 +745,7 @@ class EmissionsReporting < OpenStudio::Measure::ReportingMeasure
         total_enduse_fuel_oil_emissions_co2e_kg = fuel_oil_enduse_values.map { |val| val * j_to_kbtu * fuel_oil_emissions_factor_co2e_kg_per_kbtu }.sum
       end
       runner.registerInfo("Annual total fuel oil #{enduse} emissions (kg CO2e): #{total_enduse_fuel_oil_emissions_co2e_kg.round(2)}.")
-      runner.registerValue("annual_#{enduse.underscore}_fuel_oil_ghg_emissions_kg", total_enduse_fuel_oil_emissions_co2e_kg)
+      register_value(runner, "annual_#{enduse.underscore}_fuel_oil_ghg_emissions_kg", total_enduse_fuel_oil_emissions_co2e_kg)
 
       # get run period district cooling end-use values
       total_enduse_district_cooling_emissions_co2e_kg = 0
@@ -729,7 +757,7 @@ class EmissionsReporting < OpenStudio::Measure::ReportingMeasure
         total_enduse_district_cooling_emissions_co2e_kg = district_cooling_enduse_values.map { |val| val * j_to_kbtu * district_cooling_emissions_factor_co2e_kg_per_kbtu }.sum
       end
       runner.registerInfo("Annual total district cooling #{enduse} emissions (kg CO2e): #{total_enduse_district_cooling_emissions_co2e_kg.round(2)}.")
-      runner.registerValue("annual_#{enduse.underscore}_district_cooling_ghg_emissions_kg", total_enduse_district_cooling_emissions_co2e_kg)
+      register_value(runner, "annual_#{enduse.underscore}_district_cooling_ghg_emissions_kg", total_enduse_district_cooling_emissions_co2e_kg)
 
       # get run period district heating end-use values
       total_enduse_district_heating_emissions_co2e_kg = 0
@@ -748,7 +776,7 @@ class EmissionsReporting < OpenStudio::Measure::ReportingMeasure
         total_enduse_district_heating_emissions_co2e_kg += district_heating_steam_enduse_values.map { |val| val * j_to_kbtu * district_heating_emissions_factor_co2e_kg_per_kbtu }.sum
       end
       runner.registerInfo("Annual total district heating #{enduse} emissions (kg CO2e): #{total_enduse_district_heating_emissions_co2e_kg.round(2)}.")
-      runner.registerValue("annual_#{enduse.underscore}_district_heating_ghg_emissions_kg", total_enduse_district_heating_emissions_co2e_kg)
+      register_value(runner, "annual_#{enduse.underscore}_district_heating_ghg_emissions_kg", total_enduse_district_heating_emissions_co2e_kg)
     end
 
     # calculate eGRID subregion emissions
@@ -770,14 +798,14 @@ class EmissionsReporting < OpenStudio::Measure::ReportingMeasure
       runner.registerInfo("eGRID #{year} emissions factor for '#{egrid_region}' is #{egrid_co2e_kg_per_mwh.round(2)} CO2e kg per MWh")
       annual_egrid_emissions_co2e_kg = hourly_electricity_mwh.inject(:+) * egrid_co2e_kg_per_mwh
       runner.registerInfo("Annual eGRID #{year} subregion emissions CO2e kg: #{annual_egrid_emissions_co2e_kg.round(2)}")
-      runner.registerValue("annual_electricity_ghg_emissions_egrid_#{year}_subregion_kg", annual_egrid_emissions_co2e_kg)
+      register_value(runner, "annual_electricity_ghg_emissions_egrid_#{year}_subregion_kg", annual_egrid_emissions_co2e_kg)
 
       # electricity end-uses
       electricity_enduse_results.each do |enduse_key, enduse_array|
         enduse_name = enduse_key.gsub('_mwh', '')
         annual_egrid_enduse_emissions_co2e_kg = enduse_array.sum * egrid_co2e_kg_per_mwh
         runner.registerInfo("Annual eGRID #{year} subregion #{enduse_name} emissions CO2e kg: #{annual_egrid_enduse_emissions_co2e_kg.round(2)}")
-        runner.registerValue("annual_#{enduse_name}_electricity_ghg_emissions_egrid_#{year}_subregion_kg", annual_egrid_enduse_emissions_co2e_kg)
+        register_value(runner, "annual_#{enduse_name}_electricity_ghg_emissions_egrid_#{year}_subregion_kg", annual_egrid_enduse_emissions_co2e_kg)
       end
 
       # seasonal for 2021
@@ -795,7 +823,7 @@ class EmissionsReporting < OpenStudio::Measure::ReportingMeasure
         seasonal_daily_vals_egrid.each do |season, daily_vals|
           seasonal_daily_egrid_emissions_co2e_kg = daily_vals.sum.to_f / daily_vals.size
           runner.registerInfo("Season #{season} daily average eGRID #{year} subregion emissions CO2e kg: #{seasonal_daily_egrid_emissions_co2e_kg.round(2)}")
-          runner.registerValue("#{season}_daily_average_electricity_ghg_emissions_egrid_#{year}_subregion_kg", seasonal_daily_egrid_emissions_co2e_kg)
+          register_value(runner, "#{season}_daily_average_electricity_ghg_emissions_egrid_#{year}_subregion_kg", seasonal_daily_egrid_emissions_co2e_kg)
         end
       end
     end
@@ -819,14 +847,14 @@ class EmissionsReporting < OpenStudio::Measure::ReportingMeasure
       runner.registerInfo("eGRID #{year} emissions factor for '#{egrid_state}' is #{egrid_co2e_kg_per_mwh.round(2)} CO2e kg per MWh")
       annual_egrid_emissions_co2e_kg = hourly_electricity_mwh.inject(:+) * egrid_co2e_kg_per_mwh
       runner.registerInfo("Annual eGRID #{year} state emissions CO2e kg: #{annual_egrid_emissions_co2e_kg.round(2)}")
-      runner.registerValue("annual_electricity_ghg_emissions_egrid_#{year}_state_kg", annual_egrid_emissions_co2e_kg)
+      register_value(runner, "annual_electricity_ghg_emissions_egrid_#{year}_state_kg", annual_egrid_emissions_co2e_kg)
 
       # electricity end-uses
       electricity_enduse_results.each do |enduse_key, enduse_array|
         enduse_name = enduse_key.gsub('_mwh', '')
         annual_egrid_enduse_emissions_co2e_kg = enduse_array.sum * egrid_co2e_kg_per_mwh
         runner.registerInfo("Annual eGRID #{year} subregion #{enduse_name} emissions CO2e kg: #{annual_egrid_enduse_emissions_co2e_kg.round(2)}")
-        runner.registerValue("annual_#{enduse_name}_electricity_ghg_emissions_egrid_#{year}_state_kg", annual_egrid_enduse_emissions_co2e_kg)
+        register_value(runner, "annual_#{enduse_name}_electricity_ghg_emissions_egrid_#{year}_state_kg", annual_egrid_enduse_emissions_co2e_kg)
       end
 
       # seasonal for 2021
@@ -844,7 +872,7 @@ class EmissionsReporting < OpenStudio::Measure::ReportingMeasure
         seasonal_daily_vals_egrid.each do |season, daily_vals|
           seasonal_daily_egrid_emissions_co2e_kg = daily_vals.sum.to_f / daily_vals.size
           runner.registerInfo("Season #{season} daily average eGRID #{year} state emissions CO2e kg: #{seasonal_daily_egrid_emissions_co2e_kg.round(2)}")
-          runner.registerValue("#{season}_daily_average_electricity_ghg_emissions_egrid_#{year}_state_kg", seasonal_daily_egrid_emissions_co2e_kg)
+          register_value(runner, "#{season}_daily_average_electricity_ghg_emissions_egrid_#{year}_state_kg", seasonal_daily_egrid_emissions_co2e_kg)
         end
       end
     end
@@ -892,7 +920,7 @@ class EmissionsReporting < OpenStudio::Measure::ReportingMeasure
       annual_electricity_emissions_co2e_kg = hourly_electricity_emissions_kg.inject(:+)
       runner.registerInfo("Annual hourly emissions for cambium scenario '#{scenario}' (kg CO2e): #{annual_electricity_emissions_co2e_kg.round(2)}")
       register_value_name = "annual_electricity_ghg_emissions_#{scenario}_kg"
-      runner.registerValue(register_value_name.to_s, annual_electricity_emissions_co2e_kg)
+      register_value(runner, register_value_name.to_s, annual_electricity_emissions_co2e_kg)
 
       # end-use emissions
       electricity_enduse_results.each do |enduse_key, enduse_array|
@@ -914,7 +942,7 @@ class EmissionsReporting < OpenStudio::Measure::ReportingMeasure
         end
         annual_enduse_electricity_emisssions_co2e_kg = hourly_enduse_electricity_emissions_kg.sum
         runner.registerInfo("Annual hourly #{enduse_name} emissions for cambium scenario '#{scenario} (kg CO2e): #{annual_enduse_electricity_emisssions_co2e_kg.round(2)}")
-        runner.registerValue("annual_#{enduse_name}_electricity_ghg_emissions_#{scenario}_kg", annual_enduse_electricity_emisssions_co2e_kg)
+        register_value(runner, "annual_#{enduse_name}_electricity_ghg_emissions_#{scenario}_kg", annual_enduse_electricity_emisssions_co2e_kg)
       end
 
       # seasonal for two selectec scenarios
@@ -932,7 +960,7 @@ class EmissionsReporting < OpenStudio::Measure::ReportingMeasure
         seasonal_daily_vals.each do |season, daily_vals|
           seasonal_daily_emissions_co2e_kg = daily_vals.sum.to_f / daily_vals.size
           runner.registerInfo("Season #{season} daily average emissions for cambium scenario '#{scenario}' (kg CO2e): #{seasonal_daily_emissions_co2e_kg.round(2)}")
-          runner.registerValue("#{season}_daily_average_electricity_ghg_emissions_#{scenario}_kg", seasonal_daily_emissions_co2e_kg)
+          register_value(runner, "#{season}_daily_average_electricity_ghg_emissions_#{scenario}_kg", seasonal_daily_emissions_co2e_kg)
         end
       end
     end
