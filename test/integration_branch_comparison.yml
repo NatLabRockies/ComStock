@@ -1,7 +1,7 @@
 # Paths are relative to the ComStock repository root.
 feature_results_dir: test/base_results/upgrades
 # For local real-base comparisons, set this to a checkout of the base branch.
-# The commented workflow steps set it only for pull-request runs.
+# The workflow sets it for pull-request runs whose base branch has results.
 # base_results_dir: test/base_branch_checkout/test/base_results/upgrades
 output_dir: test/base_results/upgrades/branch_comparison_plots
 feature_label: Feature branch

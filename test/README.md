@@ -12,15 +12,13 @@ values on the y-axis, with equality and +/-10% lines.
 This assumes building IDs refer to the same sampled buildings on both branches.
 Unmatched rows are reported in the CSV and workflow log.
 
-Until base-branch results are available, the base series is mocked by applying
-seeded noise to each feature-branch result. To use real local base results later,
-set `base_results_dir` in the YAML file. The script does not fetch branches or
-download results.
+Without `base_results_dir`, the base series is mocked by applying seeded noise
+to each feature-branch result. To compare against real results locally, set
+`base_results_dir` in the YAML file to a checkout of the base branch. The script
+does not fetch branches or download results.
 
 The integration workflow runs the plot after preparing published results and
-uploads the HTML and CSV as the `integration-branch-comparison` artifact. It
-currently runs on `ci-testing` pushes or manual dispatch, not pull requests.
-Once pull-request runs and base results are available, enable the commented
-base-branch checkout and configuration steps in `.github/workflows/config.yml`.
-They set `base_results_dir` for pull requests only; push and manual runs
-continue using mocked results.
+uploads the HTML and CSV as the `integration-branch-comparison` artifact. On
+pull requests it checks out the base branch's committed results and sets
+`base_results_dir` to them. Push and manual runs, and pull requests whose base
+branch has no committed results yet, use mocked results.

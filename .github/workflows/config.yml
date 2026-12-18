@@ -1,10 +1,10 @@
 name: Unit and Integration Tests
 
-# Allow branch-only testing before this workflow is merged.
 on:
-  workflow_dispatch:
+  pull_request:
   push:
-    branches: [ci-testing]
+    branches: [main]
+  workflow_dispatch:
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
@@ -378,30 +378,39 @@ jobs:
             fi
           done < <(git ls-files -z -- 'test/base_results/upgrades/results_up*.csv')
 
-      # Once base-branch results are available and pull_request runs are enabled,
-      # uncomment these steps to use real results for pull requests only.
-      # - name: Checkout base branch results
-      #   if: github.event_name == 'pull_request'
-      #   uses: actions/checkout@v6
-      #   with:
-      #     ref: ${{ github.event.pull_request.base.sha }}
-      #     path: test/base_branch_checkout
-      #     persist-credentials: false
-      # - name: Configure base branch comparison
-      #   if: github.event_name == 'pull_request'
-      #   run: |
-      #     python - <<'PY'
-      #     import os
-      #     from pathlib import Path
-      #     import yaml
-      #
-      #     config = yaml.safe_load(Path('test/integration_branch_comparison.yml').read_text())
-      #     config['base_results_dir'] = 'test/base_branch_checkout/test/base_results/upgrades'
-      #     config_path = Path(os.environ['RUNNER_TEMP']) / 'integration_branch_comparison.yml'
-      #     config_path.write_text(yaml.safe_dump(config))
-      #     with open(os.environ['GITHUB_ENV'], 'a') as env_file:
-      #         env_file.write(f'COMPARISON_CONFIG={config_path}\n')
-      #     PY
+      # Pull requests compare against the results committed on the base branch. Push and manual runs,
+      # and pull requests whose base branch has no results yet, plot against mocked base results.
+      - name: Checkout base branch results
+        if: github.event_name == 'pull_request'
+        uses: actions/checkout@v6
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          path: test/base_branch_checkout
+          sparse-checkout: test/base_results/upgrades
+          persist-credentials: false
+
+      - name: Configure base branch comparison
+        if: github.event_name == 'pull_request'
+        env:
+          BASE_LABEL: ${{ github.event.pull_request.base.ref }}
+        run: |
+          python - <<'PY'
+          import os
+          from pathlib import Path
+          import yaml
+
+          base_results_dir = 'test/base_branch_checkout/test/base_results/upgrades'
+          if not any(Path(base_results_dir).glob('results_up*.csv')):
+              print('::notice::The base branch has no integration results yet; plotting against mocked base results')
+              raise SystemExit(0)
+          config = yaml.safe_load(Path('test/integration_branch_comparison.yml').read_text())
+          config['base_results_dir'] = base_results_dir
+          config['base_label'] = os.environ['BASE_LABEL']
+          config_path = Path(os.environ['RUNNER_TEMP']) / 'integration_branch_comparison.yml'
+          config_path.write_text(yaml.safe_dump(config))
+          with open(os.environ['GITHUB_ENV'], 'a') as env_file:
+              env_file.write(f'COMPARISON_CONFIG={config_path}\n')
+          PY
 
       - name: Plot integration branch comparison
         run: python test/plot_integration_branch_comparison.py --config "${COMPARISON_CONFIG:-test/integration_branch_comparison.yml}"
