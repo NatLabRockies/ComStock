@@ -126,7 +126,7 @@ other templates are baseline only and have no upgrade settings. The single-run t
 | `REBUILD_ATHENA_TABLES` | `True` removes all of the run's S3 exports and Athena tables, every upgrade, and exports this pass's. `False` builds only what is missing. A pass whose weights differ from the tables' stops until it is `True` (see **Weights**). |
 | `ATHENA_EXPORTS` | In `compare_upgrades`: `'auto'`, or levels to add. See **Exports**. |
 | `LOCAL_EXPORTS` | Local copies of the metadata aggregates for other tools such as Tableau, in the run's folder: `'national_by_state'` and/or `'by_state_and_county'`. Nothing in postprocessing reads them. |
-| `MAKE_RESULTS_DASHBOARD`, `INCLUDE_AMI`, `COMPARE_TO_RELEASES`, `MAKE_COMPARISON_PLOTS` | The outputs: the dashboard, its AMI tab, published releases to compare against, and the template's figures. See "Results dashboard" below. |
+| `MAKE_RESULTS_DASHBOARD`, `MAKE_RELEASE_DASHBOARD`, `INCLUDE_AMI`, `COMPARE_TO_RELEASES`, `MAKE_COMPARISON_PLOTS` | The outputs: the dashboard, the release folder beside it, its AMI tab, published releases to compare against, and the template's figures. See "Results dashboard" below. |
 | `KESTREL_JOB` | In every template. `None` (default) runs the driver where you start it. On Kestrel, a dict with at least the account, such as `dict(account='eusscom')`, queues the driver as a Slurm job when you start it on a login node. See "Running on Kestrel" below. |
 
 The **Upgrades** section of `compare_upgrades`:
@@ -428,6 +428,28 @@ allocation is drawn from it and names it), `output/CBECS 2018/` and
 line `results dashboard: ...` states the exact path; metric CSVs, `findings.md` and
 the exact SQL are in that `results_dashboard/` folder.
 
+**The release page.** `MAKE_RELEASE_DASHBOARD = True` (with `MAKE_RESULTS_DASHBOARD`)
+also writes `results_dashboard/comparison_plots/`, the folder published with a release
+on OEDI, from the same metrics, so it costs no further queries. It holds
+`comparison_dashboard.html`, a `data/` folder with the numbers behind its figures as
+CSV files, `data_dictionary.tsv` (every column: type, units, description), a
+`README.md`, and `provenance.json` (the tables read, the code commit, and a checksum
+for each file). The page is for readers of a release: the run against
+CBECS 2018 and AMI, and its design parameters, with no measure tabs and without the
+tables that serve model development (simulation completion, the ranked segment gaps,
+the AMI statistics tables and the unweighted parameter spread). The run under review
+is drawn right-most; the other runs and `COMPARE_TO_RELEASES` are offered in the
+header, unchecked. An "About these comparisons" tab replaces Coverage: what CBECS and
+the AMI data can and cannot show (CBECS sampling error and modeled end uses; why the
+AMI comparisons are normalized), with references. The page and the files name each
+AMI region for its utility or city and its states, such as "Pepco (DC, MD)", because
+no region covers a whole state; `ami_regions.csv` lists its counties.
+`release_package.NAME_AMI_REGIONS = False` names them by their states alone.
+`results_dashboard_from_athena.py.template`
+builds the same folder for a published release (`MAKE_RELEASE_DASHBOARD`).
+*NREL Staff - Publishing the release comparison package* below gives the steps for the folder
+that goes to OEDI.
+
 Notes:
  - **Comparing your run to a published release** is what `COMPARE_TO_RELEASES`
    in each driver is for -- "is my run better or worse than the last release?".
@@ -523,6 +545,54 @@ and crawls the tables.
 `compare_runs_and_upgrades.py.template` with only `athena` and `release` entries does the same
 job from one run list, and can take the not-yet-crawled runs as `process` entries.
 
+### NREL Staff - Publishing the release comparison package
+
+A release publishes `comparison_plots/` beside its data on OEDI: the release page and the data behind
+it ("The release page" above). Build it from the release's published tables in `buildstock_sdr`, not
+from the run on Kestrel. The page reads only those tables, CBECS and the AMI data, so a laptop with AWS
+access to the resbldg account is enough: the queries run in Athena, and the first run on a machine
+downloads the CBECS and AMI truth data. The published tables are also what readers download, so the
+page describes exactly the published data.
+
+1. Merge the code into the release branch, and check out the commit that the release will be tagged
+   at, with no changes under `comstockpostproc/`. `provenance.json` records the commit and whether the
+   code had uncommitted changes, and an upload refuses a package built from changed code.
+2. Copy `results_dashboard_from_athena.py.template` to `results_dashboard_from_athena.py`. `primary` is
+   the release and `others` is the release before it, each by its published `md_table` in
+   `buildstock_sdr`. Set `MAKE_RELEASE_DASHBOARD = True`. With it, every query runs again: results
+   cached on this machine never expire, and a table crawled again since would answer from its old
+   results.
+3. Run it from `postprocessing/`. The package is
+   `output/ComStock <key>/results_dashboard/comparison_plots/`. The rest of `results_dashboard/`
+   (`manifest.json`, `metrics/`, and `queries/` with the exact SQL) records how the package was made.
+   Keep it, but do not publish it.
+4. Open `comparison_dashboard.html` and read `provenance.json`: the commit,
+   `"uncommitted_changes": false`, each release's tables and `athena_database`, and
+   `"assessment_fresh_queries": true`.
+5. Plan: set `PUBLISH = 'plan'` and run the file again. It checks that the folder holds exactly the
+   files that `provenance.json` lists, with their checksums. It lists each file with its key, its
+   content type, and whether it is new, the same or replaced at `<release OEDI prefix>/comparison_plots/`.
+   It changes nothing.
+6. Upload, with the release owner's go: `PUBLISH = 'upload'`. It does the plan's checks and stops on any
+   problem: a file changed after the build, a file the build did not write, code with uncommitted
+   changes, or files at the destination that the package does not have. An empty folder placeholder,
+   which the S3 console writes for each folder that is made in it, is not such a file: the plan lists
+   it, and it stops nothing. It writes each file with the
+   content type a browser needs to open it (`text/html` for the page, where boto3's `upload_file` sends
+   `binary/octet-stream`) and with an MD5 that S3 checks, `provenance.json` last. Then it verifies. It
+   deletes nothing. The keys must be allowed to write to the OEDI bucket; the model upload uses the
+   buildstock machine keys on Kestrel for that ("AWS credentials").
+7. Verify: `PUBLISH = 'verify'` compares the files on OEDI with the folder at any time. It reads them
+   anonymously, as a reader does: each file must be there, be the same, have the right content type and
+   be readable by anyone. A file that another tool uploaded in parts (the S3 console and the AWS CLI do
+   that for a large file) has no MD5 on S3, so the plan and the verification read it and compare its
+   bytes.
+8. Tag the release at the commit in `provenance.json`, or at a later commit.
+
+`release_package.publish(folder, mode, destination=...)` is the same step from Python. `destination`
+(an `s3://` prefix) replaces the OEDI prefix, for example with a private prefix where you look at the
+page first. `allow_uncommitted=True` allows a trial upload of a package built from changed code.
+
 ### NREL Staff - Extracting simulations and summarizing EnergyPlus warnings and errors on HPC
 
 1. First time only: check that the shared environment exists and matches your checkout, with `bash hpc/setup_kestrel_env.sh` (see [Running on Kestrel](#running-on-kestrel-nrel-staff))
@@ -568,6 +638,107 @@ job from one run list, and can take the not-yet-crawled runs as `process` entrie
     $ python extract_models_and_errors.py
     ```
 8. Look in `/my_run/results/simulation_output` directory for outputs, see `/failure_summary`, `/model_files`, and `/eplusout_errors` depending on what parts of the script you included.
+
+### NREL Staff - Uploading a release's building energy models
+
+A release publishes the OpenStudio model of each simulation it reports, gzipped, at
+`building_energy_models/upgrade=N/bldgNNNNNNN-upN.osm.gz`, for example
+`building_energy_models/upgrade=0/bldg0000001-up0.osm.gz`. The upgrade ID is unpadded, as in the release's
+other folders and as the OEDI building stock README asks of releases published from 2026. 2025 R3 and
+earlier releases wrote it with two digits (`upgrade=00/bldg0000001-up00.osm.gz`). The models are in the
+`simulations_job*.tar.gz` files of each run's Kestrel output folder, so the upload runs on Kestrel, as
+one Slurm job per run of the release, from `transfer_model_files_to_s3.py.template`. Start it once the
+release's metadata is published: the metadata decides which models go up.
+
+Which models go up: the models mirror the published dataset, one model per row of its metadata files
+(`upgrade0_agg_basic.parquet` and the file of each upgrade beside it, rows with weight > 0), each the
+model behind that row's numbers. Sampled buildings without weight, buildings dropped during the
+publication and upgrades without a file get no model.
+- Where the upgrade's simulation succeeded, the row holds that simulation's results, and its model goes
+  up.
+- Where the upgrade did not apply, or its simulation failed, postprocessing gave the row the building's
+  baseline results (`applicability` is False), so with `INCLUDE_NOT_APPLICABLE = True` (the default) the
+  row gets the building's baseline model: the same bytes as its `upgrade=0` file. A failed simulation's
+  own model never goes up. With `False`, these rows get no model.
+- The plan checks each row's published `applicability` against the run's result, so a dataset built from
+  other results than the run's is caught before anything is uploaded.
+
+2025 R3 published these rows differently. A not-applicable simulation got its own model, which is the
+baseline model rebuilt in the upgrade's run: it matched the `-up00` file apart from object ids, the
+names of a few surfaces and rounding. A failed simulation got its own model when it had one, because the
+earlier function uploaded every model it found, whatever the status.
+
+Steps, in your checkout's `postprocessing/` folder on Kestrel:
+
+1. `cp transfer_model_files_to_s3.py.template transfer_model_files_to_s3.py`, check `RUNS`, `RELEASE`,
+   `DESTINATION`, `RELEASE_METADATA` and the account in `JOB`, and set `KESTREL_JOB = STEP_JOB`, so that
+   the file submits the step's jobs. `STEPS` holds what each step runs: the mode, the tars and the Slurm
+   job. Each step below is one submission: set `STEP` in the file, then, with the environment active
+   (`source hpc/activate.sh`), run `python transfer_model_files_to_s3.py` on a login node. Go on to the
+   next step once the previous step's jobs have ended and their logs look right. A job reads the file
+   when it starts, so one that has not started when you change `STEP` stops at its start ("Running on
+   Kestrel").
+2. Plan: `STEP = 'plan'`. One short job plans every run, on the debug partition, which gives whole nodes
+   that start within minutes, for at most 4 h and one job at a time per user. Each run's `plan.txt`
+   counts the models to upload (the rows' own, and the baseline models) and the simulations left out,
+   by reason, and should end with `problems none`. A problem makes the plan fail: a lost job, a missing
+   tar, a failed baseline of a building in the release, or a row whose published applicability does not
+   match the run.
+3. Test: `STEP = 'test'`. One short job uploads and verifies the models of one tar of the first run
+   (`TARS = [1]`, `array='1'`). The first model uploaded is read back, and on the OEDI bucket also read
+   anonymously: if the keys cannot write there, or the models would not be public, the job stops before
+   it reads any more. The upload then skips that tar, and checks the release only once every run has had
+   a pass over all its tars, not just the test's.
+4. Upload: `STEP = 'upload'`: one job per run, all at once, each on a whole standard node for at most
+   12 h. Each job reads its run's tars several at a time (a quarter of the node's cores), each from start
+   to end once, and uploads the models with their MD5, which S3 checks on arrival. Each job then verifies
+   its run, and the last to end verifies the release. When the queue is long, another account or
+   `qos='high'` (twice the node-hours) in the upload's `STEPS` entry can start it sooner.
+5. Check each run's `verification.txt` and the release's `release_verification.txt`. PASS means every
+   model of the plan is on S3 with the bytes the upload left there, each baseline model given to a row
+   is the building's `upgrade=0` model, and nothing else is there for the run's buildings; for the
+   release, also that every row of the published dataset is in exactly one run and that the destination
+   holds nothing but the release's models. A model on S3 that no logged pass compared with its tar (its
+   log is gone, or something else put it there) is `unchecked`, which fails too: the next transfer pass
+   reads its tar again and replaces the model if its bytes differ. Their table counts, per upgrade, the
+   models expected (one per row), how many of them are baseline models, and how many are ok, missing,
+   different or unchecked.
+
+Running it again: a tar whose models are all on S3, as a logged pass left them, is not read again, so a
+job that reached its time limit, failed or was stopped carries on where it was. Submit the upload step
+again, for one run with `array='3'` in its `STEPS` entry for example. `STEP = 'verify'` checks again
+without uploading, against the logs, in one short job like the plan's: keep the log folder until the
+release is out. To stop a job early and keep its logs, create the file `STOP` in the run's log folder:
+the job stops within minutes and verifies what it has.
+
+Keys: `aws='machine'` gives the jobs the buildstock machine keys ("AWS credentials" below), which do not
+expire during a long upload. If they cannot write to the destination, the test upload says so. Then
+upload to a staging prefix they can write to and copy it to OEDI with the publication's tools, or use
+keys that can write there.
+
+The logs are in `output/model_transfer/<release name>/`:
+
+| File | What it holds |
+|---|---|
+| `<run>/plan.txt`, `plan.json`, `plan.parquet` | The counts, and each simulation and row of the dataset with its decision and the simulation its model comes from (`source`, `source_job`) |
+| `<run>/tars/jobN.parquet`, `jobN.json` | Each model read from a tar and what became of it (`uploaded`, `present`, `replaced`, `bad osm`, ...), and the tar's time and rate |
+| `<run>/verification.txt`, `.json`, `missing.csv`, `unexpected.csv` | The run checked against S3 |
+| `<run>/transfer.log`, `status.json` | The run's log, and its result |
+| `release_verification.txt`, `.json`, `release_missing.csv`, `release_unexpected.csv` | The whole release checked against S3 |
+
+The jobs' own logs are `logs/<job name>_<job id>.out`, and `logs/<job name>_<job id>_<task>.out` in a job
+array; the template names the jobs `cspp_models_<step>`. After each tar, the log gives the rate and the
+time still to go.
+
+How long it takes, from 2026 R1 (2026-12-06): the plan took 3 minutes, and the test 20 minutes for one
+tar (112 GB, 7,827 models). A run of the upload is 215 tars (about 24.5 TB) and about 1.64 million of
+the release's 6,577,690 models, of which 2,692,376 in all are baseline models given to rows. Each run
+took 1.7 h to read its tars, 26 at a time at about 12 minutes each (about 4 GB/s per node), then about
+10 minutes to verify. The last job verified the release in about 13 minutes more, so the upload took
+2 h 08 min from the first job's start to the last one's end, and about 7.7 node-hours in all.
+
+`cspp.utils.hpc.transfer_model_files_to_s3`, the earlier function, still works: it uploads one run with
+the new code.
 
 ## Running on Kestrel (NREL staff)
 
@@ -656,6 +827,12 @@ The scripts read the keys from the `[402490792549_resbldg-user]` section (set `C
 another) and export them to the job as `AWS_*` variables. They unset `AWS_PROFILE`, because a profile
 in `~/.aws/config`, such as an old SSO profile, fails on Kestrel.
 
+For a job that runs longer than your keys last, such as the model upload, use the buildstock machine
+keys instead: `aws='machine'` in `KESTREL_JOB` (`--aws-keys machine` for `submit_driver.sh`). They are
+the static keys of the same account in `/kfs2/shared-projects/buildstock/aws_credentials.sh`, which
+buildstockbatch's jobs use, and they do not expire. `bash hpc/check_aws.sh --keys=machine` checks them.
+`aws` can also name another file that exports `AWS_*` keys.
+
 ### Run data
 
 `ComStock` reads a run's results from `comstock_data/<run version>/` and downloads only the files
@@ -686,7 +863,9 @@ still needs AWS keys.
    parses, the environment matches your checkout and the AWS keys work, so a job does not wait in the
    queue only to fail when it starts. Then it submits itself and prints the job id, the log path and
    the commands to follow the job. The job runs the same file, with the same environment, on a compute
-   node.
+   node. It reads the file when it starts, not when it is submitted, so leave the driver as it is until
+   the job has started (in a job array, every task): a job whose driver changed in the meantime stops at
+   its start instead of running other settings, and says so in its log. Submit it again then.
 
 `KESTREL_JOB` is a dict with these keys; a string is short for the account (`KESTREL_JOB = 'eusscom'`).
 
@@ -700,7 +879,8 @@ still needs AWS keys.
 | `qos` | none | For example `'high'`, for projects that have it |
 | `mail` | none | An address that gets an email when the job ends or fails |
 | `job_name` | `cspp_<driver name>` | The job's name in `squeue` and in its log's file name |
-| `aws` | `True` | `False` for a driver that needs no AWS access: no key check and no keys in the job |
+| `array` | none | A job array, for example `'1-4'`: one job per task, each on its own node, with its number in `SLURM_ARRAY_TASK_ID`. Only for a driver that uses it, such as the model upload |
+| `aws` | `True` | `True`: your keys in `~/.aws/credentials`. `'machine'`: the buildstock machine keys, which do not expire ("AWS credentials" above). A path: another file that exports `AWS_*` keys. `False` for a driver that needs no AWS access: no key check and no keys in the job |
 | `sbatch_args` | none | More `sbatch` options, for example `['--constraint=lbw']` |
 
 How much to ask for, from the all-measure test run 10k_6 (8,634 buildings, 70 upgrades) on
@@ -750,7 +930,7 @@ node anyway.
 
 `bash hpc/submit_driver.sh <driver>` submits a driver without `KESTREL_JOB`: the same checks and the
 same job, with options for the same settings (`--account`, `--time`, `--partition`, `--mem`, `--cpus`,
-`--qos`, `--mail`, `--no-aws`; `--help` lists them). With `--dry-run` it runs the checks and prints the
+`--qos`, `--mail`, `--array`, `--aws-keys`, `--no-aws`; `--help` lists them). With `--dry-run` it runs the checks and prints the
 `sbatch` command instead of submitting it. `hpc/run_driver.sbatch` is the job itself;
 `sbatch --account=<project> hpc/run_driver.sbatch <driver>` submits it without the checks.
 
@@ -758,7 +938,8 @@ same job, with options for the same settings (`--account`, `--time`, `--partitio
 
 The driver prints the commands: `squeue -j <job id>` (queued or running),
 `tail -f logs/<job name>_<job id>.out` and, after the job ends,
-`sacct -j <job id> -o JobID,State,Elapsed,MaxRSS`. `scancel <job id>` stops it.
+`sacct -j <job id> -o JobID,State,Elapsed,MaxRSS`. `scancel <job id>` stops it. In a job array, each
+task has its own log, `logs/<job name>_<job id>_<task>.out`, and `scancel <job id>_<task>` stops one task.
 
 ### Outputs
 
@@ -771,6 +952,9 @@ to open it.
 
 - **Expired keys.** A job whose keys have expired stops before the driver runs. Paste fresh keys and
   submit again.
+- **"changed after this job was submitted".** The driver was edited, or replaced, while the job waited
+  in the queue, so the job stopped rather than run the new settings. Submit the driver again, as it is
+  now; in a job array, only the tasks that stopped (for example `array='3,4'` in `KESTREL_JOB`).
 - **Network errors during a build.** A build that stops on a network error (for example "Could not
   resolve host") usually works when run again with `--rebuild`.
 - **`pip install -e .` into the shared environment.** Don't: it would tie the environment to your

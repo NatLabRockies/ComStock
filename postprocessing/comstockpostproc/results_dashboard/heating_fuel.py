@@ -205,16 +205,39 @@ GROUP BY 1, 2, 3
     g["fuel"] = g["fuel_raw"].astype(str).map(
         lambda v: COMSTOCK_FUEL_MAP.get(v, v))
     g["heated"] = True
+
+    # The distinct models of each building type and fuel, for the national rows.
+    # The cells above count a model once in each census division, and
+    # apportionment spreads the weight of a model over several divisions. Their
+    # sum therefore counted such a model once per division: 105,268 "models" in
+    # 2026 R1, which has 93,967. A model has one building type and one main
+    # heating fuel, so these counts add over both.
+    nat_sql = f"""
+SELECT "{BLDG_TYPE_COL}"       AS btype_col,
+       "in.heating_fuel"       AS fuel_raw,
+       COUNT(DISTINCT bldg_id) AS n
+FROM {md_table}
+WHERE {athena.baseline_where(md_table, no_cache=no_cache)}
+GROUP BY 1, 2
+"""
+    nat = athena.query(nat_sql, no_cache=no_cache, label=f"heating fuel models {run_key}")
+    nat["fuel"] = nat["fuel_raw"].astype(str).map(lambda v: COMSTOCK_FUEL_MAP.get(v, v))
     return _long_shares(g[["btype_col", "division", "fuel", "area", "heated", "n"]],
-                        run=run_key, dataset="comstock")
+                        run=run_key, dataset="comstock", models=nat[["btype_col", "fuel", "n"]])
 
 
-def _long_shares(base: pd.DataFrame, run: str, dataset: str) -> pd.DataFrame:
+def _long_shares(base: pd.DataFrame, run: str, dataset: str,
+                 models: pd.DataFrame | None = None) -> pd.DataFrame:
     """Collapse a record- or cell-level frame into shares at every scope.
 
     Four scopes, so the dashboard can answer the same question nationally and
     regionally, for the whole stock and for a single building type, with no
     second query: (btype All | one type) x (dimension none | census_division).
+
+    `models` gives the counts of the national rows where the cells of `base`
+    cannot be added: the distinct ComStock models of each building type and
+    fuel (btype_col, fuel, n). A model with weight in several census divisions
+    is in a cell of each of them, and it is one model in the national row.
     """
     b = base.copy()
     if "n" not in b.columns:
@@ -266,6 +289,11 @@ def _long_shares(base: pd.DataFrame, run: str, dataset: str) -> pd.DataFrame:
                       .reindex(full, fill_value=0.0).reset_index())
             if keys:
                 grp["division"] = grp["category"]
+            elif models is not None:
+                m = models if btype_label == "All" else models[models["btype_col"] == btype_label]
+                per_fuel = pd.to_numeric(m["n"], errors="coerce").groupby(m["fuel"]).sum()
+                grp["n"] = grp["fuel"].map(per_fuel).fillna(0.0).astype(float)
+                grp["rec"] = grp["n"]
             tot = grp.groupby("category", observed=True)["area"].transform("sum")
             grp["area_share_pct"] = np.where(tot > 0, 100.0 * grp["area"] / tot,
                                              np.nan)
