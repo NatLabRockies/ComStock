@@ -118,7 +118,7 @@ bundle exec ruby -r /c/openstudio-3.10.0/Ruby/openstudio.rb measures/utility_bil
 3. Run `bundle exec rake rubocop:show` in terminal. This checks the code without changing it and opens the results in a browser.
 4. Review results in `rubocop-results.html` in the `.rubocop/` directory
 5. Run `bundle exec rake rubocop:check_docstrings` to list classes, modules, and methods in `measures/`, `resources/measures/`, and the top level of `resources/` that are missing docstrings. This reads the results of the last rubocop run.
-6. To apply all available automatic corrections, run `bundle exec rake "rubocop[true]"`. This includes unsafe corrections that may change behavior and does not fix every offense, so review the resulting diff, make the remaining fixes manually, and rerun tests.
+6. To apply RuboCop's safe automatic corrections, run `bundle exec rake "rubocop[true]"`. Safe corrections change only style, not behavior. They do not fix every offense, so review the resulting diff and make the remaining fixes manually.
 
 CI runs `rake "rubocop[true]"` followed by `rake rubocop:check_docstrings`. The lint check
 fails if corrections change tracked files or if documentation comments are missing;
