@@ -158,9 +158,6 @@ class EnvNewAedgWindowsTest < Minitest::Test
 
   def test_number_of_arguments_and_argument_names
     # This test ensures that the current test is matched to the measure inputs
-    test_name = 'test_number_of_arguments_and_argument_names'
-    puts "\n######\nTEST:#{test_name}\n######\n"
-
     # Create an instance of the measure
     measure = EnvNewAedgWindows.new
 
@@ -173,12 +170,13 @@ class EnvNewAedgWindowsTest < Minitest::Test
   end
 
   def test_r_value_cz_3a_single_pane
-    osm_name = 'Small_Office_CEC8.osm'
+    # Small_Office_CEC8.osm is now a 7A model without single pane windows; this 3A small office has them
+    osm_name = '361_Small_Office_PSZ_Gas_3a.osm'
     epw_name = 'USA_CA_Fullerton.Muni.AP.722976_TMY3.epw'
 
-    # Test expectations for Single - No LowE - Clear - Wood in 3A
-    # is to increase to U-0.37
-    target_u_value_ip = 0.37
+    # Test expectations: the measure sets each window to its AEDG U-value for the model's climate zone,
+    # 2.27 W/m2-K (U-0.40) in 3A
+    target_u_value_ip = 0.40
 
     osm_path = model_input_path(osm_name)
     epw_path = epw_input_path(epw_name)
@@ -233,9 +231,8 @@ class EnvNewAedgWindowsTest < Minitest::Test
     osm_name = 'Quick_Service_Restaurant_Pre1980_3A.osm'
     epw_name = 'USA_CA_Fullerton.Muni.AP.722976_TMY3.epw'
 
-    # Test expectations for Double - LowE - Clear - Aluminum in 3A
-    # is to increase to U-0.50
-    target_u_value_ip = 0.50
+    # Test expectations: the AEDG U-value for 3A is 2.27 W/m2-K (U-0.40)
+    target_u_value_ip = 0.40
 
     osm_path = model_input_path(osm_name)
     epw_path = epw_input_path(epw_name)
@@ -290,9 +287,8 @@ class EnvNewAedgWindowsTest < Minitest::Test
     osm_name = 'SecondarySchool_Pre1980_5A.osm'
     epw_name = 'USA_CA_Fullerton.Muni.AP.722976_TMY3.epw'
 
-    # Test expectations for Double - No LowE - Clear - Aluminum
-    # is to increase to 0.61 in all climate zones
-    target_u_value_ip = 0.61
+    # Test expectations: the AEDG U-value for 5A is 1.93 W/m2-K (U-0.34)
+    target_u_value_ip = 0.34
 
     osm_path = model_input_path(osm_name)
     epw_path = epw_input_path(epw_name)
@@ -347,9 +343,8 @@ class EnvNewAedgWindowsTest < Minitest::Test
     osm_name = 'Stripmall_Pre1980_8A.osm'
     epw_name = 'USA_CA_Fullerton.Muni.AP.722976_TMY3.epw'
 
-    # Test expectations for Double - No LowE - Clear - Aluminum
-    # is to increase to U-0.44 in CZ 8
-    target_u_value_ip = 0.44
+    # Test expectations: the AEDG U-value for 8A is 1.42 W/m2-K (U-0.25)
+    target_u_value_ip = 0.25
 
     osm_path = model_input_path(osm_name)
     epw_path = epw_input_path(epw_name)
@@ -404,9 +399,8 @@ class EnvNewAedgWindowsTest < Minitest::Test
     osm_name = 'Retail_DEERPre1975_CEC16.osm'
     epw_name = 'USA_CA_Fullerton.Muni.AP.722976_TMY3.epw'
 
-    # Test expectations for Single - No LowE - Clear - Aluminum
-    # is to increase to U-0.61 in all climate zones
-    target_u_value_ip = 0.61
+    # Test expectations: the measure uses the 5A AEDG U-value for CEC16, 1.93 W/m2-K (U-0.34)
+    target_u_value_ip = 0.34
 
     osm_path = model_input_path(osm_name)
     epw_path = epw_input_path(epw_name)
@@ -459,7 +453,7 @@ class EnvNewAedgWindowsTest < Minitest::Test
     end
   end
 
-  def test_na_simple_glazing_name_not_recognized
+  def test_na_triple_pane
     osm_name = 'Warehouse_5A.osm'
     epw_name = 'MI_DETROIT_725375_12.epw'
 
@@ -474,10 +468,14 @@ class EnvNewAedgWindowsTest < Minitest::Test
     arguments = measure.arguments(model)
     argument_map = OpenStudio::Measure::OSArgumentMap.new
 
-    # Apply the measure to the model and optionally run the model
-    result = apply_measure_and_run(__method__, measure, argument_map, osm_path, epw_path, run_model: false)
+    # The measure skips triple pane windows, identified by name, so mark every glazing as triple pane
+    refute_empty(model.getSimpleGlazings)
+    model.getSimpleGlazings.each { |glazing| glazing.setName("Triple #{glazing.name.get}") }
 
-    # Should be NA because this is a warehouse with metal building walls
+    # Apply the measure to the model and optionally run the model
+    result = apply_measure_and_run(__method__, measure, argument_map, osm_path, epw_path, run_model: false, model: model)
+
+    # Should be NA because no window construction can be modified
     assert_equal('NA', result.value.valueName)
   end
 end

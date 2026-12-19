@@ -37,6 +37,7 @@
 
 require 'tbd'
 
+# @todo Describe the ThermalBridgingDerating class.
 class ThermalBridgingDerating < OpenStudio::Measure::ModelMeasure
   # Returns measure name
   #

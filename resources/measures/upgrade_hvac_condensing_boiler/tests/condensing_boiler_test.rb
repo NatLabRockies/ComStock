@@ -168,9 +168,6 @@ class CondensingBoilerTest < Minitest::Test
 
   def test_number_of_arguments_and_argument_names
     # This test ensures that the current test is matched to the measure inputs
-    test_name = 'test_number_of_arguments_and_argument_names'
-    puts "\n######\nTEST:#{test_name}\n######\n"
-
     # Create an instance of the measure
     measure = CondensingBoilers.new
 
@@ -419,7 +416,7 @@ class CondensingBoilerTest < Minitest::Test
 
   def test_doas_fcu_chiller_boiler_model
     osm_name = '380_doas_with_fan_coil_air_cooled_chiller_with_boiler.osm'
-    epw_name = 'Sheridan.epw'
+    epw_name = 'VA_MANASSAS_724036_12.epw'
 
     osm_path = model_input_path(osm_name)
     epw_path = epw_input_path(epw_name)

@@ -21,6 +21,10 @@ class FanStaticPressureReset < OpenStudio::Measure::ModelMeasure
     'This measure reflects the effects of a duct static pressure reset in a VAV fan by altering the fan curve.'
   end
 
+  # TODO: describe what vav_terminals? does.
+  #
+  # @param air_loop_hvac [OpenStudio::Model::AirLoopHVAC] OpenStudio air loop
+  # @return [Boolean] TODO
   def vav_terminals?(air_loop_hvac)
     air_loop_hvac.thermalZones.each do |thermal_zone| # iterate thru thermal zones and modify zone-level terminal units
       thermal_zone.equipment.each do |equip|
@@ -44,6 +48,10 @@ class FanStaticPressureReset < OpenStudio::Measure::ModelMeasure
     false # if no VAV terminals found on the air loop
   end
 
+  # TODO: describe what air_loop_res? does.
+  #
+  # @param air_loop_hvac [OpenStudio::Model::AirLoopHVAC] OpenStudio air loop
+  # @return [TODO] TODO
   def air_loop_res?(air_loop_hvac)
     is_res_system = true
     air_loop_hvac.supplyComponents.each do |component|
@@ -69,6 +77,10 @@ class FanStaticPressureReset < OpenStudio::Measure::ModelMeasure
     is_evap
   end
 
+  # TODO: describe what air_loop_doas? does.
+  #
+  # @param air_loop_hvac [OpenStudio::Model::AirLoopHVAC] OpenStudio air loop
+  # @return [TODO] TODO
   def air_loop_doas?(air_loop_hvac)
     is_doas = false
     sizing_system = air_loop_hvac.sizingSystem
@@ -106,14 +118,13 @@ class FanStaticPressureReset < OpenStudio::Measure::ModelMeasure
         next
       end
       # skip non-VAV systems
-      next if !['VAV', 'PVAV'].any? { |word| air_loop_hvac.name.get.include?(word) } && !vav_terminals?(air_loop_hvac)
-
+      next if ['VAV', 'PVAV'].none? { |word| air_loop_hvac.name.get.include?(word) } && !vav_terminals?(air_loop_hvac)
 
       overall_sel_air_loops << air_loop_hvac
     end
 
     # register na if no applicable air loops
-    if overall_sel_air_loops.length == 0
+    if overall_sel_air_loops.empty?
       runner.registerAsNotApplicable('No applicable air loops found in model')
       return true
     end

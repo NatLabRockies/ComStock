@@ -22,10 +22,16 @@ class ApplyUpgrade < OpenStudio::Ruleset::ModelUserScript
     'Determines if the upgrade should apply to a given building model. If so, calls one or more child measures with the appropriate arguments.'
   end
 
+  # TODO: describe what num_options does.
+  #
+  # @return [TODO] TODO
   def num_options
     200 # Synced with SimulationOutputReport measure
   end
 
+  # TODO: describe what num_costs_per_option does.
+  #
+  # @return [TODO] TODO
   def num_costs_per_option
     2 # Synced with SimulationOutputReport measure
   end
