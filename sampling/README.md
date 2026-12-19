@@ -432,6 +432,35 @@ The list of the test runs, and:
 - The models with `Fail` in the custom run and `Success` in the stock run, by Building number.
 - The job with the longest time, against its limit of 612 minutes.
 
+#### Results of 2026-12-19
+The check of the upgrades and the two pilot runs completed on Kestrel. Each pilot run has 22,800 rows in each of its 11 results files. In the baseline rows, the 56 sample columns that a results file has are equal to the sample file, model by model.
+
+| Upgrade | Stock: `Success` | `Fail` | `Invalid` | Custom: `Success` | `Fail` | `Invalid` |
+|---|---|---|---|---|---|---|
+| `up00` Baseline | 22,799 | 1 | 0 | 22,799 | 1 | 0 |
+| `up01` HP RTU E Backup | 8,924 | 4 | 13,872 | 8,915 | 13 | 13,872 |
+| `up02` New Windows | 22,782 | 1 | 17 | 22,782 | 1 | 17 |
+| `up03` LED Lighting | 14,503 | 1 | 8,296 | 14,501 | 3 | 8,296 |
+| `up04` HP RTU Std Performance | 8,927 | 1 | 13,872 | 8,925 | 3 | 13,872 |
+| `up05` Advanced RTU Controls | 11,567 | 1 | 11,232 | 11,567 | 1 | 11,232 |
+| `up06` Economizer | 13,219 | 1 | 9,580 | 13,237 | 1 | 9,562 |
+| `up07` DCV | 15,293 | 1 | 7,506 | 15,357 | 1 | 7,442 |
+| `up08` Wall Insulation | 22,571 | 2 | 227 | 22,572 | 1 | 227 |
+| `up09` Roof Insulation | 22,798 | 2 | 0 | 22,798 | 2 | 0 |
+| `up10` Envelope Package | 22,796 | 4 | 0 | 22,796 | 4 | 0 |
+| All | 186,179 | 19 | 64,602 | 186,249 | 31 | 64,520 |
+
+- **Check of the upgrades (100 models):** no `Fail`. Each of the 7 upgrades that had not run on the CROP image has rows with `Success`: 40, 52, 61 and 66 for `up04` to `up07`, and 100 for `up08` to `up10`.
+- **Model that is not made:** Building 5843 has `create_custom_building_from_spec failed` in BuildExistingModel in the two runs, so it is 11 of the `Fail` rows of each run. The results files do not give the cause.
+- **Reheat coil:** EnergyPlus stops with "Autosizing of heating coil UA failed" on a hot water reheat coil of a `PVAV with gas boiler reheat` model. These are Buildings 7334 (`up09`, `up10`), 7529 (`up10`) and 19154 (`up10`) in the two runs, 10352 (`up08`) in the stock run only, and 19154 (`up03`) in the custom run only.
+- **Heat pump RTU:** 3 `Fail` in the stock run (`up01`: Buildings 821, 2113, 12355) and 14 in the custom run (`up01`: 247, 367, 530, 1951, 2847, 5016, 9011, 9018, 12355, 13044, 20252, 21810; `up04`: 367, 530). Building 9018 also fails with the LED lighting (`up03`), with "air flow less than 1.0000E-003 m3/s" on three air loops. For the other rows the results file does not have the message of EnergyPlus, because it keeps only the first 100,000 characters of `eplusout.err`.
+- **Thin core:** the zoning limit of 37.5 ft holds for all 45,598 baseline models (at most 8 zones for each story below it, at least 11 above). The custom models with 6,500 ft2, 2 stories and an aspect ratio of 2 are Building 4 of the smoke run again: a short side of 40.3 ft, a core of 10.3 ft and 33 zones, where the stock value of 5,500 ft2 gives 37.1 ft and 10 zones. Of the 28 such models that the heat pump RTU applies to, 8 fail in `up01` and 2 in `up04`. The custom models with 4,500 ft2, 3 stories and an aspect ratio of 1 (a core of 8.7 ft) have 1 `Fail` in 12. No stock model without core zones fails in `up01` (1,872 ran). The other `Fail` rows of `up01` do not have a thin core: 3,500 ft2 with 1 story (2 of 117, custom), 5,500 ft2 with 2 stories (1 of 42 custom, 2 of 218 stock) and 5,500 ft2 with 3 stories (1 of 37, stock), all with an aspect ratio of 1.
+- **`Fail` in the custom run and `Success` in the stock run:** `up01`: 247, 367, 530, 1951, 2847, 5016, 9011, 9018, 13044, 20252, 21810. `up03`: 9018, 19154. `up04`: 367, 530. The other way: `up01`: 821, 2113. `up08`: 10352.
+- **Window-to-wall ratio of 0.976:** `check_drawn_values.py` finds no other problem than Building 5843 in the stock run. In the custom run, the 74 models with the drawn value 0.976 (the highest of `76_100pct`) have a ratio of 0.36 to 0.89 in the model. Every other drawn value is in the model within 0.02; for 0.928 the model is at most 0.019 lower. So the sample file does not give the ratio of these 74 models. The column `com_stock_sensitivity_reports.com_report_wwr` of the baseline results gives it.
+- **Heat pump RTU results are not equal for equal models:** 1,692 models have the same floor area and ratio in the two runs. Their baseline site energy is equal in 1,691, and with the 8 upgrades other than the heat pump RTUs the largest difference is 0.01 %. With `up01` the site energy differs by more than 1 % in 53 of the 669 that ran, and by 9 % at most; with `up04` in 30 of 670, and by 10 % at most. The cooling capacity with `up01` differs in 385 of these models, by 52 % at most. The cause is not known. For these two upgrades, a difference between a custom model and its stock model can be this effect and not the drawn value.
+- **Minutes:** 3.6 for a simulation in the mean of a pilot run (3.1 in the check of the upgrades), and 79 at most. From its first start to its last end, a job needed 185 to 220 minutes against its limit of 612, and a run about 160 node-hours.
+- **Not looked at:** the timeseries files, the upload to S3, and the disk space. Only the results CSV files were downloaded.
+
 ### Tests
 The tests of the CROP scripts need only `pytest`, not buildstockbatch or AWS access. From the repository root:
 
