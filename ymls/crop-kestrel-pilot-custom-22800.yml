@@ -18,14 +18,14 @@
 schema_version: '0.3'
 buildstock_directory: /kfs2/projects/crop/repos/ComStock
 project_directory: national
-output_directory: /kfs2/projects/crop/runs/tests/crop_pilot_custom_22800
+output_directory: /kfs2/projects/crop/runs/crop_pilot_custom_22800
 weather_files_path: /kfs2/projects/crop/weather/BuildStock_2018_FIPS_HI.zip
 sys_image_dir: /kfs2/projects/crop/buildstock/apptainer_images
 
 sampler:
   type: precomputed
   args:
-    sample_file: /kfs2/projects/crop/samples/tests/crop_pilot_small_office_22800_custom.csv
+    sample_file: /kfs2/projects/crop/samples/crop_pilot_small_office_22800_custom.csv
 
 # 250,800 simulations in 48 jobs are 5,225 for each job (comstock_hpc_training.md: 5,000 to 6,000).
 # The time limit of a job is 51 rounds on the 104 cores of a node x minutes_per_sim: 612 minutes.

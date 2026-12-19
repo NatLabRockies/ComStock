@@ -15,14 +15,14 @@
 schema_version: '0.3'
 buildstock_directory: /kfs2/projects/crop/repos/ComStock
 project_directory: national
-output_directory: /kfs2/projects/crop/runs/tests/crop_pilot_upgrades_100
+output_directory: /kfs2/projects/crop/runs/crop_pilot_upgrades_100
 weather_files_path: /kfs2/projects/crop/weather/BuildStock_2018_FIPS_HI.zip
 sys_image_dir: /kfs2/projects/crop/buildstock/apptainer_images
 
 sampler:
   type: precomputed
   args:
-    sample_file: /kfs2/projects/crop/samples/tests/crop_smoke_small_office_100_stock.csv
+    sample_file: /kfs2/projects/crop/samples/crop_smoke_small_office_100_stock.csv
 
 # 1,100 simulations in 5 jobs are 220 for each job. The time limit of a job is 3 rounds on the 104
 # cores of a node x minutes_per_sim: 90 minutes.

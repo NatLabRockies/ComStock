@@ -135,7 +135,7 @@ def test_output_directory_obeys_the_rules_of_buildstockbatch(name):
 @pytest.mark.parametrize('name', YMLS)
 def test_paths_are_in_the_project_folder_of_crop(name):
     assert value(name, 'buildstock_directory') == PROJECT_DIR + '/repos/ComStock'
-    assert value(name, 'output_directory').startswith(PROJECT_DIR + '/runs/tests/')
+    assert value(name, 'output_directory').startswith(PROJECT_DIR + '/runs/')
     assert value(name, 'weather_files_path').startswith(PROJECT_DIR + '/weather/')
     assert value(name, 'sys_image_dir').startswith(PROJECT_DIR + '/')
     # A run sample is in the samples folder of the project; the test sample is in the clone.

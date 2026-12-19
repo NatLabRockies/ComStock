@@ -252,13 +252,13 @@ Three ymls are the CROP test runs of the custom sample on Kestrel. Their setting
 The 3 upgrades are one of each kind: a new HVAC system (`hvac_add_heat_pump_rtu|electric_backup_base`), the envelope (`env_new_aedg_windows|new_aedg_windows`), and the lighting (`light_led|lighting_technology_gen5`). They are not the upgrade list of the pilot.
 
 #### Lines to check before the first run
-The ymls have the folders of the CROP project on Kestrel, `/kfs2/projects/crop`: the clone in `repos`, the runs in `runs/tests`, the weather zip in `weather`, and the environment, the images and the file of the AWS keys in `buildstock`. Check each line in the three ymls:
+The ymls have the folders of the CROP project on Kestrel, `/kfs2/projects/crop`: the clone in `repos`, the runs in `runs`, the weather zip in `weather`, and the environment, the images and the file of the AWS keys in `buildstock`. Check each line in the three ymls:
 
 | Line | Value in the ymls | Before the first run |
 |---|---|---|
 | `buildstock_directory` | `/kfs2/projects/crop/repos/ComStock` | The clone must be on this branch. The first test run had another clone in `repos`. |
-| `output_directory` | `/kfs2/projects/crop/runs/tests/<name>` | The folder must not exist. For another folder: it is under `/projects` or `/scratch`, and its name has only lowercase letters, digits and `_`. |
-| `sample_file` | `/kfs2/projects/crop/samples/tests/<name>.csv` (the two smoke runs) | Copy the two smoke samples to this folder. The 9-model run reads the sample of the clone. |
+| `output_directory` | `/kfs2/projects/crop/runs/<name>` | The folder must not exist. For another folder: it is under `/projects` or `/scratch`, and its name has only lowercase letters, digits and `_`. |
+| `sample_file` | `/kfs2/projects/crop/samples/<name>.csv` (the two smoke runs) | Copy the two smoke samples to this folder. The 9-model run reads the sample of the clone. |
 | `weather_files_path` | `/kfs2/projects/crop/weather/BuildStock_2018_FIPS_HI.zip` | The zip of the first test run. It is the weather of the year of the sample (2018). |
 | `sys_image_dir`, `os_version`, `os_sha` | `/kfs2/projects/crop/buildstock/apptainer_images`, `os_3_10_0_ct_adca4dea`, `86d7e215a1` | The image of the first test run (see below). |
 | `kestrel: account` | `crop` | The account of the first test run. |
@@ -274,7 +274,7 @@ $ python subset_sample.py output-buildstocks/final/<sample>.csv --building-type 
 $ python subset_sample.py output-buildstocks/final/<sample>_crop_n5_seed<seed>.csv --building-type small_office --count 100 --output output-buildstocks/final/crop_smoke_small_office_100_custom.csv
 ```
 
-The script takes models of each HVAC system type in proportion to its row count, with a minimum of 2, at equal distances in the order of the Building number. It reads only the columns `Building`, `building_type` and `hvac_system_type` for the selection, so the two commands give the same models (the record files list the Building numbers). Before it writes a file, it checks the rows as buildstockbatch does: each column is a parameter of `options_lookup.tsv`, and each value is an option of it. Copy the two files to `/kfs2/projects/crop/samples/tests` on Kestrel. Do not commit them.
+The script takes models of each HVAC system type in proportion to its row count, with a minimum of 2, at equal distances in the order of the Building number. It reads only the columns `Building`, `building_type` and `hvac_system_type` for the selection, so the two commands give the same models (the record files list the Building numbers). Before it writes a file, it checks the rows as buildstockbatch does: each column is a parameter of `options_lookup.tsv`, and each value is an option of it. Copy the two files to `/kfs2/projects/crop/samples` on Kestrel. Do not commit them.
 
 #### Commands
 `crop-kestrel-check-9.yml` is also the test of the setup on Kestrel for this branch. It is the smallest run of the full workflow, and it needs no file outside the clone but the weather zip and the image. Do its three steps in this order: each step is a test of a part of the setup, and the first two start no job.
@@ -286,7 +286,7 @@ The script takes models of each HVAC system type in proportion to its row count,
     $ ls /kfs2/projects/crop/buildstock/apptainer_images/ | grep os_3_10_0_ct_adca4dea
     $ unzip -l /kfs2/projects/crop/weather/BuildStock_2018_FIPS_HI.zip | grep -E "G1800910|G2600770|G2601250|G2601630|empty"
     $ sacctmgr -n show assoc user=$USER format=account%30
-    $ ls -d /kfs2/projects/crop/runs/tests/crop_check_9
+    $ ls -d /kfs2/projects/crop/runs/crop_check_9
     ```
 
     The clone has the commit of this branch. The image list has the file `OpenStudio-os_3_10_0_ct_adca4dea.86d7e215a1-Apptainer.sif`. The zip has the `.epw` file of the 4 counties of the sample, and `empty.epw`, `empty.ddy` and `empty.stat`. The accounts of the user include the `account` of the yml. The output directory does not exist.
@@ -311,7 +311,7 @@ The script takes models of each HVAC system type in proportion to its row count,
     It is three jobs, one after the other: the sampling job, 1 job with the 9 simulations (time limit 60 minutes), and the postprocessing job. Their logs are `sampling.out`, `job.out-1` and `postprocessing.out` in the output directory. The setup is good if `results/results_csvs/results_up00.csv.gz` has 9 rows with the `completed_status` `Success`, and this check gives no problem (from the root of the clone):
 
     ```
-    $ python sampling/check_drawn_values.py samples/crop-custom-sample-test.csv /kfs2/projects/crop/runs/tests/crop_check_9/results/results_csvs/results_up00.csv.gz
+    $ python sampling/check_drawn_values.py samples/crop-custom-sample-test.csv /kfs2/projects/crop/runs/crop_check_9/results/results_csvs/results_up00.csv.gz
     ```
 
 The 9-model run has no upgrade, so it is no test of an upgrade. Then run the two smoke ymls in the same way. `check_drawn_values.py` reads their sample files and baseline results too.
@@ -396,7 +396,9 @@ $ python subset_sample.py output-buildstocks/final/buildstock_<time>_v34crop1_20
 3. `draw_range_values.py draw` makes the file with drawn values and its record file.
 4. With `--count` equal to the row count, `subset_sample.py` takes every model. It is here for its check and for the names: it checks each column and each value against `options_lookup.tsv`, as buildstockbatch does, and it writes a record file with the hash of the input.
 
-Copy the two `crop_pilot_small_office_22800_*.csv` files to `/kfs2/projects/crop/samples/tests` on Kestrel. Do not commit them.
+The sample of 2026-12-18 (seed 20261218) took the sampler 88 minutes. It has 22,800 models, 24 in each of the 950 segments. With drawn values it has 21 floor areas and 26 window-to-wall ratios, against 5 and 6. 17,659 models (77 %) have another floor area than their stock model, and 14,905 (65 %) another window-to-wall ratio; 807 models keep `_1000`, and 4,078 keep `_1pct`. By the rule of the short side ("Results of 2026-12-18" above), the drawn values give core zones to 312 models and take them from 372, and 1,023 custom models have a core thinner than 12 ft, against 196 stock models.
+
+Copy the two `crop_pilot_small_office_22800_*.csv` files to `/kfs2/projects/crop/samples` on Kestrel. Do not commit them.
 
 #### Before the pilot runs
 1. The clone on Kestrel has the commit of this branch: the pilot ymls, the lookup rows of the drawn values, and the Gemfile commit of the image. Use one commit and one image for the two runs, so their rows can be in one training set (Section 5.4 of the plan).
@@ -416,8 +418,8 @@ Copy the two `crop_pilot_small_office_22800_*.csv` files to `/kfs2/projects/crop
 A pilot run is 627 times a smoke run, so the size of a smoke run gives the need. On Kestrel:
 
 ```
-$ du -ch /kfs2/projects/crop/runs/tests/crop_smoke_custom_100/results/simulation_output/simulations_job*.tar.gz | tail -1
-$ du -sh /kfs2/projects/crop/runs/tests/crop_smoke_custom_100/results/parquet
+$ du -ch /kfs2/projects/crop/runs/crop_smoke_custom_100/results/simulation_output/simulations_job*.tar.gz | tail -1
+$ du -sh /kfs2/projects/crop/runs/crop_smoke_custom_100/results/parquet
 ```
 
 Until that measurement, an estimate from two downloaded models: the folder of a simulation in `simulations_job*.tar.gz` has a `data_point.zip` of about 6 MB for a model with 10 zones that ran, and 3 MB of it are the timeseries. It is larger for a model with core zones and for a simulation that stopped (17 MB for the failed model). With 6 to 10 MB for a simulation, a pilot run needs 1.5 to 2.5 TB for the simulation folders alone, and the timeseries parquet files come on top. Compare the result with the free space of the project folder before the run. The `output_directory` of a yml can also be under `/scratch`.
