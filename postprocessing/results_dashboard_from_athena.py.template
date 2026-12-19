@@ -27,21 +27,42 @@ THE TABLES MUST ALREADY EXIST. Nothing here creates them. If the run has not
 been crawled, run it through the appropriate compare_*.py driver with
 MAKE_RESULTS_DASHBOARD = True -- its prepare_athena_tables call exports the
 aggregates to S3 and crawls them. This file only reads.
+
+THE FOLDER PUBLISHED WITH A RELEASE. This file also makes the comparison_plots/
+folder that goes to OEDI with a release (README, "Publishing the release
+package"). Set MAKE_RELEASE_DASHBOARD = True, with the release in `primary` and
+the release before it in `others`, both from their published tables in
+buildstock_sdr, and run it from the commit the release is tagged at. A laptop
+is enough: the queries run in Athena. Then set PUBLISH to 'plan', 'upload'
+(with the release owner's go) and 'verify', in that order. The upload is the
+one write this file makes, and only to the release's own OEDI prefix.
 """
 
 import logging
 
 import comstockpostproc as cspp
+from comstockpostproc.results_dashboard import release_package
 
 logging.basicConfig(level='INFO')  # Use DEBUG, INFO, or WARNING
 logger = logging.getLogger(__name__)
 
+# True also writes comparison_plots/ beside dashboard.html, from the same metrics: the release
+# page (the primary against CBECS and AMI, drawn right-most, with the other runs offered
+# unchecked; no measures and none of the internal QA tables) with its data files, ready to
+# publish (README, "The release page"). True also runs every query again instead of reading
+# results cached on this machine: they never expire, so a published table crawled again since
+# would otherwise answer from its old results.
+MAKE_RELEASE_DASHBOARD = False
+
+# Publishing the comparison_plots/ folder built above, after you have looked at it (README,
+# "Publishing the release package"). 'plan' checks the folder against its provenance.json and
+# lists what an upload would write; it changes nothing. 'upload' writes the folder to the
+# release's OEDI prefix and then checks it: get the release owner's go first. 'verify' checks
+# what is there. Each of the three skips the build. None builds.
+PUBLISH = None
+
 
 def main():
-    # What is on this disk and what this pass will do with it: one log line per
-    # cache (simulation outputs, apportionment, bills, CBECS, AMI) with its date.
-    # Keep the versions here in step with the objects below.
-    cspp.report_caches()
     # The run under review, addressed by its Athena tables alone.
     #
     # `md_table` is the only REQUIRED one -- the national metadata + annual
@@ -52,23 +73,42 @@ def main():
     # crawled by one of the compare_*.py drivers (their ATHENA_DATABASE). A
     # crawled run's md_table is <run>_md_agg_national_by_state_parquet.
     primary = cspp.AthenaRunRef(
-        key='r3_2025',
-        label='2025 R3',
-        md_table='comstock_amy2018_r3_2025_md_agg_national_parquet',
+        key='r1_2026',
+        label='2026 R1',
+        md_table='comstock_amy2018_r1_2026_md_agg_national_parquet',
         database='buildstock_sdr',
         color='#0072B2',
         )
 
-    # Releases to compare against, same form. [] for a single-run review.
+    # Releases to compare against, same form. [] for a single-run review. For the
+    # next release's package, that release becomes `primary` and this one moves here.
     others = [
         cspp.AthenaRunRef(
-            key='r2_2025',
-            label='2025 R2',
-            md_table='comstock_amy2018_r2_2025_md_agg_national_parquet',
+            key='r3_2025',
+            label='2025 R3',
+            md_table='comstock_amy2018_r3_2025_md_agg_national_parquet',
             database='buildstock_sdr',
             color='#E69F00',
             ),
         ]
+
+    # REQUIRED here. With a ComStock object the assessment infers a
+    # `results_dashboard/` subfolder of that run's output folder; a ref has no run
+    # folder to infer one from, so say where to write. Same shape a driver
+    # would use: output/ComStock <run>/results_dashboard. Relative to where
+    # you run from -- run from postprocessing/, or give an absolute path.
+    output_dir = f'output/ComStock {primary.key}/results_dashboard'
+
+    if PUBLISH:
+        report = release_package.publish(f'{output_dir}/{release_package.PUBLISH_FOLDER}', mode=PUBLISH)
+        if report['problems']:
+            logger.warning('release package %s: %d problem(s), listed above', PUBLISH, len(report['problems']))
+        return
+
+    # What is on this disk and what this pass will do with it: one log line per
+    # cache (simulation outputs, apportionment, bills, CBECS, AMI) with its date.
+    # Keep the versions here in step with the objects below.
+    cspp.report_caches()
 
     # CBECS. Without it the annual comparison is ComStock-only and the
     # distribution and heating-fuel legs skip, each with a stated reason.
@@ -88,15 +128,13 @@ def main():
         ami=ami,
         comparison_runs=others,
         database=primary.database,
-        # REQUIRED here. With a ComStock object the assessment infers a
-        # `results_dashboard/` subfolder of that run's output folder; a ref has no run
-        # folder to infer one from, so say where to write. Same shape a driver
-        # would use: output/ComStock <run>/results_dashboard. Relative to where
-        # you run from -- run from postprocessing/, or give an absolute path.
-        output_dir=f'output/ComStock {primary.key}/results_dashboard',
+        output_dir=output_dir,
         # A ref carries no upgrade list, so the measure legs cannot be derived.
         # [] states they are not wanted; a list of ids restricts them.
         include_measures=[],
+        release_page=MAKE_RELEASE_DASHBOARD,
+        # Every query runs again for a package that will be published (see above).
+        no_cache=MAKE_RELEASE_DASHBOARD,
         )
 
     if dashboard.skipped_reason:

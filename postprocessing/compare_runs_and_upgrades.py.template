@@ -59,6 +59,9 @@ ATHENA_EXPORTS       = 'auto'    # 'auto' exports what the dashboard reads; a li
 
 # Outputs
 MAKE_RESULTS_DASHBOARD = True    # results_dashboard/dashboard.html
+MAKE_RELEASE_DASHBOARD = False   # with it, also results_dashboard/comparison_plots/: REVIEW_RUN against
+                                 #   CBECS, AMI and the other RUNS (unchecked until a reader turns them on), no
+                                 #   measures, REVIEW_RUN drawn last
 INCLUDE_AMI            = True    # the AMI tab; needs each run's <run>_timeseries table
 MAKE_COMPARISON_PLOTS  = False   # ComStock-vs-CBECS figures over the 'process' runs (slow); the dashboard does
                                  # not need them
@@ -260,6 +263,7 @@ def main():
         # reference has no upgrade list to take them from)
         include_measures=None if loads_upgrades(review) else [],
         measure_states=TIMESERIES_LOCATIONS if loads_upgrades(review) else None,
+        release_page=MAKE_RELEASE_DASHBOARD,
         )
     if dashboard.skipped_reason:
         logger.warning('results dashboard skipped: %s', dashboard.skipped_reason)
