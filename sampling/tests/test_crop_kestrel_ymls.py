@@ -1,13 +1,14 @@
 # ComStock™, Copyright (c) 2025 Alliance for Sustainable Energy, LLC. All rights reserved.
 # See top level LICENSE.txt file for license terms.
-"""Tests of the ymls of the CROP test runs on Kestrel (ymls/crop-kestrel-*.yml).
+"""Tests of the ymls of the CROP runs on Kestrel (ymls/crop-kestrel-*.yml): the test runs and the pilot.
 
 buildstockbatch checks a yml on Kestrel (buildstock_kestrel --validateonly). These tests check, on
-a local computer, what links a yml to this repository and to the other two ymls: the image and
-the Gemfile, the upgrade options and the lookup file, the measures, and the test sample. They read
-the ymls as text, so they need no yaml library.
+a local computer, what links a yml to this repository and to the other ymls: the image and the
+Gemfile, the upgrade options and the lookup file, the measures, the test sample, and the job
+settings of the pilot. They read the ymls as text, so they need no yaml library.
 """
 import csv
+import math
 import re
 from pathlib import Path
 
@@ -18,15 +19,27 @@ YML_DIR = REPO_DIR / 'ymls'
 CHECK_YML = 'crop-kestrel-check-9.yml'
 STOCK_YML = 'crop-kestrel-smoke-stock-100.yml'
 CUSTOM_YML = 'crop-kestrel-smoke-custom-100.yml'
-YMLS = [CHECK_YML, STOCK_YML, CUSTOM_YML]
+TEST_YMLS = [CHECK_YML, STOCK_YML, CUSTOM_YML]
+# The pilot: the check of its upgrades on the 100 models of the stock smoke run, and its two runs.
+PILOT_UPGRADES_YML = 'crop-kestrel-pilot-upgrades-100.yml'
+PILOT_STOCK_YML = 'crop-kestrel-pilot-stock-22800.yml'
+PILOT_CUSTOM_YML = 'crop-kestrel-pilot-custom-22800.yml'
+PILOT_YMLS = [PILOT_UPGRADES_YML, PILOT_STOCK_YML, PILOT_CUSTOM_YML]
+YMLS = TEST_YMLS + PILOT_YMLS
 TEST_SAMPLE = REPO_DIR / 'samples' / 'crop-custom-sample-test.csv'
+TEST_BUCKET_FILE = REPO_DIR / 'sampling' / 'sample_input_20260919-1409_8634.csv'
+# A node of Kestrel has 104 cores. buildstockbatch gives a job the time of
+# ceil(simulations of the job / 104) x minutes_per_sim (hpc.py of its public source).
+CORES_OF_A_NODE = 104
+# Mean minutes of a simulation in the two smoke runs of 2026-12-18 (baseline and 3 upgrades).
+SMOKE_MINUTES_PER_SIM = 3.0
 # The two rules of buildstockbatch for an output directory: its schema and hpc.py (Kestrel).
 OUTPUT_DIR_RULE = r'^(.*\/)?[a-z][a-z0-9_]*\/?$'
 KESTREL_OUTPUT_RULE = r'/(kfs\d/)?(scratch|projects)'
 # The folder of the CROP project on Kestrel.
 PROJECT_DIR = '/kfs2/projects/crop'
 # The settings of the project, from the first CROP test run that worked on Kestrel. Each has one
-# value in the three ymls.
+# value in all ymls.
 PROJECT_SETTINGS = [
     'schema_version', 'buildstock_directory', 'project_directory', 'weather_files_path', 'sys_image_dir',
     'account', 'os_version', 'os_sha', 'custom_gems', 'max_minutes_per_sim',
@@ -66,12 +79,18 @@ def lookup_rows():
     return rows
 
 
-def test_the_ymls_are_the_three_test_runs():
+def upgrade_lines(name):
+    """The lines of a yml from `upgrades:` to its end."""
+    lines = lines_of(name)
+    return lines[lines.index('upgrades:'):]
+
+
+def test_the_ymls_are_the_test_runs_and_the_pilot_runs():
     assert sorted(path.name for path in YML_DIR.glob('crop-kestrel-*.yml')) == sorted(YMLS)
 
 
 @pytest.mark.parametrize('key', PROJECT_SETTINGS)
-def test_the_three_runs_have_the_same_project_settings(key):
+def test_the_runs_have_the_same_project_settings(key):
     assert len({value(name, key) for name in YMLS}) == 1
 
 
@@ -98,8 +117,6 @@ def test_image_is_named_as_build_readme_says():
     assert re.fullmatch(r'os_\d+_\d+_\d+_ct_[0-9a-f]{8,12}', value(CHECK_YML, 'os_version'))
 
 
-@pytest.mark.xfail(reason='The image of the first CROP test run on Kestrel has comstock-typical adca4dea, and '
-                          'resources/Gemfile has c444e474ca3c: see "Test runs on Kestrel" in sampling/README.md')
 def test_image_has_the_comstock_typical_commit_of_the_gemfile():
     gemfile = (REPO_DIR / 'resources' / 'Gemfile').read_text(encoding='utf-8')
     refs = re.findall(r"^gem 'comstock-typical'.*ref: '([0-9a-f]{40})'", gemfile, flags=re.MULTILINE)
@@ -126,7 +143,7 @@ def test_paths_are_in_the_project_folder_of_crop(name):
 
 
 def test_each_run_has_its_own_output_directory_name():
-    # The name is also the folder of the run under the S3 prefix, which the three ymls share.
+    # The name is also the folder of the run under the S3 prefix, which the ymls share.
     names = [value(name, 'output_directory').rstrip('/').rpartition('/')[2] for name in YMLS]
     assert len(set(names)) == len(YMLS)
 
@@ -169,3 +186,50 @@ def test_smoke_runs_differ_only_in_the_sample_and_the_output_directory():
         assert int(value(name, 'n_buildings_represented')) == 100
         assert 2 <= len(values(name, 'upgrade_name')) <= 3  # Section 5.1 of the CROP plan
         assert len(values(name, 'option')) == len(values(name, 'upgrade_name'))
+
+
+def test_pilot_runs_differ_only_in_the_sample_and_the_output_directory():
+    stock, custom = lines_of(PILOT_STOCK_YML), lines_of(PILOT_CUSTOM_YML)
+    assert len(stock) == len(custom)
+    different = [(a, b) for a, b in zip(stock, custom) if a != b]
+    assert sorted(re.match(r'\s*(\w+):', a).group(1) for a, _ in different) == ['output_directory', 'sample_file']
+    assert value(PILOT_STOCK_YML, 'sample_file').endswith('_stock.csv')
+    assert value(PILOT_CUSTOM_YML, 'sample_file').endswith('_custom.csv')
+
+
+def test_pilot_runs_have_24_models_for_each_small_office_segment():
+    # Gate G1 of the CROP plan: the pilot has 24 models for each segment of one building type.
+    with open(TEST_BUCKET_FILE, newline='', encoding='utf-8') as f:
+        segments = sum(1 for row in csv.DictReader(f) if row['building_type'] == 'small_office')
+    for name in (PILOT_STOCK_YML, PILOT_CUSTOM_YML):
+        assert int(value(name, 'n_buildings_represented')) == 24 * segments == 22800
+        assert '_small_office_22800_' in value(name, 'sample_file')
+
+
+def test_pilot_upgrades_start_with_those_of_the_smoke_runs():
+    # Then up01 to up03 of a pilot run compare with the smoke runs.
+    smoke, pilot = upgrade_lines(STOCK_YML), upgrade_lines(PILOT_STOCK_YML)
+    assert pilot[:len(smoke)] == smoke
+    names = values(PILOT_STOCK_YML, 'upgrade_name')
+    assert len(names) == len(set(names)) == 10  # the example of Section 5.2 of the CROP plan
+
+
+def test_the_check_of_the_pilot_upgrades_has_the_models_of_the_stock_smoke_run():
+    assert upgrade_lines(PILOT_UPGRADES_YML) == upgrade_lines(PILOT_STOCK_YML)
+    assert value(PILOT_UPGRADES_YML, 'sample_file') == value(STOCK_YML, 'sample_file')
+    assert int(value(PILOT_UPGRADES_YML, 'n_buildings_represented')) == 100
+    for key in ('measure_dir_name', 'reporting_frequency', 'inc_output_variables'):
+        assert values(PILOT_UPGRADES_YML, key) == values(PILOT_STOCK_YML, key)
+
+
+@pytest.mark.parametrize('name', [PILOT_STOCK_YML, PILOT_CUSTOM_YML])
+def test_pilot_jobs_have_the_size_of_the_hpc_document_and_enough_time(name):
+    simulations = int(value(name, 'n_buildings_represented')) * (1 + len(values(name, 'upgrade_name')))
+    assert simulations == 250800
+    in_a_job = math.ceil(simulations / int(value(name, 'n_jobs')))
+    assert 5000 <= in_a_job <= 6000  # comstock_hpc_training.md
+    time_limit = math.ceil(in_a_job / CORES_OF_A_NODE) * float(value(name, 'minutes_per_sim'))
+    expected = in_a_job * SMOKE_MINUTES_PER_SIM / CORES_OF_A_NODE
+    # A job that reaches its time limit loses its simulations, so the limit is far above the need.
+    assert time_limit >= 3 * expected
+    assert int(value(name, 'max_minutes_per_sim')) < time_limit

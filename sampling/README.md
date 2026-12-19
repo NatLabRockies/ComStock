@@ -264,7 +264,7 @@ The ymls have the folders of the CROP project on Kestrel, `/kfs2/projects/crop`:
 | `kestrel: account` | `crop` | The account of the first test run. |
 | `aws: s3` | Bucket `crop-comstock-data`, prefix `comstock/tests/` | The upload needs fresh AWS keys ("Results on S3" below). |
 
-On Kestrel the gems come from the image, not from `resources/Gemfile`. The image file is `OpenStudio-<os_version>.<os_sha>-Apptainer.sif` in `sys_image_dir`. Its name follows `build/README.md`: `os_sha` is the build of OpenStudio 3.10.0, and the `ct_adca4dea` of `os_version` names the `comstock-typical` commit of the image. The Gemfile of this branch has another `comstock-typical` commit, `c444e474ca3c`. So a run on Kestrel builds the models with other gems than the Gemfile gives, and than the 9 models of 2026-12-15 had. Two ways make them equal: move the Gemfile to the commit of the image, or build an image from the Gemfile and give its name in the ymls. `build/README.md` gives the steps of a build and the command that lists the gems of an image. Until the two are equal, `test_image_has_the_comstock_typical_commit_of_the_gemfile` in `sampling/tests/test_crop_kestrel_ymls.py` is an expected failure.
+On Kestrel the gems come from the image, not from `resources/Gemfile`. The image file is `OpenStudio-<os_version>.<os_sha>-Apptainer.sif` in `sys_image_dir`. Its name follows `build/README.md`: `os_sha` is the build of OpenStudio 3.10.0, and the `ct_adca4dea` of `os_version` names the `comstock-typical` commit of the image. `resources/Gemfile` has the same commit since the 2026 Release 1 branch came into `crop/main` on 2026-12-18, and `test_image_has_the_comstock_typical_commit_of_the_gemfile` in `sampling/tests/test_crop_kestrel_ymls.py` checks it. The 9 models of 2026-12-15 had an older commit, `c444e474ca3c`. A change of the commit in the Gemfile needs a new image, with its name in the ymls: `build/README.md` gives the steps of a build and the command that lists the gems of an image.
 
 #### Sample files of the smoke runs
 `subset_sample.py` takes the 100 models from the two sample files of one draw: the file of `join_geospatial.py` and the file of `draw_range_values.py draw`. From this folder:
@@ -324,7 +324,7 @@ Each smoke run is 2 jobs of 208 and 192 simulations. buildstockbatch puts at lea
 - The failure rate: `completed_status` of each row is `Success`, `Fail`, or `Invalid` (the upgrade does not apply to the model). Count each one for the baseline and for each upgrade, and for the stock and the custom run.
 - For the custom run: the building type, the floor area and the window-to-wall ratio of each failed model.
 
-Two settings of these ymls are open for the pilot:
+The pilot keeps two settings of these ymls ("Pilot runs on Kestrel" below):
 
 - The sample files have `baseline_hvac_sizing` = `autosize`. The samples of the ComStock runs on Kestrel have `hardsize`.
 - `timeseries_csv_export` is from the first test run. A run that needs only annual results is shorter and smaller without it.
@@ -335,6 +335,100 @@ The `aws` block under `postprocessing` is that of the first test run. After the 
 - The upload needs AWS keys on Kestrel, and the keys of CROP are temporary. Put fresh keys in `/kfs2/projects/crop/buildstock/aws_credentials.sh` before a run.
 - The numbers above and `check_drawn_values.py` read the files of the output directory, not of S3. If the upload fails, the results are still in the output directory: with fresh keys, `buildstock_kestrel --uploadonly <yml>` sends them with no new simulation.
 - The block has no `athena` part, as in the first test run, so a run makes no Athena tables. `postprocessing/comstockpostproc` reads the annual results of a run from S3, and its timeseries from Athena tables.
+
+#### Results of 2026-12-18
+The three runs completed on Kestrel, with the ymls of the commit `06f5c376` (branch `crop/custom-sample-4-kestrel-test-ymls`).
+
+- **9-model run:** 9 of 9 models have the status `Success`, and `check_drawn_values.py` gives no problem. So buildstockbatch accepts a sample with drawn values.
+- **Stock smoke run:** the baseline has 100 `Success`. The heat pump RTU has 40 `Success` and 60 `Invalid`, the new windows 100 `Success`, and the LED lighting 58 `Success` and 42 `Invalid`. No simulation has `Fail`.
+- **Custom smoke run:** the same counts, with one difference: the heat pump RTU has 39 `Success` and 1 `Fail`. Each baseline model has the drawn floor area and window-to-wall ratio.
+- **Minutes for a simulation:** 3.0 in the mean of the 400 simulations of a run, and 21.6 at most. The mean is 2.5 for the baseline, 8.4 with the heat pump RTU, 3.1 with the new windows, 3.2 with the LED lighting, and 1.0 for an upgrade that does not apply. A run needed 21 to 26 minutes from its first start to its last end.
+- **The failed model (Building 4):** `comstock-typical` splits each space type into two perimeter zones and a core zone only if the short side of the floor is more than 37.5 ft. The drawn floor area of 6,500 ft2 puts this model over that limit (40.3 ft, 33 zones), and the stock value of 5,500 ft2 does not (37.1 ft, 10 zones). The core is 10.3 ft deep, and EnergyPlus stops on the heat pump RTU of a core zone of 33 ft2 (62 W). So a custom sample has models just over this limit, which a ComStock sample of the same segment does not have.
+- **Not measured:** the output size. `du` on Kestrel gives it ("Disk space" below).
+
+### Pilot runs on Kestrel
+Two ymls are the pilot of the CROP plan (its Sections 5.2 and 6.4): a larger sample and a custom sample of one building type, with the same models. A third yml checks the upgrades of the pilot on 100 models first. The settings are those of the test runs, but for the job settings below.
+
+| yml | Models | Scenarios | Simulations | Purpose |
+|---|---|---|---|---|
+| `ymls/crop-kestrel-pilot-upgrades-100.yml` | The 100 models of the stock smoke run | Baseline and 10 upgrades | 1,100 | The check of the 7 upgrades that have not run on the image of CROP |
+| `ymls/crop-kestrel-pilot-stock-22800.yml` | 22,800 `small_office` models with range names: 24 for each of the 950 segments | Baseline and 10 upgrades | 250,800 | The larger sample: the error of the surrogate against the model count of a segment |
+| `ymls/crop-kestrel-pilot-custom-22800.yml` | The same 22,800 models with drawn values | Baseline and 10 upgrades | 250,800 | The custom sample at an equal model count, and the failed models of each drawn value |
+
+What the pilot has, by the decisions of 2026-12-18:
+
+- **24 models for each segment** in the two runs (gate G1 of the plan).
+- **The same models in the two runs.** `draw_range_values.py` changes only `building_area` and `window_wall_ratio`, so a custom model and the stock model with its Building number differ in these two inputs only. For the surrogate, a split by Building number keeps the two together.
+- **The timeseries export**, as in the test runs.
+- **10 upgrades** (table below).
+- **Not decided again:** 5 values for each range (the lookup rows of the repository), and `autosize`.
+
+#### Upgrades of the pilot
+| Results file | `upgrade_name` | Option | In the smoke runs |
+|---|---|---|---|
+| `up01` | HP RTU E Backup | `hvac_add_heat_pump_rtu\|electric_backup_base` | Yes |
+| `up02` | New Windows | `env_new_aedg_windows\|new_aedg_windows` | Yes |
+| `up03` | LED Lighting | `light_led\|lighting_technology_gen5` | Yes |
+| `up04` | HP RTU Std Performance | `hvac_add_heat_pump_rtu\|standard_performance` | No |
+| `up05` | Advanced RTU Controls | `hvac_advanced_rtu_controls\|advanced_rtu_dcv_econ` | No |
+| `up06` | Economizer | `hvac_economizer\|apply_measure` | No |
+| `up07` | DCV | `hvac_dcv_v2\|demand_control_ventilation` | No |
+| `up08` | Wall Insulation | `env_exterior_wall_insulation\|exterior_wall_insulation` | No |
+| `up09` | Roof Insulation | `env_roof_insul_aedg\|roof_insul_aedg` | No |
+| `up10` | Envelope Package | The options of `up08`, `up09` and `up02` in one model | No |
+
+The first 3 have the order of the smoke runs, so `up01` to `up03` compare with them. The options and their names are those of `ymls/national.yml`. The list is a choice for the pilot of small offices, and not the upgrade list of the CROP tool.
+
+#### Sample files of the pilot
+From this folder:
+
+```
+$ python make_bucket_file.py sample_input_20260919-1409_8634.csv --building-type small_office --per-segment 24 --output output-buildstocks/crop_pilot_bucket_small_office_24x950.csv
+$ python tsv_sampling.py v34crop1 2018 22800 24 autosize -r -p output-buildstocks/crop_pilot_bucket_small_office_24x950.csv
+$ python join_geospatial.py buildstock_<time>_v34crop1_2018_<user>_22800_autosize.csv
+$ python draw_range_values.py draw output-buildstocks/final/buildstock_<time>_v34crop1_2018_<user>_22800_autosize.csv --seed 20261218
+$ python subset_sample.py output-buildstocks/final/buildstock_<time>_v34crop1_2018_<user>_22800_autosize.csv --building-type small_office --count 22800 --output output-buildstocks/final/crop_pilot_small_office_22800_stock.csv
+$ python subset_sample.py output-buildstocks/final/buildstock_<time>_v34crop1_2018_<user>_22800_autosize_crop_n5_seed20261218.csv --building-type small_office --count 22800 --output output-buildstocks/final/crop_pilot_small_office_22800_custom.csv
+```
+
+1. `make_bucket_file.py` writes each `small_office` segment of the test bucket definition file 24 times: 950 segments, 22,800 rows. With `--per-segment 12` and no building type it gives the production bucket definition file of ComStock.
+2. The sampler takes the row count of the new file as `n_samples` and 24 as `n_buckets`. It has no seed, so keep its output: a second run gives other models. For `small_office`, `v34crop1` and `v34` are equal (the removed story option is in a retail set), so the file with range names is a ComStock sample.
+3. `draw_range_values.py draw` makes the file with drawn values and its record file.
+4. With `--count` equal to the row count, `subset_sample.py` takes every model. It is here for its check and for the names: it checks each column and each value against `options_lookup.tsv`, as buildstockbatch does, and it writes a record file with the hash of the input.
+
+Copy the two `crop_pilot_small_office_22800_*.csv` files to `/kfs2/projects/crop/samples/tests` on Kestrel. Do not commit them.
+
+#### Before the pilot runs
+1. The clone on Kestrel has the commit of this branch: the pilot ymls, the lookup rows of the drawn values, and the Gemfile commit of the image. Use one commit and one image for the two runs, so their rows can be in one training set (Section 5.4 of the plan).
+2. Run `crop-kestrel-pilot-upgrades-100.yml`, as a test run above. It is 5 jobs of 220 simulations with a time limit of 90 minutes. Look at each `results_up<NN>.csv.gz` before the pilot runs: 100 rows, some rows with `Success` (the upgrade applies to small offices), no `Fail` that the upgrade itself causes, and the minutes of a simulation.
+3. Check the disk space ("Disk space" below).
+4. Put fresh temporary keys in `/kfs2/projects/crop/buildstock/aws_credentials.sh`. If they end before the postprocessing job of a pilot run, the upload fails and the results stay in the output directory: send them later with `buildstock_kestrel --uploadonly <yml>`.
+5. `buildstock_kestrel --validateonly` for each pilot yml. It checks every value of the 22,800 rows against the lookup file.
+6. Submit the two pilot ymls. They have their own output directories, so the two runs can wait and run at the same time.
+
+#### Job settings of the pilot
+- **48 jobs.** 250,800 simulations in 48 jobs are 5,225 for each job. `comstock_hpc_training.md` gives 5,000 to 6,000.
+- **`minutes_per_sim: 12`.** buildstockbatch gives a job the time of 51 rounds on the 104 cores of a node: 612 minutes. With the 3.0 minutes of the smoke runs, a job needs about 2.5 hours. The limit is far above the need because a job that reaches its limit loses its simulations. If the check of the upgrades shows a slow upgrade, raise this number before the run.
+- **Postprocessing: 600 minutes and 2 nodes.** 2 is the default of buildstockbatch on Kestrel, and the test runs have 1. The job combines the timeseries of 250,800 simulations. For a comparison, `ymls/national.yml` (1.9 million simulations with timeseries) has 400 minutes and the default. If the job fails or reaches its limit, `buildstock_kestrel --postprocessonly <yml>` runs it again with no new simulation.
+- **Node time:** about 120 node-hours for each run if each node stays full (250,800 simulations x 3.0 minutes on 104 cores).
+
+#### Disk space
+A pilot run is 627 times a smoke run, so the size of a smoke run gives the need. On Kestrel:
+
+```
+$ du -ch /kfs2/projects/crop/runs/tests/crop_smoke_custom_100/results/simulation_output/simulations_job*.tar.gz | tail -1
+$ du -sh /kfs2/projects/crop/runs/tests/crop_smoke_custom_100/results/parquet
+```
+
+Until that measurement, an estimate from two downloaded models: the folder of a simulation in `simulations_job*.tar.gz` has a `data_point.zip` of about 6 MB for a model with 10 zones that ran, and 3 MB of it are the timeseries. It is larger for a model with core zones and for a simulation that stopped (17 MB for the failed model). With 6 to 10 MB for a simulation, a pilot run needs 1.5 to 2.5 TB for the simulation folders alone, and the timeseries parquet files come on top. Compare the result with the free space of the project folder before the run. The `output_directory` of a yml can also be under `/scratch`.
+
+#### What to record for the pilot
+The list of the test runs, and:
+
+- The count of each `completed_status` for each upgrade and each run.
+- For each `Fail`: the floor area, the stories, the aspect ratio, and the short side of the floor, `sqrt(floor area / stories / aspect ratio)`. A short side just over 37.5 ft is a model with a thin core ("Results of 2026-12-18" above).
+- The models with `Fail` in the custom run and `Success` in the stock run, by Building number.
+- The job with the longest time, against its limit of 612 minutes.
 
 ### Tests
 The tests of the CROP scripts need only `pytest`, not buildstockbatch or AWS access. From the repository root:

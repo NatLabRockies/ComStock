@@ -1,0 +1,113 @@
+# CROP pilot run on Kestrel, 2 of 2: the custom sample (Section 6.4 of the CROP plan).
+# The 22,800 small_office models of crop-kestrel-pilot-stock-22800.yml with drawn values of the
+# floor area and the window-to-wall ratio (sampling/draw_range_values.py, 5 values for each
+# range). The baseline and 10 upgrades: 250,800 simulations in 48 jobs, uploads to S3.
+# The two files differ only in the sample file and the output directory, and each custom model
+# has the Building number of its stock model.
+# Run crop-kestrel-pilot-upgrades-100.yml first: 7 of the 10 upgrades have not run on the image of
+# CROP. "Pilot runs on Kestrel" in sampling/README.md gives the sample files, the checks before
+# the run, the disk space, and what to record.
+# Submit from this folder with the crop env active:
+#   module load python/3.12.12
+#   source /kfs2/projects/crop/buildstock/envs/crop-bsb/bin/activate
+#   buildstock_kestrel --validateonly crop-kestrel-pilot-custom-22800.yml
+#   buildstock_kestrel crop-kestrel-pilot-custom-22800.yml
+# Refresh the temporary keys in /kfs2/projects/crop/buildstock/aws_credentials.sh first. If they
+# end before the postprocessing job, send the results later with fresh keys:
+#   buildstock_kestrel --uploadonly crop-kestrel-pilot-custom-22800.yml
+schema_version: '0.3'
+buildstock_directory: /kfs2/projects/crop/repos/ComStock
+project_directory: national
+output_directory: /kfs2/projects/crop/runs/tests/crop_pilot_custom_22800
+weather_files_path: /kfs2/projects/crop/weather/BuildStock_2018_FIPS_HI.zip
+sys_image_dir: /kfs2/projects/crop/buildstock/apptainer_images
+
+sampler:
+  type: precomputed
+  args:
+    sample_file: /kfs2/projects/crop/samples/tests/crop_pilot_small_office_22800_custom.csv
+
+# 250,800 simulations in 48 jobs are 5,225 for each job (comstock_hpc_training.md: 5,000 to 6,000).
+# The time limit of a job is 51 rounds on the 104 cores of a node x minutes_per_sim: 612 minutes.
+# In the smoke runs a simulation took 3.0 minutes in the mean and 21.6 at most, so a job needs
+# about 3 hours.
+kestrel:
+  account: crop
+  n_jobs: 48
+  minutes_per_sim: 12
+  postprocessing:
+    time: 600
+    n_workers: 2
+
+postprocessing:
+  keep_individual_timeseries: false
+  aws:
+    region_name: 'us-east-1'
+    s3:
+      bucket: crop-comstock-data
+      prefix: comstock/tests/
+
+baseline:
+  n_buildings_represented: 22800
+  custom_gems: True
+
+# On Kestrel the gems come from the image and not from resources/Gemfile. The image file is
+# OpenStudio-<os_version>.<os_sha>-Apptainer.sif in sys_image_dir: os_sha is the build of
+# OpenStudio 3.10.0, and ct_adca4dea names the comstock-typical commit of the image. It is the
+# commit of resources/Gemfile.
+os_version: os_3_10_0_ct_adca4dea
+os_sha: 86d7e215a1
+max_minutes_per_sim: 240
+
+workflow_generator:
+  type: commercial_default
+  args:
+    reporting_measures:
+    - measure_dir_name: SimulationOutputReport
+    - measure_dir_name: comstock_sensitivity_reports
+    - measure_dir_name: qoi_report
+    - measure_dir_name: simulation_settings_check
+      arguments:
+        run_sim_settings_checks: true
+    - measure_dir_name: emissions_reporting
+    - measure_dir_name: utility_bills
+    - measure_dir_name: run_directory_cleanup
+    timeseries_csv_export:
+      reporting_frequency: Timestep
+      inc_output_variables: false
+
+# The first 3 upgrades are those of the smoke runs, in the same order, so up01 to up03 compare
+# with them. The other 7 are new for the image of CROP.
+upgrades:
+  - upgrade_name: HP RTU E Backup
+    options:
+      - option: hvac_add_heat_pump_rtu|electric_backup_base
+  - upgrade_name: New Windows
+    options:
+      - option: env_new_aedg_windows|new_aedg_windows
+  - upgrade_name: LED Lighting
+    options:
+      - option: light_led|lighting_technology_gen5
+  - upgrade_name: HP RTU Std Performance
+    options:
+      - option: hvac_add_heat_pump_rtu|standard_performance
+  - upgrade_name: Advanced RTU Controls
+    options:
+      - option: hvac_advanced_rtu_controls|advanced_rtu_dcv_econ
+  - upgrade_name: Economizer
+    options:
+      - option: hvac_economizer|apply_measure
+  - upgrade_name: DCV
+    options:
+      - option: hvac_dcv_v2|demand_control_ventilation
+  - upgrade_name: Wall Insulation
+    options:
+      - option: env_exterior_wall_insulation|exterior_wall_insulation
+  - upgrade_name: Roof Insulation
+    options:
+      - option: env_roof_insul_aedg|roof_insul_aedg
+  - upgrade_name: Envelope Package
+    options:
+      - option: env_exterior_wall_insulation|exterior_wall_insulation
+      - option: env_roof_insul_aedg|roof_insul_aedg
+      - option: env_new_aedg_windows|new_aedg_windows
