@@ -16,14 +16,14 @@
 schema_version: '0.3'
 buildstock_directory: /kfs2/projects/crop/repos/ComStock
 project_directory: national
-output_directory: /kfs2/projects/crop/runs/tests/crop_smoke_stock_100
+output_directory: /kfs2/projects/crop/runs/crop_smoke_stock_100
 weather_files_path: /kfs2/projects/crop/weather/BuildStock_2018_FIPS_HI.zip
 sys_image_dir: /kfs2/projects/crop/buildstock/apptainer_images
 
 sampler:
   type: precomputed
   args:
-    sample_file: /kfs2/projects/crop/samples/tests/crop_smoke_small_office_100_stock.csv
+    sample_file: /kfs2/projects/crop/samples/crop_smoke_small_office_100_stock.csv
 
 kestrel:
   account: crop
