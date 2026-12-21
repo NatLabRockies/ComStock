@@ -705,7 +705,9 @@ class CreateCustomBuildingFromSpec < OpenStudio::Measure::ModelMeasure
     typed = typed.transform_keys(&:to_s)
     typed.compact!
 
-    reset_log if respond_to?(:reset_log)
+    # comstock-typical defines these logging helpers as private top-level methods, so a
+    # respond_to? guard is always false and would drop every gem warning and error.
+    reset_log
 
     ratios = space_type_ratios(runner, typed)
     return false if ratios.nil?
@@ -912,7 +914,7 @@ class CreateCustomBuildingFromSpec < OpenStudio::Measure::ModelMeasure
 
     result = OpenstudioStandards::CreateTypical.create_custom_building_from_spec(model, spec)
 
-    log_messages_to_runner(runner, false) if respond_to?(:log_messages_to_runner)
+    log_messages_to_runner(runner, false)
 
     unless result
       runner.registerError('create_custom_building_from_spec failed, see previous errors.')
