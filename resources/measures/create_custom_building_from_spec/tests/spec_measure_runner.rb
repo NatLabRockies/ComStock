@@ -12,6 +12,41 @@ require 'openstudio/measure/ShowRunnerOutput'
 require_relative '../measure'
 
 module SpecMeasureRunner
+  # Stops create_custom_building_from_spec once its bar geometry is built, for tests of the
+  # geometry stage alone. The measure and the gem run unchanged up to that point; weather,
+  # constructions, loads, HVAC and the sizing runs after it are skipped, which takes a
+  # building from 20 s or more to about 1 s. The measure has no argument for this, so the
+  # gem call is wrapped and handed comstock-typical's geometry_only keyword.
+  module StopAfterGeometry
+    # whether the installed comstock-typical has the geometry_only keyword
+    GEM_GEOMETRY_ONLY = OpenstudioStandards::CreateTypical.method(:create_custom_building_from_spec).parameters.include?([:key, :geometry_only])
+
+    # comstock-typical's custom building entry point
+    module CreateTypical
+      # Passes geometry_only when the runner asks to stop after geometry.
+      def create_custom_building_from_spec(model, spec, **options)
+        return super unless Thread.current[:spec_geometry_only]
+        return super(model, spec, **options, geometry_only: true) if GEM_GEOMETRY_ONLY
+
+        catch(:spec_geometry_built) { super }
+      end
+    end
+
+    # For a comstock-typical older than the geometry_only keyword: leaves
+    # create_custom_building_from_spec as soon as the bar is built. Remove with GEM_GEOMETRY_ONLY
+    # once the Gemfile ref includes the keyword.
+    module Geometry
+      # Builds the bar, then leaves create_custom_building_from_spec when stopping after geometry.
+      def create_bar_from_space_type_ratios(model, args)
+        built = super
+        throw(:spec_geometry_built, built) if Thread.current[:spec_geometry_only]
+        built
+      end
+    end
+  end
+  OpenstudioStandards::CreateTypical.singleton_class.prepend(StopAfterGeometry::CreateTypical)
+  OpenstudioStandards::Geometry.singleton_class.prepend(StopAfterGeometry::Geometry) unless StopAfterGeometry::GEM_GEOMETRY_ONLY
+
   WEATHER_DIR = File.expand_path('../../../tests/weather', __dir__)
   OUTPUT_DIR = File.expand_path('output', __dir__)
 
@@ -37,6 +72,13 @@ module SpecMeasureRunner
     }
   end
 
+  # The shared arguments, then a building form's options_lookup.tsv arguments over them.
+  #
+  # @param form [Hash{String => String}] the form's arguments, as GeometryCases::Case#arguments
+  def form_datapoint_args(form)
+    base_datapoint_args(form.fetch('bldg_type_a'), form.fetch('total_bldg_floor_area'), form.fetch('num_stories_above_grade')).merge(form)
+  end
+
   # The test weather file whose .ddy carries every design day in the measure's DDY_LIST,
   # including the monthly cooling days; without them the sizing run has no design days.
   LOCATIONS = {
@@ -44,10 +86,13 @@ module SpecMeasureRunner
   }.freeze
 
   # Run the measure on an empty model in its own run directory, where the sizing runs land.
+  # Argument values may be given as strings, the way options_lookup.tsv gives them.
   #
+  # @param geometry_only [Boolean] stop once the bar geometry is built
+  # @param save [Boolean] write the model to out.osm in the run directory
   # @return [Array(OpenStudio::Model::Model, OpenStudio::Measure::OSResult, String)] the
   #   model, the measure result, and the run directory
-  def run_spec_measure(test_name, args)
+  def run_spec_measure(test_name, args, geometry_only: false, save: true)
     run_dir = File.join(OUTPUT_DIR, test_name.to_s)
     FileUtils.rm_rf(run_dir)
     FileUtils.mkdir_p(run_dir)
@@ -68,13 +113,16 @@ module SpecMeasureRunner
 
     Dir.chdir(run_dir) do
       reset_log
+      Thread.current[:spec_geometry_only] = geometry_only
       measure.run(model, runner, argument_map)
+    ensure
+      Thread.current[:spec_geometry_only] = nil
     end
     result = runner.result
 
     puts "measure results for #{test_name}"
     show_output(result)
-    model.save(OpenStudio::Path.new(File.join(run_dir, 'out.osm')), true)
+    model.save(OpenStudio::Path.new(File.join(run_dir, 'out.osm')), true) if save
 
     [model, result, run_dir]
   end

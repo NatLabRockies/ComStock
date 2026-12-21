@@ -3,6 +3,7 @@ require 'parallel'
 require 'rubocop/rake_task'
 require 'rexml/document'
 require 'json'
+require 'csv'
 
 def run_measure_tests(file_list, summary: nil)
   reports_root = ENV.fetch('MINITEST_REPORTERS_REPORTS_DIR', File.expand_path('test/reports'))
@@ -123,6 +124,38 @@ def run_helper_tests(files)
   abort "Helper test failures (#{errors.length}):\n#{errors.join("\n\n")}" unless errors.empty?
 end
 
+# Builds every building form in geometry_cases.json through create_custom_building_from_spec's
+# geometry stage, one process per shard, then merges the shards' CSVs and aborts if a form
+# failed that GeometryCases::KNOWN_FAILURES does not list. Reports go to GEOMETRY_SWEEP_DIR.
+def run_geometry_sweep(aspect, jobs)
+  script = File.join(__dir__, 'resources/measures/create_custom_building_from_spec/tests/geometry_sweep.rb')
+  out_dir = File.expand_path(ENV.fetch('GEOMETRY_SWEEP_DIR', 'test/reports/geometry_sweep'))
+  FileUtils.rm_rf(out_dir)
+  FileUtils.mkdir_p(out_dir)
+  load_paths = $LOAD_PATH.join(File::PATH_SEPARATOR)
+
+  puts "Geometry sweep: #{aspect} aspect ratios, #{jobs} shards, reports in #{out_dir}"
+  exits = Parallel.map(0...jobs, in_threads: jobs) do |shard|
+    csv = File.join(out_dir, "shard_#{shard}.csv")
+    log = File.join(out_dir, "shard_#{shard}.log")
+    system(RbConfig.ruby, '-I', load_paths, script, '--aspect', aspect, '--shard', "#{shard}/#{jobs}", '--output', csv,
+           out: log, err: [:child, :out])
+  end
+
+  rows = Dir.glob(File.join(out_dir, 'shard_*.csv')).sort.flat_map { |csv| CSV.read(csv, headers: true).map(&:to_h) }
+  CSV.open(File.join(out_dir, 'geometry_sweep.csv'), 'w') do |csv|
+    csv << rows.first.keys unless rows.empty?
+    rows.each { |row| csv << row.values }
+  end
+  failed = rows.reject { |row| row['result'] == 'Success' }
+  unexpected = failed.reject { |row| row['known_failure'] == 'true' }
+  puts "#{rows.size} forms built: #{rows.size - failed.size} succeeded, #{failed.size - unexpected.size} known failures, #{unexpected.size} unexpected failures"
+  unexpected.each { |row| puts "  #{row.values_at('building_type', 'subtype', 'area', 'stories', 'aspect_ratio').join(' ')}: #{row['result']}: #{row['first_error']}" }
+  crashed = exits.each_index.reject { |shard| exits[shard] || File.exist?(File.join(out_dir, "shard_#{shard}.csv")) }
+  abort "Shards #{crashed.join(', ')} wrote no results; see their logs in #{out_dir}" unless crashed.empty?
+  abort "#{unexpected.size} building form(s) failed the geometry stage" unless unexpected.empty?
+end
+
 desc 'Run measure tests'
 namespace :unit_tests do
   filters = {
@@ -232,6 +265,12 @@ namespace :unit_tests do
 
     run_helper_tests(files)
   end
+end
+
+# defined outside the namespace block above, which RuboCop holds to 100 lines
+desc 'Build every sampled building form through the geometry stage, in parallel shards: rake "unit_tests:geometry_sweep[ends,8]" (aspect ends|all, jobs)'
+task 'unit_tests:geometry_sweep', [:aspect, :jobs] do |_task, args|
+  run_geometry_sweep(args[:aspect] || 'ends', Integer(args[:jobs] || Parallel.processor_count))
 end
 
 desc 'Check the code for style consistency'
