@@ -1421,6 +1421,81 @@ class AddHeatPumpRtuTest < Minitest::Test
     verify_cfm_per_ton(model, result)
   end
 
+  # dining air loops of the full service restaurant model; all six night cycle and are hard sized, and the measure
+  # selects all six (the kitchen loops are skipped for their space type)
+  def restaurant_dining_air_loops(model)
+    model.getAirLoopHVACs.sort.select { |air_loop| air_loop.name.to_s.include?('Dining') }
+  end
+
+  # raise the minimum outdoor air flow of these air loops to 0.6 x their design supply air flow, above the measure's
+  # 0.55 limit for night cycling units
+  def make_high_oa(air_loops)
+    air_loops.each do |air_loop|
+      controller_oa = air_loop.airLoopHVACOutdoorAirSystem.get.getControllerOutdoorAir
+      oa_flow_m3_per_s = 0.6 * air_loop.designSupplyAirFlowRate.get
+      controller_oa.setMinimumOutdoorAirFlowRate(oa_flow_m3_per_s)
+      max_oa = controller_oa.maximumOutdoorAirFlowRate
+      controller_oa.setMaximumOutdoorAirFlowRate(oa_flow_m3_per_s) if max_oa.is_initialized && max_oa.get < oa_flow_m3_per_s
+    end
+  end
+
+  # heating coil of the unitary system on this air loop, looked up by the air loop's name after the measure
+  def unitary_heating_coil(model, air_loop_name)
+    air_loop = model.getAirLoopHVACByName(air_loop_name).get
+    unitary = air_loop.supplyComponents.map(&:to_AirLoopHVACUnitarySystem).find(&:is_initialized).get
+    unitary.heatingCoil.get
+  end
+
+  # Every night cycling air loop above the outdoor air limit must be left out, whatever order the model lists the
+  # air loops in. Four of the six dining loops are made high OA: four cannot sit among six places without two of them
+  # next to each other, which is the case where removing items from a list while looping over it skips one.
+  def test_380_full_service_restaurant_high_oa_night_cycling_loops_all_left_out
+    osm_name = '380_full_service_restaurant_psz_gas_coil.osm'
+    announce_test(__method__)
+    osm_path = model_input_path(osm_name)
+    epw_path = epw_input_path('GA_ROBINS_AFB_722175_12.epw')
+    measure = AddHeatPumpRtu.new
+    model = load_model(osm_path)
+    argument_map = build_argument_map(measure.arguments(model), 'hprtu_scenario' => 'two_speed_standard_eff')
+
+    dining = restaurant_dining_air_loops(model)
+    assert_equal(6, dining.size)
+    high_oa_names = dining.first(4).map { |air_loop| air_loop.name.to_s }
+    other_names = dining.last(2).map { |air_loop| air_loop.name.to_s }
+    make_high_oa(dining.first(4))
+
+    result = set_weather_and_apply_measure_and_run(__method__, measure, argument_map, osm_path, epw_path, run_model: false, model: model, apply: true)
+    assert_equal('Success', result.value.valueName)
+
+    # one warning for each high OA loop left out
+    warnings = result.warnings.map(&:logMessage).select { |message| message.include?('night cycling operations') }
+    assert_equal(4, warnings.size, warnings.join("\n"))
+
+    model = load_model(model_output_path(__method__))
+    high_oa_names.each do |name|
+      assert(unitary_heating_coil(model, name).to_CoilHeatingGas.is_initialized, "#{name} should keep its gas coil")
+    end
+    other_names.each do |name|
+      coil_type = unitary_heating_coil(model, name).iddObjectType.valueName.to_s
+      assert(coil_type.include?('Heating_DX'), "#{name} should become a heat pump, has #{coil_type}")
+    end
+  end
+
+  # with every selected air loop high OA and night cycling, nothing is left to convert
+  def test_380_full_service_restaurant_all_dining_high_oa_night_cycling_not_applicable
+    osm_name = '380_full_service_restaurant_psz_gas_coil.osm'
+    announce_test(__method__)
+    osm_path = model_input_path(osm_name)
+    epw_path = epw_input_path('GA_ROBINS_AFB_722175_12.epw')
+    measure = AddHeatPumpRtu.new
+    model = load_model(osm_path)
+    argument_map = build_argument_map(measure.arguments(model), 'hprtu_scenario' => 'two_speed_standard_eff')
+
+    make_high_oa(restaurant_dining_air_loops(model))
+
+    set_weather_and_apply_measure_and_run(__method__, measure, argument_map, osm_path, epw_path, run_model: false, model: model, apply: true, expected_results: 'NA')
+  end
+
   # cfm/ton check for the standard performance unit, with a lookup table value check
   def test_380_full_service_restaurant_psz_gas_coil_std_perf
     osm_name = '380_full_service_restaurant_psz_gas_coil.osm'
@@ -2113,6 +2188,90 @@ class AddHeatPumpRtuTest < Minitest::Test
       assert_equal('false', new_args['sizing_run'], "#{new_name} must not request a sizing run")
       assert_equal(old_args.merge('sizing_run' => 'false'), new_args, "#{new_name} differs from #{old_name} beyond sizing_run")
       options_lookup_argument_map(measure, model, new_args)
+    end
+  end
+
+  # the fan power and the outdoor air of a converted unit follow the backup coil while the heat pump is locked out
+  # (workaround for EnergyPlus issue 11903); apply-only
+  def test_backup_heat_fan_cycling_7A
+    osm_name = '380_small_office_psz_gas_coil_7A.osm'
+    announce_test(osm_name)
+    osm_path = model_input_path(osm_name)
+    epw_path = epw_input_path('NE_Kearney_Muni_725526_16.epw')
+    measure = AddHeatPumpRtu.new
+    model = load_model(osm_path)
+    argument_map = build_argument_map(measure.arguments(model),
+                                      'hprtu_scenario' => 'variable_speed_high_eff',
+                                      'backup_ht_fuel_scheme' => 'match_original_primary_heating_fuel',
+                                      'hp_min_comp_lockout_temp_gas_backup_f' => 30.0)
+    test_name = 'test_backup_heat_fan_cycling_7A'
+    set_weather_and_apply_measure_and_run(test_name, measure, argument_map, osm_path, epw_path, run_model: false, apply: true)
+    applied = load_model(model_output_path(test_name))
+    unitary_systems = applied.getAirLoopHVACUnitarySystems
+    refute_empty(unitary_systems, 'no unitary systems after applying the measure')
+
+    programs = applied.getEnergyManagementSystemPrograms.select { |p| p.name.to_s.match?(/\Abkp_fan_\d+_program\z/) }
+    assert_equal(unitary_systems.size, programs.size, 'one fan cycling program for each converted unit')
+    actuators = applied.getEnergyManagementSystemActuators
+    unitary_systems.each do |system|
+      fan = system.supplyFan.get
+      fan_actuators = actuators.select { |a| a.actuatedComponent.is_initialized && a.actuatedComponent.get.handle == fan.handle }
+      assert_equal(['Fan Pressure Rise'], fan_actuators.map(&:actuatedComponentControlType), "fan actuator of #{system.name}")
+      controller_oa = system.airLoopHVAC.get.airLoopHVACOutdoorAirSystem.get.getControllerOutdoorAir
+      oa_actuators = actuators.select { |a| a.actuatedComponent.is_initialized && a.actuatedComponent.get.handle == controller_oa.handle }
+      assert_equal(['Air Mass Flow Rate'], oa_actuators.map(&:actuatedComponentControlType), "outdoor air actuator of #{system.name}")
+
+      # the program switches at the temperature at which EnergyPlus locks out the heat pump coil
+      htg_coil = system.heatingCoil.get
+      htg_coil = htg_coil.to_CoilHeatingDXMultiSpeed.is_initialized ? htg_coil.to_CoilHeatingDXMultiSpeed.get : htg_coil.to_CoilHeatingDXSingleSpeed.get
+      lockout_c = format('%.15g', htg_coil.minimumOutdoorDryBulbTemperatureforCompressorOperation)
+      assert_in_delta(OpenStudio.convert(30.0, 'F', 'C').get, lockout_c.to_f, 0.01)
+      fan_name = fan_actuators.first.name.to_s
+      program = programs.find { |p| p.body.include?("SET #{fan_name} =") }
+      refute_nil(program, "no program sets the fan actuator of #{system.name}")
+      assert_includes(program.body, "(bkp_fan_oat <= #{lockout_c})", "lockout temperature in the program of #{system.name}")
+      assert_includes(program.body, "SET #{oa_actuators.first.name} =", "the program of #{system.name} sets its outdoor air actuator")
+
+      # in the hours the fan runs all the time, the fan power is full power for the backup coil's run fraction and,
+      # for the rest, the power the fan uses at the unit's no-load airflow (from the fan's own curve)
+      vav_fan = fan.to_FanVariableVolume.get
+      htg_flow = system.supplyAirFlowRateDuringHeatingOperation.get
+      fan_max = [system.supplyAirFlowRateDuringCoolingOperation.get, htg_flow].max
+      power = lambda do |flow|
+        f = [[flow / fan_max, 1.0].min, vav_fan.fanPowerMinimumFlowFraction].max
+        (1..5).sum { |i| vav_fan.send("fanPowerCoefficient#{i}").get * (f**(i - 1)) }
+      end
+      idle_share = power.call(system.supplyAirFlowRateWhenNoCoolingorHeatingisRequired.get) / power.call(htg_flow)
+      assert(idle_share > 0.0 && idle_share < 1.0, "idle power share of #{system.name}: #{idle_share}")
+      slow_fan = /SET #{fan_name} = [\d.]+ \* \(\w+_r \+ \(1\.0 - \w+_r\) \* ([\d.]+)\)/
+      fan_on_cold = /ELSEIF \(\w+_mode <> 0\.0\) && \(bkp_fan_oat <= #{Regexp.escape(lockout_c)}\)/
+      fan_on = program.body.match(/#{fan_on_cold} && \(\w+_load > 0\.0\)\s+#{slow_fan}/)
+      refute_nil(fan_on, "no fan-on branch in the program of #{system.name}")
+      assert_in_delta(idle_share, fan_on[1].to_f, 1.0e-5, "idle power share in the program of #{system.name}")
+      # the same when the backup coil only warms the ventilation air: it ran in the timestep before, and the zone does not ask for cooling
+      vent = program.body.match(/#{fan_on_cold} && \((\w+)_bkp > 1\.0\) && \((\w+_cool) > 0\.0\)\s+#{slow_fan}/)
+      refute_nil(vent, "no ventilation-air branch in the program of #{system.name}")
+      assert_in_delta(idle_share, vent[3].to_f, 1.0e-5, "idle power share in the ventilation-air branch of #{system.name}")
+      cool_sensor = applied.getEnergyManagementSystemSensors.find { |sensor| sensor.name.to_s == vent[2] }
+      refute_nil(cool_sensor, "no cooling-load sensor for #{system.name}")
+      assert_equal('Zone Predicted Sensible Load to Cooling Setpoint Heat Transfer Rate', cool_sensor.outputVariableOrMeterName)
+      assert_equal(system.controllingZoneorThermostatLocation.get.name.to_s, cool_sensor.keyName)
+      # the cycling branch tests the fan mode the way EnergyPlus does: cycling only at a schedule value of zero
+      assert_match(/IF \(\w+_mode == 0\.0\) && \(bkp_fan_oat <= /, program.body)
+    end
+
+    managers = applied.getEnergyManagementSystemProgramCallingManagers
+    step = managers.find { |m| m.name.to_s == 'Backup Heat Fan Cycling' }
+    refute_nil(step)
+    assert_equal('AfterPredictorAfterHVACManagers', step.callingPoint)
+    assert_equal(programs.map { |p| p.name.to_s }.sort, step.programs.map { |p| p.name.to_s }.sort)
+    start = managers.find { |m| m.name.to_s == 'Backup Heat Fan Cycling Start' }
+    refute_nil(start)
+    assert_equal('BeginNewEnvironment', start.callingPoint)
+    # every value the programs keep between timesteps is set to zero at the start
+    start_body = start.programs.first.body
+    applied.getEnergyManagementSystemGlobalVariables.select { |v| v.name.to_s.start_with?('bkp_fan_') }.each do |v|
+      assert_match(/SET #{v.name} = 0\.0/i, start_body)
     end
   end
 end

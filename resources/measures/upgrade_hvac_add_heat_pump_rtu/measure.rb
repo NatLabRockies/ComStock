@@ -1186,6 +1186,153 @@ class AddHeatPumpRtu < OpenStudio::Measure::ModelMeasure
     true
   end
 
+  # Fan power at the unit's no-load airflow over fan power at its heating airflow, worked out the way EnergyPlus does
+  # for a variable volume fan: the fan's power curve, with the flow fraction held at or above its minimum for power.
+  # @return [Float, nil] nil when it cannot be worked out (airflows not hard-sized, or no usable curve)
+  def fan_idle_power_share(unitary, fan)
+    clg_flow = unitary.supplyAirFlowRateDuringCoolingOperation
+    htg_flow = unitary.supplyAirFlowRateDuringHeatingOperation
+    no_load_flow = unitary.supplyAirFlowRateWhenNoCoolingorHeatingisRequired
+    return nil if clg_flow.empty? || htg_flow.empty? || no_load_flow.empty?
+
+    # EnergyPlus sizes an autosized fan to the larger of the unit's cooling and heating airflows
+    fan_max_flow = fan.maximumFlowRate.is_initialized ? fan.maximumFlowRate.get : [clg_flow.get, htg_flow.get].max
+    return nil unless fan_max_flow > 0.0
+
+    min_fraction = if fan.fanPowerMinimumFlowRateInputMethod.casecmp('Fraction').zero?
+                     fan.fanPowerMinimumFlowFraction
+                   elsif fan.fanPowerMinimumAirFlowRate.is_initialized
+                     fan.fanPowerMinimumAirFlowRate.get / fan_max_flow
+                   else
+                     0.0
+                   end
+    coefficients = [fan.fanPowerCoefficient1, fan.fanPowerCoefficient2, fan.fanPowerCoefficient3,
+                    fan.fanPowerCoefficient4, fan.fanPowerCoefficient5].map { |c| c.is_initialized ? c.get : 0.0 }
+    power_fraction = lambda do |flow|
+      f = [[flow / fan_max_flow, 1.0].min, min_fraction].max
+      coefficients.each_with_index.sum { |c, i| c * (f**i) }
+    end
+    at_heating_flow = power_fraction.call(htg_flow.get)
+    return nil unless at_heating_flow > 0.0
+
+    (power_fraction.call(no_load_flow.get) / at_heating_flow).clamp(0.0, 1.0)
+  end
+
+  # EnergyPlus keeps the supply fan at the heating airflow for the whole timestep when the heat pump coil is locked out
+  # and the backup coil heats alone: the fan follows the run fraction of the heat pump coil, never the backup coil's.
+  # This EMS program corrects the fan power in those timesteps. It runs once per timestep, before the HVAC is solved,
+  # so it uses the backup coil's run fraction of the timestep before. The airflow EnergyPlus reports stays at full flow.
+  # - Hours in which the fan is set to cycle (EnergyPlus issue 11903): the fan runs only while the backup coil runs,
+  #   so the fan power and the outdoor air flow are scaled by the backup coil's run fraction.
+  #   Remove this part when the EnergyPlus fix is in the version in use.
+  # - Hours in which the fan is set to run all the time: the fan drops to the unit's no-load airflow between backup
+  #   coil runs, so the fan power is set to full power for the run fraction and the no-load power for the rest.
+  #   The outdoor air is left alone. The EnergyPlus fix does not cover these hours.
+  #   EnergyPlus holds the fan the same way when the zone itself asks for no heat and the backup coil only warms the
+  #   ventilation air. The zone's heat need does not show those timesteps, so they are taken from the timestep before:
+  #   the backup coil ran then, and the zone does not ask for cooling now.
+  def add_backup_heat_fan_cycling(model, air_loop_hvac, unitary, fan, htg_coil, backup_coil, controller_oa, control_zone)
+    capacity_w = backup_coil.nominalCapacity
+    return false unless capacity_w.is_initialized && capacity_w.get > 0.0
+
+    tag = "bkp_fan_#{model.getEnergyManagementSystemPrograms.size + 1}"
+    sensors = { 'bkp' => ['Heating Coil Heating Rate', backup_coil.name.to_s],
+                'load' => ['Zone Predicted Sensible Load to Heating Setpoint Heat Transfer Rate', control_zone.name.to_s],
+                'oafrac' => ['Air System Outdoor Air Minimum Flow Fraction', air_loop_hvac.name.to_s],
+                'mix' => ['Air System Mixed Air Mass Flow Rate', air_loop_hvac.name.to_s] }
+    # a unit with no fan operating mode schedule cycles all the time
+    fan_op_sched = unitary.supplyAirFanOperatingModeSchedule
+    sensors['mode'] = ['Schedule Value', fan_op_sched.get.name.to_s] if fan_op_sched.is_initialized
+    # fan-on hours: for a unit that has such hours and whose airflows are hard-sized
+    idle_share = fan_op_sched.is_initialized ? fan_idle_power_share(unitary, fan) : nil
+    sensors['cool'] = ['Zone Predicted Sensible Load to Cooling Setpoint Heat Transfer Rate', control_zone.name.to_s] unless idle_share.nil?
+    sensors.each do |var, (output, key)|
+      sensor = OpenStudio::Model::EnergyManagementSystemSensor.new(model, output)
+      sensor.setName("#{tag}_#{var}")
+      sensor.setKeyName(key)
+    end
+    # one outdoor temperature sensor for all units
+    if model.getEnergyManagementSystemSensors.none? { |s| s.name.to_s == 'bkp_fan_oat' }
+      oat_sensor = OpenStudio::Model::EnergyManagementSystemSensor.new(model, 'Site Outdoor Air Drybulb Temperature')
+      oat_sensor.setName('bkp_fan_oat')
+      oat_sensor.setKeyName('Environment')
+    end
+    fan_actuator = OpenStudio::Model::EnergyManagementSystemActuator.new(fan, 'Fan', 'Fan Pressure Rise')
+    fan_actuator.setName("#{tag}_fan_dp")
+    oa_actuator = OpenStudio::Model::EnergyManagementSystemActuator.new(controller_oa, 'Outdoor Air Controller', 'Air Mass Flow Rate')
+    oa_actuator.setName("#{tag}_oa")
+    # kept from one timestep to the next: whether the program acted, and the unit's outdoor air at full flow.
+    # EnergyPlus stops on a variable that is read before it is set, so one program sets them to zero at the start
+    # of each run period.
+    init = model.getEnergyManagementSystemPrograms.find { |p| p.name.to_s == 'bkp_fan_start' }
+    if init.nil?
+      init = OpenStudio::Model::EnergyManagementSystemProgram.new(model)
+      init.setName('bkp_fan_start')
+      init_manager = OpenStudio::Model::EnergyManagementSystemProgramCallingManager.new(model)
+      init_manager.setName('Backup Heat Fan Cycling Start')
+      init_manager.setCallingPoint('BeginNewEnvironment')
+      init_manager.addProgram(init)
+    end
+    ['was_on', 'oa_full'].each do |var|
+      OpenStudio::Model::EnergyManagementSystemGlobalVariable.new(model, "#{tag}_#{var}")
+      init.addLine("SET #{tag}_#{var} = 0.0")
+    end
+
+    # EnergyPlus runs the heat pump coil only when it is warmer outside than its minimum temperature, so the coil is off
+    # at or below it; the number is written the way the coil's own field is written to the IDF, so both read the same
+    lockout_c = format('%.15g', htg_coil.minimumOutdoorDryBulbTemperatureforCompressorOperation)
+    locked_out = "(bkp_fan_oat <= #{lockout_c}) && (#{tag}_load > 0.0)"
+    # EnergyPlus cycles the fan only when the schedule value is exactly zero and runs it all the time otherwise
+    cycling = fan_op_sched.is_initialized ? "(#{tag}_mode == 0.0) && " : ''
+    capacity = capacity_w.get.round(3)
+    pressure_rise = fan.pressureRise.round(4)
+    fan_on_branch = []
+    unless idle_share.nil?
+      slow_fan = ["  SET #{tag}_fan_dp = #{pressure_rise} * (#{tag}_r + (1.0 - #{tag}_r) * #{idle_share.round(6)})",
+                  "  SET #{tag}_oa = Null",
+                  "  SET #{tag}_was_on = 0.0"]
+      # the zone needs heat; or the backup coil ran in the timestep before and the zone does not ask for cooling now,
+      # which is the backup coil warming the ventilation air while the zone itself asks for no heat
+      fan_on_branch = ["ELSEIF (#{tag}_mode <> 0.0) && #{locked_out}"] + slow_fan +
+                      ["ELSEIF (#{tag}_mode <> 0.0) && (bkp_fan_oat <= #{lockout_c}) && (#{tag}_bkp > 1.0) && (#{tag}_cool > 0.0)"] +
+                      slow_fan
+    end
+    # run fraction of the backup coil in the timestep before; if it was off, the zone's heat need over its capacity.
+    # acts when the heat pump coil is locked out and the zone needs heat (fan-on hours: or the backup coil ran before).
+    # the outdoor air a unit takes at full flow is its minimum outdoor air fraction times the mixed air flow; it is
+    # read only from a timestep in which the program already acted (a cycling, locked-out timestep) and kept until the next
+    program = OpenStudio::Model::EnergyManagementSystemProgram.new(model)
+    program.setName("#{tag}_program")
+    body = ["SET #{tag}_r = #{tag}_bkp / #{capacity}",
+            "IF #{tag}_r <= 0.0",
+            "  SET #{tag}_r = #{tag}_load * #{control_zone.multiplier} / #{capacity}",
+            'ENDIF',
+            "SET #{tag}_r = @Min #{tag}_r 1.0",
+            "SET #{tag}_r = @Max #{tag}_r 0.0",
+            "IF #{cycling}#{locked_out}",
+            "  IF (#{tag}_was_on > 0.5) && (#{tag}_mix > 0.0)",
+            "    SET #{tag}_oa_full = #{tag}_oafrac * #{tag}_mix",
+            '  ENDIF',
+            "  SET #{tag}_fan_dp = #{pressure_rise} * #{tag}_r",
+            "  SET #{tag}_oa = #{tag}_oa_full * #{tag}_r",
+            "  SET #{tag}_was_on = 1.0"]
+    body += fan_on_branch
+    body += ['ELSE',
+             "  SET #{tag}_fan_dp = Null",
+             "  SET #{tag}_oa = Null",
+             "  SET #{tag}_was_on = 0.0",
+             'ENDIF']
+    program.setBody("#{body.join("\n")}\n")
+    manager = model.getEnergyManagementSystemProgramCallingManagers.find { |m| m.name.to_s == 'Backup Heat Fan Cycling' }
+    if manager.nil?
+      manager = OpenStudio::Model::EnergyManagementSystemProgramCallingManager.new(model)
+      manager.setName('Backup Heat Fan Cycling')
+      manager.setCallingPoint('AfterPredictorAfterHVACManagers')
+    end
+    manager.addProgram(program)
+    true
+  end
+
   def run(model, runner, user_arguments)
     super(model, runner, user_arguments)
 
@@ -1224,7 +1371,8 @@ class AddHeatPumpRtu < OpenStudio::Measure::ModelMeasure
     is_sizing_run_needed = true
     unitary_sys = nil
     orig_airloop_heating_coil_map = {}
-    model.getAirLoopHVACs.each do |air_loop_hvac|
+    # sorted by name so every run of the same model looks at the air loops in the same order
+    model.getAirLoopHVACs.sort_by { |air_loop| air_loop.name.to_s }.each do |air_loop_hvac|
       air_loop_name = air_loop_hvac.name.to_s
 
       # skip units that are not single zone
@@ -1371,6 +1519,9 @@ class AddHeatPumpRtu < OpenStudio::Measure::ModelMeasure
     # ---------------------------------------------------------
     # due to an EnergyPlus night cycling bug with multispeed coils; remove this section when the fix is in place
     oa_ratio_allowance = 0.55
+    # loops to leave out are collected first and removed after the loop: deleting from the array while looping over
+    # it skips the element after each one deleted, so a unit right after another left-out unit was converted anyway
+    air_loops_left_out = []
     selected_air_loops.each do |air_loop_hvac|
       thermal_zone = air_loop_hvac.thermalZones[0]
 
@@ -1407,9 +1558,10 @@ class AddHeatPumpRtu < OpenStudio::Measure::ModelMeasure
       next unless (min_oa_flow_ratio > oa_ratio_allowance) && unit_night_cycles
 
       runner.registerWarning("Air loop #{air_loop_hvac.name} has night cycling operations and an outdoor air ratio of #{min_oa_flow_ratio.round(2)} which exceeds the maximum allowable limit of #{oa_ratio_allowance} (due to an EnergyPlus night cycling bug with multispeed coils) making this RTU not applicable at this time.")
-      selected_air_loops.delete(air_loop_hvac)
+      air_loops_left_out << air_loop_hvac
       applicable_area_m2 -= thermal_zone.floorArea * thermal_zone.multiplier
     end
+    selected_air_loops.reject! { |air_loop_hvac| air_loops_left_out.include?(air_loop_hvac) }
 
     # ---------------------------------------------------------
     # check if any air loops are applicable to measure
@@ -2098,6 +2250,10 @@ class AddHeatPumpRtu < OpenStudio::Measure::ModelMeasure
       new_air_to_air_heatpump.setSupplyAirFlowRateWhenNoCoolingorHeatingisRequired(min_airflow_m3_per_s)
       # a multispeed unit's no-load airflow is set through its UnitarySystemPerformance:Multispeed object (see the method)
       assign_multispeed_performance(model, runner, new_air_to_air_heatpump, new_dx_cooling_coil, new_dx_heating_coil, min_airflow_m3_per_s)
+
+      # the fan and the outdoor air follow the backup coil when it heats alone in a cycling-fan hour
+      add_backup_heat_fan_cycling(model, air_loop_hvac, new_air_to_air_heatpump, new_fan, new_dx_heating_coil,
+                                  new_backup_heating_coil, controller_oa, control_zone)
 
       # ---------------------------------------------------------
       # outdoor air controls
