@@ -425,6 +425,28 @@ class HvacVrfHrDoas < OpenStudio::Measure::ModelMeasure
 
   # --------------------------------------- #
   # supporting method
+  # --------------------------------------- #
+  # return a capacity modifier from a two-variable VRF performance curve
+  # TableLookup curves (what model_add_curve builds on OpenStudio 3.7 and later) are interpolated with
+  # get_dep_var_from_lookup_table_with_two_ind_var: Curve#evaluate is not implemented for TableLookup and returns -9999
+  # @param runner [OpenStudio::Measure::OSRunner] runner
+  # @param curve [OpenStudio::Model::Curve] capacity modifier curve
+  # @param input1 [Double] indoor temperature in C (wet bulb for cooling, dry bulb for heating)
+  # @param input2 [Double] outdoor dry bulb temperature in C
+  # @return [Double, nil] the modifier, or nil if the curve cannot give a positive value
+  def self.capacity_modifier_from_curve(runner, curve, input1, input2)
+    value = if curve.to_TableLookup.is_initialized
+              get_dep_var_from_lookup_table_with_two_ind_var(runner, curve.to_TableLookup.get, input1, input2)
+            else
+              curve.evaluate(input1, input2)
+            end
+    return nil unless value.is_a?(Numeric) && value.positive?
+
+    value
+  end
+
+  # --------------------------------------- #
+  # supporting method
   # extracting VRF object specifications from existing (fully populated) object
   # this is used to copy specs from (manufacturer provided) osc files
   # --------------------------------------- #
@@ -1054,6 +1076,59 @@ class HvacVrfHrDoas < OpenStudio::Measure::ModelMeasure
   end
 
   # define what happens when the measure is run
+  # Real energy recovery units stop the wheel and open bypass dampers when recovery would not help (90.1 section 6.5.6.1),
+  # which removes the wheel's added fan pressure; EnergyPlus charges Nominal Electric Power whenever the HX is available.
+  # An EMS program keeps the HX available only when it would warm or cool the outdoor air toward its outlet setpoint.
+  # @param model [OpenStudio::Model::Model]
+  # @param hx [OpenStudio::Model::HeatExchangerAirToAirSensibleAndLatent] HX in the air loop's outdoor air system
+  # @param oa_sys [OpenStudio::Model::AirLoopHVACOutdoorAirSystem] the outdoor air system holding the HX
+  # @param deadband_c [Double] temperature margin before the wheel runs, deg C
+  # @return [Boolean] true if the bypass control was added
+  def add_erv_bypass_control(model, hx, oa_sys, deadband_c = 0.5)
+    oa_node = oa_sys.outboardOANode
+    ra_node = oa_sys.returnAirModelObject
+    hx_out = hx.primaryAirOutletModelObject
+    return false unless oa_node.is_initialized && ra_node.is_initialized && hx_out.is_initialized
+
+    avail = OpenStudio::Model::ScheduleConstant.new(model)
+    avail.setName("#{hx.name} Bypass Control")
+    avail.setValue(1.0)
+    hx.setAvailabilitySchedule(avail)
+
+    tag = "erv_bypass_#{model.getEnergyManagementSystemPrograms.size + 1}"
+    sensors = { 'toa' => ['System Node Temperature', oa_node.get.name.to_s],
+                'tra' => ['System Node Temperature', ra_node.get.name.to_s],
+                'tsp' => ['System Node Setpoint Temperature', hx_out.get.name.to_s] }
+    sensors.each do |var, (output, key)|
+      sensor = OpenStudio::Model::EnergyManagementSystemSensor.new(model, output)
+      sensor.setName("#{tag}_#{var}")
+      sensor.setKeyName(key)
+    end
+    actuator = OpenStudio::Model::EnergyManagementSystemActuator.new(avail, 'Schedule:Constant', 'Schedule Value')
+    actuator.setName("#{tag}_avail")
+
+    # heating: outdoor air below both the return air and the HX outlet setpoint; cooling: above both
+    program = OpenStudio::Model::EnergyManagementSystemProgram.new(model)
+    program.setName("#{tag}_program")
+    program.setBody(<<~ERL)
+      IF (#{tag}_toa < (#{tag}_tra - #{deadband_c})) && (#{tag}_toa < (#{tag}_tsp - #{deadband_c}))
+        SET #{tag}_avail = 1
+      ELSEIF (#{tag}_toa > (#{tag}_tra + #{deadband_c})) && (#{tag}_toa > (#{tag}_tsp + #{deadband_c}))
+        SET #{tag}_avail = 1
+      ELSE
+        SET #{tag}_avail = 0
+      ENDIF
+    ERL
+    manager = model.getEnergyManagementSystemProgramCallingManagers.find { |m| m.name.to_s == 'ERV Bypass Control' }
+    if manager.nil?
+      manager = OpenStudio::Model::EnergyManagementSystemProgramCallingManager.new(model)
+      manager.setName('ERV Bypass Control')
+      manager.setCallingPoint('AfterPredictorAfterHVACManagers')
+    end
+    manager.addProgram(program)
+    true
+  end
+
   def run(model, runner, user_arguments)
     super(model, runner, user_arguments)
 
@@ -1340,6 +1415,18 @@ class HvacVrfHrDoas < OpenStudio::Measure::ModelMeasure
           next
         end
 
+        # exclude CRAC/CRAH loops and loops serving data center zones: a VRF terminal cannot carry a data
+        # center's load (every such large office diverged in the 2026R1 run); na_air_loops zones keep their system
+        serves_data_center = air_loop_hvac.thermalZones.any? do |thermal_zone|
+          OpenstudioStandards::HVAC.respond_to?(:thermal_zone_data_center?) && OpenstudioStandards::HVAC.thermal_zone_data_center?(thermal_zone)
+        end
+        if serves_data_center || air_loop_hvac.name.to_s.match?(/\b(CRAC|CRAH)\b/i)
+          applicability_msg = "this air loop (#{air_loop_hvac.name}) is a CRAC/CRAH serving a data center zone. so, skipping this air loop system..."
+          applicability_msgs << applicability_msg
+          applicability << false
+          na_air_loops << air_loop_hvac
+          next
+        end
         # exclude if it is evaporative cooler
         if air_loop_hvac_include_evaporative_cooler?(air_loop_hvac)
           applicability_msg = 'this air loop is an evaporative cooler. so, skipping this air loop system...'
@@ -1744,6 +1831,9 @@ class HvacVrfHrDoas < OpenStudio::Measure::ModelMeasure
           vrf_terminal.setSupplementalHeatingCoil(htg_coil)
           htg_coil.setEfficiency(1)
           htg_coil.autosizeNominalCapacity
+          # the VRF terminal keeps cooling and heating sequence 1, ahead of the DOAS terminal. Putting the DOAS terminal
+          # first (EnergyPlus I/O guidance) cut unmet heating in the 2026 R1 10k_4 test but raised unmet cooling by
+          # about 230 h in most VRF buildings, so the original order stays
           thermal_zone.setCoolingPriority(vrf_terminal.to_ModelObject.get, 1)
           thermal_zone.setHeatingPriority(vrf_terminal.to_ModelObject.get, 1)
         end
@@ -2075,27 +2165,22 @@ class HvacVrfHrDoas < OpenStudio::Measure::ModelMeasure
           # puts("--- #{coil_cooling.name} | capacity_modifier_curve_cooling = #{capacity_modifier_curve_cooling.name}")
           # puts("--- #{coil_cooling.name} | capacity_modifier_curve_heating = #{capacity_modifier_curve_heating.name}")
 
-          # get capacity modifier for cooling
-          if capacity_modifier_curve_cooling.to_TableMultiVariableLookup.is_initialized
-            capacity_modifier_curve_cooling = capacity_modifier_curve_cooling.to_TableMultiVariableLookup.get
-            capacity_modifier_cooling = HvacVrfHrDoas.get_dep_var_from_lookup_table_with_two_ind_var(runner,
-                                                                                                     capacity_modifier_curve_cooling, OpenStudio.convert(67.0, 'F', 'C').get, design_cooling_temp)
-          else
-            capacity_modifier_cooling = capacity_modifier_curve_cooling.evaluate(OpenStudio.convert(67.0, 'F', 'C').get,
-                                                                                 design_cooling_temp)
-          end
+          # get capacity modifiers at the design outdoor temperatures (67 F indoor wet bulb for cooling, 70 F indoor
+          # dry bulb for heating); the curves are TableLookup objects, which Curve#evaluate cannot read (-9999)
+          capacity_modifier_cooling = HvacVrfHrDoas.capacity_modifier_from_curve(
+            runner, capacity_modifier_curve_cooling, OpenStudio.convert(67.0, 'F', 'C').get, design_cooling_temp
+          )
+          capacity_modifier_heating = HvacVrfHrDoas.capacity_modifier_from_curve(
+            runner, capacity_modifier_curve_heating, OpenStudio.convert(70.0, 'F', 'C').get, design_heating_temp
+          )
           # puts("--- #{coil_cooling.name} | capacity_modifier_cooling = #{capacity_modifier_cooling}")
-
-          # get capacity modifier for heating
-          if capacity_modifier_curve_cooling.to_TableMultiVariableLookup.is_initialized
-            capacity_modifier_curve_heating = capacity_modifier_curve_heating.to_TableMultiVariableLookup.get
-            capacity_modifier_heating = HvacVrfHrDoas.get_dep_var_from_lookup_table_with_two_ind_var(runner,
-                                                                                                     capacity_modifier_curve_heating, OpenStudio.convert(70.0, 'F', 'C').get, design_heating_temp)
-          else
-            capacity_modifier_heating = capacity_modifier_curve_heating.evaluate(OpenStudio.convert(70.0, 'F', 'C').get,
-                                                                                 design_heating_temp)
-          end
           # puts("--- #{coil_cooling.name} | capacity_modifier_heating = #{capacity_modifier_heating}")
+          if capacity_modifier_cooling.nil? || capacity_modifier_heating.nil?
+            runner.registerWarning("Cannot evaluate the capacity modifier curves of #{ou.name}, " \
+                                   "so #{coil_cooling.name} is not upsized.")
+            capacity_outdoor_unit_new += capacity_original_rated
+            next
+          end
 
           # get rated capacities based on design loads
           rated_cooling_capacity_based_on_design_load = design_cooling_load / capacity_modifier_cooling
@@ -2127,6 +2212,12 @@ class HvacVrfHrDoas < OpenStudio::Measure::ModelMeasure
           rated_capacity_modifier = get_tabular_data(model, sql, 'CoilSizingDetails', 'Entire Facility', 'Coils',
                                                      row_name_cooling, column_name).to_f
           # puts("--- #{coil_cooling.name} | rated_capacity_modifier = #{rated_capacity_modifier}")
+          unless rated_capacity_modifier.positive? && capacity_original_rated.positive?
+            runner.registerWarning("Sizing run has no rated capacity or off-rating modifier for #{coil_cooling.name}, " \
+                                   'so it is not upsized.')
+            capacity_outdoor_unit_new += capacity_original_rated
+            next
+          end
 
           # get capacity_upsized_rated
           capacity_upsized_rated = capacity_original_rated * (1 + (upsizing_allowance_pct / 100.0))
@@ -2263,33 +2354,15 @@ class HvacVrfHrDoas < OpenStudio::Measure::ModelMeasure
       # get design outdoor air flow rate
       # this is used to estimate wheel "fan" power
       # loop through thermal zones
-      doas_oa_flow_m3_per_s = 0
-      air_loop_hvac.thermalZones.each do |thermal_zone|
-        space = thermal_zone.spaces[0]
-        # get zone area
-        fa = thermal_zone.floorArea * thermal_zone.multiplier
-        # get zone volume
-        vol = thermal_zone.airVolume * thermal_zone.multiplier
-        # get zone design people
-        num_people = thermal_zone.numberOfPeople * thermal_zone.multiplier
-        next unless space.designSpecificationOutdoorAir.is_initialized
-
-        dsn_spec_oa = space.designSpecificationOutdoorAir.get
-        # add floor area component
-        oa_area = dsn_spec_oa.outdoorAirFlowperFloorArea
-        doas_oa_flow_m3_per_s += oa_area * fa
-        # add per person component
-        oa_person = dsn_spec_oa.outdoorAirFlowperPerson
-        doas_oa_flow_m3_per_s += oa_person * num_people
-        # add air change component
-        oa_ach = dsn_spec_oa.outdoorAirFlowAirChangesperHour
-        doas_oa_flow_m3_per_s += (oa_ach * vol) / 60
-      end
+      # design OA via the standards helper: it honours the Maximum method (Title 24 zones) and divides air changes
+      # per hour by 3600; the old hand sum always added per-area and per-person and divided air changes by 60
+      doas_oa_flow_m3_per_s = air_loop_hvac.thermalZones.sum { |z| OpenstudioStandards::ThermalZone.thermal_zone_get_outdoor_airflow_rate(z) * z.multiplier }
 
       # fan efficiency ranges from 40-60% (Energy Modeling Guide for Very High Efficiency DOAS Final Report)
       default_fan_efficiency = 0.55
       power = (doas_oa_flow_m3_per_s * 174.188 / default_fan_efficiency) + (doas_oa_flow_m3_per_s * 0.9 * 124.42 / default_fan_efficiency)
       erv.setNominalElectricPower(power)
+      add_erv_bypass_control(model, erv, air_loop_hvac.airLoopHVACOutdoorAirSystem.get) if air_loop_hvac.airLoopHVACOutdoorAirSystem.is_initialized
       # set fan and cooling efficiencies with sizing run data
       air_loop_hvac.supplyComponents.each do |component|
         if component.to_CoilCoolingDXSingleSpeed.is_initialized

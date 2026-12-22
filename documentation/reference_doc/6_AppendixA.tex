@@ -1,40 +1,51 @@
+% tables too wide for a portrait page go on landscape pages
+\begin{landscape}
+% tables are in the order the text first cites them
 \appchapter{Tables}
 \label{appendix:a}
+\vspace{6pt}
 
 \input{tables/space_type_ratios_all}
+\end{landscape}
 
+\input{tables/undisturbed_ground_temp}
+
+% place the tables above first, so table numbers stay in order
+\FloatBarrier
 \input{tables/occupancy_density_all}
 
+\begin{landscape}
 \input{tables/parametric_schedule_sets}
+\end{landscape}
 
-\input{tables/thermostat_setpoints_space_types}
+\input{tables/lightbox_wall_construction_types}
 
-\input{tables/lightbox_wall_construction_types.tex}
+\input{tables/wall_construction_types}
 
-\input{tables/wall_construction_types.tex}
+\input{tables/wall_r_values}
 
-\input{tables/wall_r_values.tex}
+\input{tables/wall_r_values_deer}
 
-\input{tables/wall_r_values_deer.tex}
-
-\input{tables/wall_r_value_averages.tex}
+\input{tables/wall_r_value_averages}
 
 \input{tables/window_data_sources}
 
 \input{tables/window_thermal_performance}
 
-\input{tables/roof_r_values.tex}
+\input{tables/roof_construction_types}
 
-\input{tables/roof_r_values_deer.tex}
+\input{tables/roof_r_values}
 
-\input{tables/roof_construction_types.tex}
+\input{tables/roof_r_values_deer}
 
-\input{tables/floor_f_factors.tex}
+\input{tables/floor_f_factors}
 
 \input{tables/interior_lighting_technologies_all}
-[Intentionally Blank]
+
 \input{tables/lighting_space_types}
+
 \input{tables/lighting_gen_years}
+
 \input{tables/lighting_gen_tsv}
 
 \input{tables/parking}
@@ -43,27 +54,37 @@
 
 \input{tables/entryways}
 
+% place the tables above first, so table numbers stay in order
+\FloatBarrier
 \input{tables/epds}
 
 \input{tables/passenger_elevators}
 
 \input{tables/freight_elevators}
 
+\input{tables/kitchen_cook_counts}
+
+\begin{landscape}
+\input{tables/swh_flow_rates}
+\end{landscape}
+
 \input{tables/water_heater_eff}
 
-\input{tables/swh_flow_rates}
-
-\input{tables/unitary_dx_eff}
-
-\input{tables/ptac_dx_eff}
-
 \input{tables/motors}
+
+\begin{landscape}
+\input{tables/thermostat_setpoints_space_types}
+\end{landscape}
 
 \input{tables/unnoc_ahu_scheme_prev}
 
 \input{tables/dcv_prevalence}
 
 \input{tables/boiler_plr_curve_table}
+
+\input{tables/unitary_dx_eff}
+
+\input{tables/ptac_dx_eff}
 
 \input{tables/ashp_curve_assignments}
 
@@ -72,10 +93,9 @@
 \input{tables/wcc_curves}
 
 \input{tables/refrigeration_data}
+
 \input{tables/refrigeration_compressor_data}
 
+% place the tables above first, so table numbers stay in order
+\FloatBarrier
 \input{tables/building_summary_stats}
-
-\input{tables/kitchen_cook_counts}
-
-\input{tables/undisturbed_ground_temp}

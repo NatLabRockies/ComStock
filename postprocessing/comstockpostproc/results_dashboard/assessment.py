@@ -39,7 +39,7 @@ from types import SimpleNamespace
 import pandas as pd
 
 from . import (ami_shapes, annual, athena, cbecs_ref, dashboard, design_params,
-               distributions, failures, heating_fuel, measures, timeseries)
+               distributions, failures, heating_fuel, measures, release_package, timeseries)
 from .metrics_def import DIMENSIONS, ORDERED_CATEGORIES
 from ._version import __version__
 from .run_ref import AthenaRunRef
@@ -265,8 +265,8 @@ def write_findings(out: Path, runs, primary, comps, fuel_mix, quantiles,
                     cells.append("n/a")
             if any(c != "n/a" for c in cells):
                 L.append(f"| {cat} | " + " | ".join(cells) + f" | {n} |")
-        L += ["", f"Cells resting on fewer than {distributions.THIN_MODELS} buildings are drawn "
-              "hatched on the page and should be read as indicative only."]
+        L += ["", f"A cell with a sample of fewer than {distributions.THIN_MODELS} buildings is drawn "
+              "faded on the page. Its percentiles are uncertain."]
 
     if ami_metrics is not None and not ami_metrics.empty:
         L += ["", f"## AMI — {coverage.get('region')} ({primary.key} only)", "",
@@ -818,6 +818,24 @@ def _assess(args) -> None:
                 "timeseries table comes from buildstockbatch's own "
                 "postprocessing crawl of the run, not from this assessment.")
             ts_locs = []
+        # Every location's hourly queries go to Athena together, the slow
+        # all-measures one of each location first; fetch_measure_hourly below
+        # then reads the answers one location at a time.
+        per_loc = []
+        for loc in ts_locs:
+            if loc["kind"] == "county" and not county_ts_ok:
+                continue
+            md_for_loc = (primary.md_county_table if loc["kind"] == "county"
+                          else primary.md_table)
+            try:
+                per_loc.append(measures.measure_hourly_queries(
+                    primary.ts_table, md_for_loc, loc, measure_ids, no_cache=args.no_cache))
+            except Exception as exc:                          # noqa: BLE001
+                # Not fatal here: the location's own pass below raises it in place.
+                logger.info("could not plan the hourly queries for %s (%s)", loc["label"], exc)
+        athena.prefetch([q[0] for q in per_loc] + [x for q in per_loc for x in q[1:]],
+                        no_cache=args.no_cache)
+
         done_locs, skipped_locs = [], {}
         for loc in ts_locs:
             # STATE locations do not need the county aggregate: the
@@ -948,6 +966,9 @@ def _assess(args) -> None:
     (out / "manifest.json").write_text(json.dumps({
         "runs": [{"key": r.key, "label": r.label, "md_table": r.md_table,
                   "md_county_table": r.md_county_table, "ts_table": r.ts_table,
+                  # the Athena database the tables were read from, so that the
+                  # same queries can be run again (the release package's provenance)
+                  "database": getattr(r, "database", None),
                   "color": r.color,
                   # the stock allocation the weights come from (None when unknown),
                   # so the page can say whether compared runs share one draw
@@ -970,6 +991,12 @@ def _assess(args) -> None:
         # indistinguishable from one that was never requested.
         "dropped_runs": getattr(args, "dropped_runs", {}) or {},
         "references": refs,
+        # The versions of the reference data read: what to give cspp.load_cbecs
+        # and cspp.load_ami to read the same data again.
+        "truth_data": getattr(args, "truth_data", None) or {},
+        # True when every query ran on Athena for this assessment; False when
+        # results cached on this machine could answer (athena.CACHE_DIR).
+        "fresh_queries": bool(getattr(args, "no_cache", False)),
         "region": args.region,
         "tool_version": __version__,
         "created": datetime.datetime.now().isoformat(timespec="seconds"),
@@ -1090,7 +1117,9 @@ class ResultsDashboard:
                  skip_distributions: bool = False,
                  skip_design_params: bool = False,
                  skip_heating_fuel: bool = False,
-                 no_cache: bool = False, run_now: bool = True):
+                 no_cache: bool = False,
+                 release_page: bool = False,
+                 run_now: bool = True):
         """
         Args:
             comstock: the ComStock run under review. Supplies the run name the
@@ -1121,6 +1150,12 @@ class ResultsDashboard:
                 restrict; `include_upgrades=False` turns the measure legs off).
                 Pass a list of upgrade ids to restrict it further, or [] to
                 skip the measure legs.
+            release_page: also write the release package beside
+                dashboard.html, in a `comparison_plots/` folder made from the
+                same metrics: the page for readers of a release (CBECS, AMI and
+                design parameters, no measures, the comparison releases
+                unchecked until the reader turns them on) with its data files,
+                README, data dictionary and provenance (release_package.py).
             run_now: False builds the object without running, for inspection.
         """
         self.comstock = comstock
@@ -1157,6 +1192,7 @@ class ResultsDashboard:
         self.skip_design_params = skip_design_params
         self.skip_heating_fuel = skip_heating_fuel
         self.no_cache = no_cache
+        self.release_page = release_page
         self.skipped_reason = None
         # Comparison runs that could not be reached, key -> why. A dropped run
         # is a coverage gap to report, not an error to swallow silently.
@@ -1187,6 +1223,17 @@ class ResultsDashboard:
 
         if run_now:
             self.run()
+
+    def _truth_versions(self, cbecs_csv, ami_csv) -> dict:
+        """The versions of the reference data this assessment reads, for its
+        manifest: what cspp.load_cbecs and cspp.load_ami were given."""
+        out = {}
+        if cbecs_csv:
+            out["cbecs_year"] = getattr(self.cbecs, "year", None)
+            out["cbecs_truth_data_version"] = getattr(self.cbecs, "truth_data_version", None)
+        if ami_csv:
+            out["ami_truth_data_version"] = getattr(self.ami, "truth_data_version", None)
+        return {k: v for k, v in out.items() if v is not None}
 
     @staticmethod
     def _truth_file(obj, file_name, label):
@@ -1219,23 +1266,35 @@ class ResultsDashboard:
             return None
         return path
 
-    # Subfolder created INSIDE the run's existing output folder. The assessment
-    # does not create a top-level folder of its own: a run already owns
-    # "ComStock <run>" and a comparison already owns
-    # "CBECS 2018 vs ComStock <run> - ...", and adding a third sibling made one
-    # run map to several unrelated-looking folders.
+    # Subfolder of an existing output folder; the assessment never creates a
+    # top-level folder of its own. Everything about one run is in that run's
+    # folder, "ComStock <run>" (output_folders.py), so its dashboard is always
+    # "ComStock <run>/results_dashboard", whichever driver made it. A named
+    # comparison of several runs has its own folder, and its dashboard goes there.
     OUTPUT_SUBDIR = "results_dashboard"
 
-    def _default_output_dir(self) -> Path:
-        """`<the folder this run's results already go to>/results_dashboard/`.
+    def _local_run_dir(self):
+        """The primary run's local folder, or None (an Athena reference, or a run whose output_dir is on S3)."""
+        out = getattr(self.comstock, "output_dir", None)
+        if isinstance(out, dict) and out.get("fs_path") and type(out.get("fs")).__name__ != "S3FileSystem":
+            return Path(out["fs_path"]).resolve()
+        return None
 
-        Preferred parent is the comparison's own output folder, when one was
-        passed -- the assessment then sits with the plots describing the same
-        runs. Falling back to the ComStock run's folder keeps it next to that
-        run's results when there is no comparison.
+    def _default_output_dir(self) -> Path:
+        """`<run folder>/results_dashboard/`, or `<comparison folder>/results_dashboard/`
+        for a named comparison of several runs.
+
+        A comparison of this run alone (measure_runs/, cbecs_comparison/,
+        ami_comparison/) sits inside the run's folder, so the dashboard goes to
+        the run folder itself rather than one level down. Without a comparison
+        it is the run's folder as well.
         """
         if self.comparison is not None:
-            return Path(self.comparison.output_dir) / self.OUTPUT_SUBDIR
+            comp_dir = Path(self.comparison.output_dir).resolve()
+            run_dir = self._local_run_dir()
+            if run_dir is not None and run_dir in comp_dir.parents:
+                return run_dir / self.OUTPUT_SUBDIR
+            return comp_dir / self.OUTPUT_SUBDIR
 
         # ComStock.output_dir is an fsspec mapping, not a path, and can point at
         # S3. The assessment writes with plain Path, so an S3 target has to be
@@ -1393,6 +1452,7 @@ class ResultsDashboard:
             skip_heating_fuel=self.skip_heating_fuel or cbecs_csv is None,
             no_cache=self.no_cache,
             dropped_runs=self.dropped_runs,
+            truth_data=self._truth_versions(cbecs_csv, ami_csv),
         )
         logger.info("results dashboard: %d run(s), %d measure(s) -> %s",
                     len(args.runs), len(measure_ids), self.output_dir)
@@ -1409,6 +1469,8 @@ class ResultsDashboard:
             # dashboard at all. One entry point, or the deliverable silently
             # goes missing.
             page = dashboard.build(self.output_dir, self.dashboard_path)
+            release = (release_package.build(self.output_dir, self.release_package_dir)
+                       if self.release_page else None)
         except Exception as exc:                                  # noqa: BLE001
             self.skipped_reason = (
                 f"failed while assessing ({type(exc).__name__}: {exc}); metric "
@@ -1417,8 +1479,21 @@ class ResultsDashboard:
                            exc_info=True)
             return self
         logger.info("dashboard: %s (%.0f KB)", page, page.stat().st_size / 1024)
+        if release is not None:
+            size = sum(p.stat().st_size for p in release.rglob("*") if p.is_file())
+            logger.info("release package: %s (%.1f MB; the page is %s)", release, size / 1e6,
+                        self.release_dashboard_path.name)
         return self
 
     @property
     def dashboard_path(self) -> Path:
         return self.output_dir / "dashboard.html"
+
+    @property
+    def release_package_dir(self) -> Path:
+        """The folder to publish with the release, named as it is on OEDI."""
+        return self.output_dir / release_package.PUBLISH_FOLDER
+
+    @property
+    def release_dashboard_path(self) -> Path:
+        return self.release_package_dir / release_package.PAGE_NAME

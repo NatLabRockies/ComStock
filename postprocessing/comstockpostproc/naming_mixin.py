@@ -29,6 +29,7 @@ class NamingMixin():
     CZ_ASHRAE_CEC_MIXED = 'in.ashrae_or_cec_climate_zone'
     CZ_CEC = 'in.cec_climate_zone'
     UPGRADE_NAME = 'in.upgrade_name'
+    UPGRADE_MEASURE_ID = 'in.upgrade_measure_id'
     UPGRADE_ID = 'upgrade'
     UPGRADE_APPL = 'applicability'
     BASE_NAME = 'Baseline'
@@ -154,6 +155,7 @@ class NamingMixin():
     ANN_GAS_INTEQUIP_KBTU = 'out.natural_gas.interior_equipment.energy_consumption..kwh'
     ANN_GAS_SWH_KBTU = 'out.natural_gas.water_systems.energy_consumption..kwh'
     ANN_GAS_COOL_KBTU = 'out.natural_gas.cooling.energy_consumption..kwh'
+    ANN_PEAK_ELEC_DEMAND_KW = 'out.electricity.total.peak_demand..kw'
 
     # End use energy - propane
     ANN_PROPANE_HEAT_KBTU = 'out.propane.heating.energy_consumption..kwh'

@@ -7,21 +7,20 @@ Two components specify interior lighting: the lighting power density and the int
 \subsubsection{Determining Lighting Power}
 The technology baseline approach follows a similar process to how the ASHRAE 90.1 lighting subcommittee determines the LPD allowance for a given space type in ASHRAE 90.1. In the lighting subcommittee model (LSM), there are four kinds of lighting systems that together contribute to a target horizontal illuminance:
 
-LPD = General Lighting + Task Lighting + Supplemental Lighting + Wall Wash Lighting \\
-
+LPD = General Lighting + Task Lighting + Supplemental Lighting + Wall Wash Lighting
 \begin{align}
 \label{lsm_lpd_eqn}
 LPD = \frac{\% LS_{1} \cdot fc}{RSDD \cdot TF_{1}} + \frac{\% LS_{2} \cdot fc}{RSDD \cdot TF_{2}} + \frac{\% LS_{3} \cdot fc}{RSDD \cdot TF_{3}} + \frac{\% LS_{4} \cdot fc}{RSDD \cdot TF_{4}}
 \end{align}
-where:\\
+where:
 \begin{itemize}
-\item \textbf{\%LS\textsubscript{i}} is the percent of the target horizontal illuminance value met by a specific lighting system\\
-\item \textbf{fc} is the target horizontal illuminance value in lumens per ft\textsuperscript{2}\\
-\item \textbf{RSDD} is room surface dirt depreciation, an estimate of how much surface dirt reduces light from reaching the horizontal plane\\
-\item \textbf{TF\textsubscript{i}} is the total lighting factor, where TF = source luminous efficacy * coefficient of utilization * lighting loss factor (LFF)\\
-\item \textbf{Source luminous efficacy} is the lighting technology efficacy in lumens per watt\\
-\item \textbf{Coefficient of utilization} is a term that captures how much lighting from the luminaire reaches the horizontal plane\\
-\item \textbf{LLF} is the lighting loss factor, where LLF  = luminaire dirt depreciation (LDD) * lamp lumen depreciation (LLD)\\
+\item \textbf{\%LS\textsubscript{i}} is the percent of the target horizontal illuminance value met by a specific lighting system
+\item \textbf{fc} is the target horizontal illuminance value in lumens per ft\textsuperscript{2}
+\item \textbf{RSDD} is room surface dirt depreciation, an estimate of how much surface dirt reduces light from reaching the horizontal plane
+\item \textbf{TF\textsubscript{i}} is the total lighting factor, where TF = source luminous efficacy * coefficient of utilization * lighting loss factor (LFF)
+\item \textbf{Source luminous efficacy} is the lighting technology efficacy in lumens per watt
+\item \textbf{Coefficient of utilization} is a term that captures how much lighting from the luminaire reaches the horizontal plane
+\item \textbf{LLF} is the lighting loss factor, where LLF  = luminaire dirt depreciation (LDD) * lamp lumen depreciation (LLD)
 \end{itemize}
 
 Values for all these terms are specified in the LSM.  The LSM is exact, using a specific lighting product, room geometry, distribution of lighting systems, and other properties to determine the lighting power density allowance for a given space type. ComStock differs from the LSM in several important ways.
@@ -44,12 +43,12 @@ With these changes, the LPD calculation simplifies to:
 LPD = \frac{\% LS_{1} \cdot fc}{\text{efficacy} \cdot CU_{1}} + \frac{\% LS_{2} \cdot fc}{\text{efficacy} \cdot CU_{2}} + \frac{\% LS_{3} \cdot fc}{\text{efficacy} \cdot CU_{3}} + \frac{\% LS_{4} \cdot fc}{\text{efficacy} \cdot CU_{4}}
 \end{align}
 
-where:\\
+where:
 \begin{itemize}
-\item \textbf{\%LS\textsubscript{i}} is the percent of the target horizontal illuminance value met by a specific lighting system\\
-\item \textbf{fc} is the target horizontal illuminance value in lumens per ft\textsuperscript{2}\\
-\item \textbf{Efficacy} is the source luminous efficacy of the lighting technology in lumens per watt\\
-\item \textbf{CU} is the coefficient of utilization, a term that captures how much lighting from the luminaire reaches the horizontal plane.\\
+\item \textbf{\%LS\textsubscript{i}} is the percent of the target horizontal illuminance value met by a specific lighting system
+\item \textbf{fc} is the target horizontal illuminance value in lumens per ft\textsuperscript{2}
+\item \textbf{Efficacy} is the source luminous efficacy of the lighting technology in lumens per watt
+\item \textbf{CU} is the coefficient of utilization, a term that captures how much lighting from the luminaire reaches the horizontal plane.
 \end{itemize}
 
 The resulting LPDs are shown in Figure~\ref{fig:interior_lighting_lpd}.
@@ -62,7 +61,6 @@ The resulting LPDs are shown in Figure~\ref{fig:interior_lighting_lpd}.
     \label{fig:interior_lighting_lpd}
 \end{figure}
 
-\pagebreak
 \subsubsection{Distribution of Lighting Technologies}
 
 Lighting generations were assigned to each building model during sampling based on the year of, and energy code in force during, the last interior lighting replacement.  Probability distributions were generated first by using an approximate start and end year for when each technology generation was being installed in commercial buildings (Table \ref{tab:ltg_gen_year}). A Gaussian distribution was generated for each lighting generation using these start and end years, and the resulting distribution for each year of last interior lighting replacement was normalized to create 0--1 probabilities. The probability distributions were duplicated for each energy code in force and were further modified to ensure they were realistic (i.e., generation 1 was not installed in a ComStock 90.1-2013 building). This was done using a cutoff generation for each energy code in force (Table \ref{tab:ltg_cutoff_gen}). Each of the lighting generations were also assigned an arbitrary weight to scale the distributions. This was done to represent realistic installation trends. For example, although the installation years of generation 2 (T8s) and generation 3 (T5s) overlapped, generation 2 (T8s) was more popular. T5s were not that much more efficient than T8s compared to the difference between T8s and T12s, and T5s cost more. Furthermore, T5s have different bi-pin geometry compared to T8s and T12s, meaning replacing T8s or T12s with T5s requires changing fixtures in addition to lamp costs. For those reasons, generation 2 (T8s) are a greater portion of the stock than generation 3 (T5s).
@@ -73,7 +71,7 @@ Finally, an additional level of diversity was added to the process.  Small comme
 
 The distributions were validated against data from the 2015 Lighting Market Characterization Study \citep{doe2015lmc} and the 2019 Solid State Lighting Report \citep{doe2019ssl}. ComStock sampling results from 2017 and 2020 simulation years were compared against the data from these two studies from the same years, which is referred to as ``truth'' data in this document. The comparison results for 2017 and 2020 simulation years, as well as the data from the two reports for 2015, 2025, 2030, and 2035, are shown in Figure \ref{fig:ltg_compare_dist}.
 
-\begin{figure} [b!]
+\begin{figure}
     \centering \includegraphics[width=0.8\textwidth]{figures/ltg_truth_vs_sampling.png}
     \caption[Interior lighting generation distributions]{``Truth'' lighting generation distribution data from \cite{doe2015lmc} and \cite{doe2019ssl}, and comparison of 2017 and 2020 ComStock sampling results.}
     \label{fig:ltg_compare_dist}
@@ -82,8 +80,6 @@ The distributions were validated against data from the 2015 Lighting Market Char
 Simulation years 2017 and 2020 were the focus of validation because they represent the range of simulation years typically run for ComStock. Additionally, for a given iteration of the lighting generation distributions, the comparison results were inconsistent across simulation years. For example, for a set of lighting generation distributions that showed close comparisons for 2017 and 2020, years 2025--2035 were significantly different compared to the other future projections.  With improvements to the script that produces the distributions, close comparisons across all simulation years should be feasible.
 
 Table \ref{tab:ltg_gen_tsv} provides a snapshot of the final probability distributions, which show a gradual shift to higher generations as the year of the last interior lighting replacement increases. For this code year (ComStock 90.1-2013), generation 1 lighting technologies would likely not be installed. This is reflected in the distributions, as the minimum lighting generation installed is at least generation 2.  The relative popularity of each generation is also apparent in the distributions: generation 2 has a much higher probability of being installed in any year than generation 3, a less popular technology set.
-
-\pagebreak
 
 There are two primary areas for improvement for this process:
 \begin{itemize}
@@ -95,23 +91,27 @@ Figure \ref{fig:ltg_size_dist} shows the breakdown of lighting generation distri
 
 Figure \ref{fig:ltg_btype_dist} provides a breakdown of lighting generation distributions by building type. There is not huge variation among the building types. However, building types that are typically smaller (quick service restaurants, small offices, strip malls) lag behind the other building types in terms of lighting technology.  This is consistent with the data in Figure \ref{fig:ltg_size_dist}.
 
-\begin{figure}[ht!]
-    \centering \includegraphics[width=0.8\textwidth]{figures/ltg_size_dist.png}
+\begin{figure}
+    \centering \includegraphics[width=0.68\textwidth]{figures/ltg_size_dist.png}
     \caption[Fraction of installed lighting generations by building size] {Fraction of installed lighting generations by building size (count-based distribution).}
     \label{fig:ltg_size_dist}
 \end{figure}
 
-\begin{figure}[ht!]
-    \centering \includegraphics[width=0.9\textwidth]{figures/ltg_btype_dist.png}
+\begin{figure}
+    \centering \includegraphics[width=0.65\textwidth]{figures/ltg_btype_dist.png}
     \caption[Fraction of installed lighting generation by building type]{Fraction of installed lighting generation by building type (count-based distribution).}
     \label{fig:ltg_btype_dist}
 \end{figure}
 
-\pagebreak
-
 \subsubsection{Interior Lighting Schedules}
 \label{sec:derived_schedules}
 Interior lighting schedules are part of each space type's parametric schedule set (Section~\ref{sec:parametric_schedules}). In occupied space types, the lighting schedule is not authored as a profile of its own but derived from the space type's occupancy schedule at every time step. Each lighting schedule record names a derivation type and a base and peak fraction; the derivation maps the normalized occupancy at a time step onto the interval between the base and the peak. Figure~\ref{fig:parametric_derivations} shows the derivation types in use. A linear derivation follows occupancy in proportion; an exponential derivation reaches its peak at low occupancy, as lights are switched on when the first occupants arrive and stay on until the last leave; an exponential-inverse derivation lags occupancy; a logistic derivation switches between base and peak around a midpoint; a saturating derivation holds its peak above a threshold; and a first-order derivation follows occupancy with separate rise and fall time constants. Lighting in most office, education, and retail space types uses an exponential or exponential-inverse derivation with a base of 0.05--0.12 and a peak of 0.66--0.9. The derivation parameters were fitted so that the derived profile reproduces the lighting schedule of the source data for that space type as closely as possible: the PNNL building energy standards support schedules, the ComStock prototype lighting schedules derived from end-use data during the EULP project (Section 3.3.1 of the EULP report \citep{eulp_final_report}), or the legacy prototype schedules \citep{deru_2011}.
+
+\begin{figure}
+    \centering \includegraphics[width=0.72\textwidth]{figures/parametric_derivations.png}
+    \caption[Load schedule derivation types]{One occupancy profile and the load schedules derived from it by each derivation type, all with the same base and peak fractions. The derivation type and its parameters are properties of each space type's lighting, equipment, and hot water schedule records.}
+    \label{fig:parametric_derivations}
+\end{figure}
 
 Space types with no occupancy of their own---corridors, restrooms, stairwells, mechanical rooms, and data centers---carry a lighting schedule authored directly as control points on the operating hours, in the same form as an occupancy schedule, fitted to the corresponding source lighting schedule. Hotel guest room lighting is derived from the guest room occupancy schedule and then gated by a fixed-clock sleep profile, so that lights are off while the room is occupied overnight; the guest room schedule set keeps a fixed shape rather than stretching to fit the building's sampled hours of operation. Table~\ref{tab:parametric_schedule_sets} lists the derivation type and the base and peak fraction of the lighting schedule for every space type. For most space types, because the lighting schedule is derived from occupancy, it is built around the building's sampled hours of operation without any separate adjustment.
 
@@ -120,13 +120,7 @@ Section 3.3.4 in the End-Use Load Profiles project report, ``Interior Lighting S
 
 The sampled weekday and weekend base-to-peak ratios enter the model as a schedule override on the lighting schedule of every space type in the building. The override sets the schedule's base fraction to the sampled ratio times its peak fraction before the schedule is derived, so the ratio shapes the profile at the source rather than rescaling a finished schedule. A weekend base is held at or below the weekday base. Space types whose lighting schedule is authored flat (a data center, for example) are left unchanged by the override.
 
-Figure \ref{fig:ltg_bpr} shows the distribution of base-to-peak ratios (BPRs) in the stock by building type for weekdays and weekends.  Note that this methodology was not applied to hospital, outpatient, small and large hotel, and warehouse building types, due to a lack of data; their lighting schedules use the base and peak fractions of the space type data.
-
-\begin{figure}
-    \centering \includegraphics[width=0.9\textwidth]{figures/parametric_derivations.png}
-    \caption[Load schedule derivation types]{One occupancy profile and the load schedules derived from it by each derivation type, all with the same base and peak fractions. The derivation type and its parameters are properties of each space type's lighting, equipment, and hot water schedule records.}
-    \label{fig:parametric_derivations}
-\end{figure}
+Figure \ref{fig:ltg_bpr} shows the distribution of base-to-peak ratios (BPRs) in the stock by building type for weekdays and weekends. Figure~\ref{fig:interior_lighting_eflh} shows the average interior lighting equivalent full load hours by building type, which is the number of hours per year the lighting would need to run at full power to use the same amount of energy. Note that the BPR methodology was not applied to hospital, outpatient, small and large hotel, and warehouse building types, due to a lack of data; their lighting schedules use the base and peak fractions of the space type data.
 
 \begin{figure}
     \centering \includegraphics[width=0.9\textwidth]{figures/ltg_sch_bpr.png}
@@ -140,6 +134,8 @@ Figure \ref{fig:ltg_bpr} shows the distribution of base-to-peak ratios (BPRs) in
     \label{fig:interior_lighting_eflh}
 \end{figure}
 
+% keep the interior lighting figures ahead of this section
+\FloatBarrier
 \subsection{Exterior Lighting}
 Exterior lighting is all outdoor lighting at the building site, including lighting for parking, walkways, doorways, canopies, building facades, signage, and landscaping.
 
@@ -148,7 +144,6 @@ Parking area lighting accounts for the majority of exterior lighting in the stoc
 
 Lighting power for a given parking area is determined from the 2015 U.S. Lighting Market Characterization report, which assumes an average of 216 Watts (W) per parking lighting system, or 0.0410 W/ft\textsuperscript{2} (per equation \ref{ext_light_eqn}). Base parking lighting power allowance values for each vintage were reduced by a calculated factor such that the building-count weighted parking lighting power density came out to the 0.0410 W/ft\textsuperscript{2} target.  Note that this calculation is from 2015, so it overestimates the amount of exterior lighting in the stock, which has been changing over to use LEDs. The values for each vintage are shown in Table~\ref{tab:exterior_lighting_power}.
 Lighting power for building facades is based on perimeter length and the average of perimeter lighting based on building type from the 4th Commercial Building Stock Assessment from the Northwest Energy Efficiency Alliance (NEEA) \citep{neea2019cbsa}.
-
 \begin{align}
 \label{ext_light_eqn}
 LPD = \left(\frac{216\,W}{\text{lighting system}}\right) \cdot \left(\frac{1\,\text{lighting system}}{13\,\text{parking spots}}\right) \cdot \left(\frac{1\,\text{parking spot}}{405\,\text{ft}^2}\right) = 0.0410\,W/\text{ft}^2
