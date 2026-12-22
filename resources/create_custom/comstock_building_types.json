@@ -11,7 +11,8 @@
       "A merged construction spec names every surface, so it does not need a row in the standards construction_sets table. That table is keyed on the building types of the template family and holds no ASHRAE name under a DEER template.",
       "layout is the spec form a building type is laid out and zoned with (division method, zoning, zone groups, code-required spaces); a space_type_ratios entry's own layout overrides it key by key. The primary building type's layout applies to a mixed building.",
       "A space type's position places it in the layout (perimeter, core, front, middle or back); without one, the name and size heuristics decide.",
-      "Support space types (food preparation, storage, restrooms, electrical/mechanical, laundry, shafts, stairwells, locker rooms), data centers and operating rooms have a wwr of 0: their walls get no windows, and the building's window to wall ratio is made up on the other walls, up to 99% of a wall. Space types the code-required spaces add have none either (code_space_wwr, 0 by default)."
+      "Support space types (food preparation, storage, restrooms, electrical/mechanical, laundry, shafts, stairwells, locker rooms), data centers and operating rooms have a wwr of 0: their walls get no windows, and the building's window to wall ratio is made up on the other walls, up to 99% of a wall. Space types the code-required spaces add have none either (code_space_wwr, 0 by default).",
+      "Warehouse thermostat_overrides heat both storage space types to 61 F (16.1111 C), the warehouse heating setpoint since tsvs-v31. The sampled warehouse heating setpoint is 999 (no change; tsvs-v34 corrected 2026-11-13), because a sampled setpoint reaches every heated space type and had lowered warehouse offices to 61 F."
     ]
   },
   "building_types": {
@@ -3912,6 +3913,20 @@
               "default": true,
               "position": "middle"
             }
+          }
+        }
+      ],
+      "thermostat_overrides": [
+        {
+          "space_type": "storage - warehouse - medium to bulky palletized items",
+          "thermostat": {
+            "heating_setpoint_c": 16.1111
+          }
+        },
+        {
+          "space_type": "storage - warehouse - smaller hand-carried items",
+          "thermostat": {
+            "heating_setpoint_c": 16.1111
           }
         }
       ],
