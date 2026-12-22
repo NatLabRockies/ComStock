@@ -28,7 +28,7 @@ jobs:
   unit-tests:
     name: unit-tests (${{ matrix.group }})
     runs-on: ubuntu-24.04
-    timeout-minutes: 120
+    timeout-minutes: 180
     # One job per measure test group so the groups run in parallel; together they exceeded 2 hours.
     strategy:
       fail-fast: false
