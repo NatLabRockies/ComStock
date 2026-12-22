@@ -336,16 +336,6 @@ The `aws` block under `postprocessing` is that of the first test run. After the 
 - The numbers above and `check_drawn_values.py` read the files of the output directory, not of S3. If the upload fails, the results are still in the output directory: with fresh keys, `buildstock_kestrel --uploadonly <yml>` sends them with no new simulation.
 - The block has no `athena` part, as in the first test run, so a run makes no Athena tables. `postprocessing/comstockpostproc` reads the annual results of a run from S3, and its timeseries from Athena tables.
 
-#### Results of 2026-12-18
-The three runs completed on Kestrel, with the ymls of the commit `06f5c376` (branch `crop/custom-sample-4-kestrel-test-ymls`).
-
-- **9-model run:** 9 of 9 models have the status `Success`, and `check_drawn_values.py` gives no problem. So buildstockbatch accepts a sample with drawn values.
-- **Stock smoke run:** the baseline has 100 `Success`. The heat pump RTU has 40 `Success` and 60 `Invalid`, the new windows 100 `Success`, and the LED lighting 58 `Success` and 42 `Invalid`. No simulation has `Fail`.
-- **Custom smoke run:** the same counts, with one difference: the heat pump RTU has 39 `Success` and 1 `Fail`. Each baseline model has the drawn floor area and window-to-wall ratio.
-- **Minutes for a simulation:** 3.0 in the mean of the 400 simulations of a run, and 21.6 at most. The mean is 2.5 for the baseline, 8.4 with the heat pump RTU, 3.1 with the new windows, 3.2 with the LED lighting, and 1.0 for an upgrade that does not apply. A run needed 21 to 26 minutes from its first start to its last end.
-- **The failed model (Building 4):** `comstock-typical` splits each space type into two perimeter zones and a core zone only if the short side of the floor is more than 37.5 ft. The drawn floor area of 6,500 ft2 puts this model over that limit (40.3 ft, 33 zones), and the stock value of 5,500 ft2 does not (37.1 ft, 10 zones). The core is 10.3 ft deep, and EnergyPlus stops on the heat pump RTU of a core zone of 33 ft2 (62 W). So a custom sample has models just over this limit, which a ComStock sample of the same segment does not have.
-- **Not measured:** the output size. `du` on Kestrel gives it ("Disk space" below).
-
 ### Pilot runs on Kestrel
 Two ymls are the pilot of the CROP plan (its Sections 5.2 and 6.4): a larger sample and a custom sample of one building type, with the same models. A third yml checks the upgrades of the pilot on 100 models first. The settings are those of the test runs, but for the job settings below.
 
@@ -392,11 +382,9 @@ $ python subset_sample.py output-buildstocks/final/buildstock_<time>_v34crop1_20
 ```
 
 1. `make_bucket_file.py` writes each `small_office` segment of the test bucket definition file 24 times: 950 segments, 22,800 rows. With `--per-segment 12` and no building type it gives the production bucket definition file of ComStock.
-2. The sampler takes the row count of the new file as `n_samples` and 24 as `n_buckets`. It has no seed, so keep its output: a second run gives other models. For `small_office`, `v34crop1` and `v34` are equal (the removed story option is in a retail set), so the file with range names is a ComStock sample.
+2. The sampler takes the row count of the new file as `n_samples` and 24 as `n_buckets`. It needs about 90 minutes for 22,800 rows. It has no seed, so keep its output: a second run gives other models. For `small_office`, `v34crop1` and `v34` are equal (the removed story option is in a retail set), so the file with range names is a ComStock sample.
 3. `draw_range_values.py draw` makes the file with drawn values and its record file.
 4. With `--count` equal to the row count, `subset_sample.py` takes every model. It is here for its check and for the names: it checks each column and each value against `options_lookup.tsv`, as buildstockbatch does, and it writes a record file with the hash of the input.
-
-The sample of 2026-12-18 (seed 20261218) took the sampler 88 minutes. It has 22,800 models, 24 in each of the 950 segments. With drawn values it has 21 floor areas and 26 window-to-wall ratios, against 5 and 6. 17,659 models (77 %) have another floor area than their stock model, and 14,905 (65 %) another window-to-wall ratio; 807 models keep `_1000`, and 4,078 keep `_1pct`. By the rule of the short side ("Results of 2026-12-18" above), the drawn values give core zones to 312 models and take them from 372, and 1,023 custom models have a core thinner than 12 ft, against 196 stock models.
 
 Copy the two `crop_pilot_small_office_22800_*.csv` files to `/kfs2/projects/crop/samples` on Kestrel. Do not commit them.
 
@@ -428,39 +416,11 @@ Until that measurement, an estimate from two downloaded models: the folder of a 
 The list of the test runs, and:
 
 - The count of each `completed_status` for each upgrade and each run.
-- For each `Fail`: the floor area, the stories, the aspect ratio, and the short side of the floor, `sqrt(floor area / stories / aspect ratio)`. A short side just over 37.5 ft is a model with a thin core ("Results of 2026-12-18" above).
+- For each `Fail`: the floor area, the stories, the aspect ratio, and the short side of the floor, `sqrt(floor area / stories / aspect ratio)`. `comstock-typical` makes core zones only if the short side is more than 37.5 ft, so a short side just over it is a model with a thin core.
 - The models with `Fail` in the custom run and `Success` in the stock run, by Building number.
 - The job with the longest time, against its limit of 612 minutes.
 
-#### Results of 2026-12-19
-The check of the upgrades and the two pilot runs completed on Kestrel. Each pilot run has 22,800 rows in each of its 11 results files. In the baseline rows, the 56 sample columns that a results file has are equal to the sample file, model by model.
-
-| Upgrade | Stock: `Success` | `Fail` | `Invalid` | Custom: `Success` | `Fail` | `Invalid` |
-|---|---|---|---|---|---|---|
-| `up00` Baseline | 22,799 | 1 | 0 | 22,799 | 1 | 0 |
-| `up01` HP RTU E Backup | 8,924 | 4 | 13,872 | 8,915 | 13 | 13,872 |
-| `up02` New Windows | 22,782 | 1 | 17 | 22,782 | 1 | 17 |
-| `up03` LED Lighting | 14,503 | 1 | 8,296 | 14,501 | 3 | 8,296 |
-| `up04` HP RTU Std Performance | 8,927 | 1 | 13,872 | 8,925 | 3 | 13,872 |
-| `up05` Advanced RTU Controls | 11,567 | 1 | 11,232 | 11,567 | 1 | 11,232 |
-| `up06` Economizer | 13,219 | 1 | 9,580 | 13,237 | 1 | 9,562 |
-| `up07` DCV | 15,293 | 1 | 7,506 | 15,357 | 1 | 7,442 |
-| `up08` Wall Insulation | 22,571 | 2 | 227 | 22,572 | 1 | 227 |
-| `up09` Roof Insulation | 22,798 | 2 | 0 | 22,798 | 2 | 0 |
-| `up10` Envelope Package | 22,796 | 4 | 0 | 22,796 | 4 | 0 |
-| All | 186,179 | 19 | 64,602 | 186,249 | 31 | 64,520 |
-
-- **Check of the upgrades (100 models):** no `Fail`. Each of the 7 upgrades that had not run on the CROP image has rows with `Success`: 40, 52, 61 and 66 for `up04` to `up07`, and 100 for `up08` to `up10`.
-- **Model that is not made:** Building 5843 has `create_custom_building_from_spec failed` in BuildExistingModel in the two runs, so it is 11 of the `Fail` rows of each run. Its log in the stock run (`simulations_job5.tar.gz`) gives the cause. The model has one design day, `Frying Pan Shoals Ann Htg 99.6% Condns DB`, and none for cooling, so the cooling load of each of its 39 zones is zero in the sizing run. The restroom zone in the core of the ground story also has no heating load and no outdoor air. Its PSZ-AC gets an air flow of zero and EnergyPlus stops with "SizeAirLoopBranches: ... air flow less than 1.0000E-003 m3/s". The weather file is `G3700190.epw` (Brunswick County, North Carolina).
-- **Cooling sized with no design day:** the 10 other models with `G3700190.epw` run, but their cooling is too small. In the baseline of the stock run their median cooling capacity is 6.1 W/ft2, against 19.2 for climate zone 3A, and the cooling setpoint is not met for 148 to 5,572 hours (median 1,754), against a median of 5 hours for all models. The custom run gives 6.1 W/ft2 and a median of 1,652 hours. No other county of the sample has this picture in either run; the nearest in the stock run, with 3 models, has half the capacity of its climate zone and a median of 509 hours. The `.ddy` files of the weather zip are not checked for missing design days.
-- **Reheat coil:** EnergyPlus stops with "Autosizing of heating coil UA failed" on a hot water reheat coil of a `PVAV with gas boiler reheat` model. These are Buildings 7334 (`up09`, `up10`), 7529 (`up10`) and 19154 (`up10`) in the two runs, 10352 (`up08`) in the stock run only, and 19154 (`up03`) in the custom run only.
-- **Heat pump RTU:** 3 `Fail` in the stock run (`up01`: Buildings 821, 2113, 12355) and 14 in the custom run (`up01`: 247, 367, 530, 1951, 2847, 5016, 9011, 9018, 12355, 13044, 20252, 21810; `up04`: 367, 530). Building 9018 also fails with the LED lighting (`up03`), with "air flow less than 1.0000E-003 m3/s" on three air loops. For the other rows the results file does not have the message of EnergyPlus, because it keeps only the first 100,000 characters of `eplusout.err`.
-- **Thin core:** the zoning limit of 37.5 ft holds for all 45,598 baseline models (at most 8 zones for each story below it, at least 11 above). The custom models with 6,500 ft2, 2 stories and an aspect ratio of 2 are Building 4 of the smoke run again: a short side of 40.3 ft, a core of 10.3 ft and 33 zones, where the stock value of 5,500 ft2 gives 37.1 ft and 10 zones. Of the 28 such models that the heat pump RTU applies to, 8 fail in `up01` and 2 in `up04`. The custom models with 4,500 ft2, 3 stories and an aspect ratio of 1 (a core of 8.7 ft) have 1 `Fail` in 12. No stock model without core zones fails in `up01` (1,872 ran). The other `Fail` rows of `up01` do not have a thin core: 3,500 ft2 with 1 story (2 of 117, custom), 5,500 ft2 with 2 stories (1 of 42 custom, 2 of 218 stock) and 5,500 ft2 with 3 stories (1 of 37, stock), all with an aspect ratio of 1.
-- **`Fail` in the custom run and `Success` in the stock run:** `up01`: 247, 367, 530, 1951, 2847, 5016, 9011, 9018, 13044, 20252, 21810. `up03`: 9018, 19154. `up04`: 367, 530. The other way: `up01`: 821, 2113. `up08`: 10352.
-- **Window-to-wall ratio of 0.976:** `check_drawn_values.py` finds no other problem than Building 5843 in the stock run. In the custom run, the 74 models with the drawn value 0.976 (the highest of `76_100pct`) have a ratio of 0.36 to 0.89 in the model. Every other drawn value is in the model within 0.02; for 0.928 the model is at most 0.019 lower. So the sample file does not give the ratio of these 74 models. The column `com_stock_sensitivity_reports.com_report_wwr` of the baseline results gives it.
-- **Heat pump RTU results are not equal for equal models:** 1,692 models have the same floor area and ratio in the two runs. Their baseline site energy is equal in 1,691, and with the 8 upgrades other than the heat pump RTUs the largest difference is 0.01 %. With `up01` the site energy differs by more than 1 % in 53 of the 669 that ran, and by 9 % at most; with `up04` in 30 of 670, and by 10 % at most. The cooling capacity with `up01` differs in 385 of these models, by 52 % at most. The cause is not known. For these two upgrades, a difference between a custom model and its stock model can be this effect and not the drawn value.
-- **Minutes:** 3.6 for a simulation in the mean of a pilot run (3.1 in the check of the upgrades), and 79 at most. From its first start to its last end, a job needed 185 to 220 minutes against its limit of 612, and a run about 160 node-hours.
-- **Not looked at:** the timeseries files, the upload to S3, and the disk space. Only the results CSV files were downloaded.
+The results of the test runs and of the pilot runs are not in this README. They are in `docs/KESTREL-TEST-RUNS-SUMMARY.md` of the `crop-surrogate` repository.
 
 ### Tests
 The tests of the CROP scripts need only `pytest`, not buildstockbatch or AWS access. From the repository root:
