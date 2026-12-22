@@ -60,9 +60,19 @@ class HardsizeModelTest < Minitest::Test
     return argument_map
   end
 
+  # Autosizes the HVAC of a model that was saved hard-sized. Model.autosize would also autosize the service
+  # water heaters, which EnergyPlus cannot size here because they have no tank recovery time.
+  def autosize_hvac(model)
+    components = model.getHVACComponents.reject { |component| component.to_WaterHeaterMixed.is_initialized }
+    (components + model.getLoops + model.getControllerOutdoorAirs).each(&:autosize)
+  end
+
   # Runs the model, applies the measure, reruns the model, and checks that
   # before/after annual energy consumption results are identical
-  def apply_measure_and_run(test_name, measure, argument_map, osm_path, epw_path, run_model: false)
+  #
+  # @param autosize [Boolean] autosize the HVAC first; for test models that were saved already hard-sized,
+  #   because the measure replaces existing hard sizes with the sizing run's values
+  def apply_measure_and_run(test_name, measure, argument_map, osm_path, epw_path, run_model: false, autosize: false)
     assert(File.exist?(osm_path))
     assert(File.exist?(epw_path))
 
@@ -79,6 +89,7 @@ class HardsizeModelTest < Minitest::Test
 
     # load the test model
     model = load_model(osm_path)
+    autosize_hvac(model) if autosize
 
     # set model weather file
     epw_file = OpenStudio::EpwFile.new(OpenStudio::Path.new(epw_path))
@@ -98,6 +109,11 @@ class HardsizeModelTest < Minitest::Test
     sim_control.setDoZoneSizingCalculation(true)
     sim_control.setDoSystemSizingCalculation(true)
     sim_control.setDoPlantSizingCalculation(true)
+
+    # The measure's sizing run turns this on, and plant loops with coincident sizing (condenser loops)
+    # come out a different size without it, so the run before the measure needs it too
+    sim_control.setDoHVACSizingSimulationforSizingPeriods(true)
+    sim_control.setMaximumNumberofHVACSizingSimulationPasses(1)
 
     # temporarily change directory to the run directory and run the measure
     # only necessary for measures that do a sizing run
@@ -177,7 +193,7 @@ class HardsizeModelTest < Minitest::Test
     args_hash = { 'apply_hardsize' => true }
     argument_map = populate_argument_map(measure, osm_path, args_hash)
     # Apply the measure and check if before/after results are identical
-    result = apply_measure_and_run(__method__, measure, argument_map, osm_path, epw_path, run_model: true)
+    result = apply_measure_and_run(__method__, measure, argument_map, osm_path, epw_path, run_model: true, autosize: true)
   end
 
   def test_largeoffice_vav_chiller_boiler
