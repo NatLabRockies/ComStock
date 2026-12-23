@@ -19,7 +19,7 @@ gem 'openstudio-workflow', '= 2.5.0'
 # lib/openstudio-standards layout and the OpenstudioStandards namespace, so code written against
 # openstudio-standards needs no edits, but the measures require it by its own gem name:
 # `require 'comstock-typical'`. See the openstudio-geb note below for why that spelling matters.
-gem 'comstock-typical', git: 'https://github.com/NatLabRockies/ComStock-Typical.git', ref: 'adca4dea7fd9f749b124bba2f6c45a1abae87ff9'
+gem 'comstock-typical', git: 'https://github.com/NatLabRockies/ComStock-Typical.git', ref: '3aa09b8d7dae3804e11cc3a9daf70d6372c60f8b'
 # gem 'comstock-typical', path: 'C:/Repos/NREL/ComStock-Typical' # local checkout, for testing changes without a push
 
 # geb's gemspec declares a runtime dependency on the gem NAMED openstudio-standards ~> 0.8.2.
