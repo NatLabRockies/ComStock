@@ -56,6 +56,7 @@ pytest test/test_allocation.py::test_name        # single test
 pytest sampling/tests        # CROP custom sample scripts; needs only pytest (no buildstockbatch, no AWS)
 ```
 `sampling/tsv_sampling.py` itself imports buildstockbatch and has no tests. `sampling/README.md` gives its commands.
+`sampling/subset_sample.py` takes a small part of a sample for a test run and checks it as buildstockbatch checks a sample.
 
 ### Documentation
 `documentation/reference_doc/` is LaTeX (pdflatex + biber via `latexmkrc`). CI (`.github/workflows/reference_doc.yml`)
@@ -84,6 +85,10 @@ is a stale copy that no run reads; only `buildstock.csv` is read from `lib/housi
 
 `ymls/` holds buildstockbatch run configs (`national.yml` lists upgrades, reporting measures, OS version);
 `national/` is the buildstockbatch project directory (housing characteristics, seed, weather).
+`ymls/crop-kestrel-*.yml` are the CROP test runs on Kestrel; `sampling/README.md` ("Test runs on Kestrel")
+gives their settings and commands. On Kestrel the gems come from the container image that a yml names with
+`sys_image_dir`, `os_version` and `os_sha`, not from `resources/Gemfile`: a change of the Gemfile's
+`comstock-typical` ref needs a new image (`build/README.md`).
 
 **Model-building library:** measures `require 'comstock-typical'`, a fork of openstudio-standards pinned by git
 SHA in `resources/Gemfile`. It keeps the `OpenstudioStandards` namespace. Do not write a bare

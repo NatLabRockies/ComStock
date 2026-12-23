@@ -1,0 +1,84 @@
+# CROP test run on Kestrel, 2 of 3: the smoke run with a stock sample (Section 5.1 of the CROP plan).
+# 100 small_office models with the range names of ComStock, the baseline and 3 upgrades: 400
+# simulations, uploads to S3.
+# Purpose: the minutes for each simulation, the output size, and the failure rate, before the pilot.
+# crop-kestrel-smoke-custom-100.yml has the same 100 models with drawn values. The two files differ
+# only in the sample file and the output directory.
+# The settings are those of the first CROP test run that worked on Kestrel, as in
+# crop-kestrel-check-9.yml: run that yml first. "Test runs on Kestrel" in sampling/README.md gives
+# the checks before the run and what to record.
+# Submit from this folder with the crop env active:
+#   module load python/3.12.12
+#   source /kfs2/projects/crop/buildstock/envs/crop-bsb/bin/activate
+#   buildstock_kestrel --validateonly crop-kestrel-smoke-stock-100.yml
+#   buildstock_kestrel crop-kestrel-smoke-stock-100.yml
+# Refresh the temporary keys in /kfs2/projects/crop/buildstock/aws_credentials.sh first.
+schema_version: '0.3'
+buildstock_directory: /kfs2/projects/crop/repos/ComStock
+project_directory: national
+output_directory: /kfs2/projects/crop/runs/crop_smoke_stock_100
+weather_files_path: /kfs2/projects/crop/weather/BuildStock_2018_FIPS_HI.zip
+sys_image_dir: /kfs2/projects/crop/buildstock/apptainer_images
+
+sampler:
+  type: precomputed
+  args:
+    sample_file: /kfs2/projects/crop/samples/crop_smoke_small_office_100_stock.csv
+
+kestrel:
+  account: crop
+  n_jobs: 2
+  minutes_per_sim: 100
+  postprocessing:
+    time: 400
+    n_workers: 1
+
+postprocessing:
+  keep_individual_timeseries: false
+  aws:
+    region_name: 'us-east-1'
+    s3:
+      bucket: crop-comstock-data
+      prefix: comstock/tests/
+
+baseline:
+  n_buildings_represented: 100
+  custom_gems: True
+
+# On Kestrel the gems come from the image and not from resources/Gemfile. The image file is
+# OpenStudio-<os_version>.<os_sha>-Apptainer.sif in sys_image_dir: os_sha is the build of
+# OpenStudio 3.10.0, and ct_adca4dea names the comstock-typical commit of the image.
+# sampling/README.md compares it with the commit of the Gemfile.
+os_version: os_3_10_0_ct_adca4dea
+os_sha: 86d7e215a1
+max_minutes_per_sim: 240
+
+workflow_generator:
+  type: commercial_default
+  args:
+    reporting_measures:
+    - measure_dir_name: SimulationOutputReport
+    - measure_dir_name: comstock_sensitivity_reports
+    - measure_dir_name: qoi_report
+    - measure_dir_name: simulation_settings_check
+      arguments:
+        run_sim_settings_checks: true
+    - measure_dir_name: emissions_reporting
+    - measure_dir_name: utility_bills
+    - measure_dir_name: run_directory_cleanup
+    timeseries_csv_export:
+      reporting_frequency: Timestep
+      inc_output_variables: false
+
+# One upgrade of each kind: a new HVAC system, the envelope, and the lighting. The upgrade list of
+# the pilot is a later decision.
+upgrades:
+  - upgrade_name: HP RTU E Backup
+    options:
+      - option: hvac_add_heat_pump_rtu|electric_backup_base
+  - upgrade_name: New Windows
+    options:
+      - option: env_new_aedg_windows|new_aedg_windows
+  - upgrade_name: LED Lighting
+    options:
+      - option: light_led|lighting_technology_gen5
