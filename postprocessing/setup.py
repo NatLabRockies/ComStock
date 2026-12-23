@@ -60,6 +60,7 @@ setup(
         'plotly>=6.1.0',
         'kaleido>=1.1.0',
         'polars==1.32.2',
+        'PyAthena>=3.40.0,<4',  # PyAthena 4 requires SQLAlchemy 2.
         'pyarrow',
         'pyyaml',
         's3fs',

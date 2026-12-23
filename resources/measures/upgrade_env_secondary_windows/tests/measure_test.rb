@@ -107,8 +107,11 @@ class EnvSecondaryWindowsTest < Minitest::Test
     Dir.chdir run_dir(test_name)
 
     # remove prior runs if they exist
-    FileUtils.rm(model_output_path(test_name))
-    FileUtils.rm(report_path(test_name))
+    [model_output_path(test_name), report_path(test_name)].each do |path|
+      FileUtils.rm(path)
+    rescue Errno::ENOENT
+      # No prior output on a fresh run.
+    end
 
     # copy the osm and epw to the test directory
     new_osm_path = "#{run_dir(test_name)}/#{File.basename(osm_path)}"
@@ -158,9 +161,6 @@ class EnvSecondaryWindowsTest < Minitest::Test
 
   def test_number_of_arguments_and_argument_names
     # This test ensures that the current test is matched to the measure inputs
-    test_name = 'test_number_of_arguments_and_argument_names'
-    puts "\n######\nTEST:#{test_name}\n######\n"
-
     # Create an instance of the measure
     measure = EnvSecondaryWindows.new
 
@@ -173,7 +173,8 @@ class EnvSecondaryWindowsTest < Minitest::Test
   end
 
   def test_r_value_cz_3a_single_pane
-    osm_name = 'Small_Office_CEC8.osm'
+    # Small_Office_CEC8.osm no longer has single pane windows; this 3A small office does
+    osm_name = '361_Small_Office_PSZ_Gas_3a.osm'
     epw_name = 'USA_CA_Fullerton.Muni.AP.722976_TMY3.epw'
 
     # Test expectations for Single - No LowE - Clear - Wood in 3A
@@ -474,10 +475,14 @@ class EnvSecondaryWindowsTest < Minitest::Test
     arguments = measure.arguments(model)
     argument_map = OpenStudio::Measure::OSArgumentMap.new
 
-    # Apply the measure to the model and optionally run the model
-    result = apply_measure_and_run(__method__, measure, argument_map, osm_path, epw_path, run_model: false)
+    # Warehouse_5A.osm now includes a recognized glazing, so give every glazing a name the measure does not recognize
+    refute_empty(model.getSimpleGlazings)
+    model.getSimpleGlazings.each_with_index { |glazing, i| glazing.setName("Custom Glazing #{i + 1}") }
 
-    # Should be NA because this is a warehouse with metal building walls
+    # Apply the measure to the model and optionally run the model
+    result = apply_measure_and_run(__method__, measure, argument_map, osm_path, epw_path, run_model: false, model: model)
+
+    # Should be NA because no glazing name is recognized
     assert_equal('NA', result.value.valueName)
   end
 end

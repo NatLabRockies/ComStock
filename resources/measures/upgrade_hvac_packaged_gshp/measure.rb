@@ -68,10 +68,16 @@ class AddPackagedGSHP < OpenStudio::Measure::ModelMeasure
     'add_packaged_gshp'
   end
 
+  # human readable description
+  #
+  # @return [String] measure description
   def description
     'This measure replaces packaged single zone systems with a packaged water-to-air ground source heat pump system.'
   end
 
+  # human readable description of modeling approach
+  #
+  # @return [String] measure modeler description
   def modeler_description
     'This measure identifies all packaged single zone systems in the model and replaces them with a packaged water-to-air ground source heat pump system.'
   end
@@ -519,6 +525,7 @@ class AddPackagedGSHP < OpenStudio::Measure::ModelMeasure
     all_air_loops.each do |air_loop_hvac|
       # skip CRAC/CRAH loops serving data center zones; they stay as they are
       next if air_loop_hvac.thermalZones.any? { |thermal_zone| data_center_zone_names.include?(thermal_zone.name.get) }
+
       # skip units that are not single zone
       if air_loop_hvac.thermalZones.length == 1
 
@@ -961,6 +968,7 @@ class AddPackagedGSHP < OpenStudio::Measure::ModelMeasure
           next unless ['Unitary'].any? do |word|
                         obj_type.include?(word)
                       end
+
           # TODO: There are more unitary systems types we are not including here
 
           # get unitary system
@@ -1302,7 +1310,6 @@ class AddPackagedGSHP < OpenStudio::Measure::ModelMeasure
       # (no-op through 2025R3); 'Single Zone VAV' applies the intended curve. Delete the call for 2025R3 parity.
       OpenstudioStandards::HVAC.fan_variable_volume_set_control_type(fan, control_type: 'Single Zone VAV')
       zone_data["#{thermal_zone.name} min_fan_flow_ratio"] = min_fan_flow_ratio
-
 
       # Create a new water-to-air ground source heat pump system
       unitary_system = OpenStudio::Model::AirLoopHVACUnitarySystem.new(model)

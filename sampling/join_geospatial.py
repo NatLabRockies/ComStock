@@ -1,9 +1,6 @@
 # ComStock™, Copyright (c) 2025 Alliance for Sustainable Energy, LLC. All rights reserved.
 # See top level LICENSE.txt file for license terms.
 import argparse
-import boto3
-import botocore
-from joblib import Parallel, delayed
 import logging
 import numpy as np
 import os
@@ -123,6 +120,9 @@ def parse_arguments():
     parser = argparse.ArgumentParser(description='Sample tracts on a county level to assign geospatial properties')
     parser.add_argument('buildstock_name', type=str, help='Name of buildstock.csv file in "output-buildstocks/intermediate"')
     parser.add_argument('-v', '--verbose', action='store_true', help='Enables verbose debugging outputs')
+    parser.add_argument(
+        '-s', '--seed', type=int, default=None, help='Random seed for tract resampling, for a reproducible sample'
+    )
     argument = parser.parse_args()
     # Check for ".csv" in buildstock name
     if '.csv' not in argument.buildstock_name:
@@ -136,6 +136,8 @@ def main():
     args = parse_arguments()
     for arg in vars(args):
         logger.debug(f'{arg} = {getattr(args, arg)}')
+    if args.seed is not None:
+        random.seed(args.seed)
 
     # Create directory if output directory does not exist
     if not os.path.exists(os.path.join('output-buildstocks', 'final')):

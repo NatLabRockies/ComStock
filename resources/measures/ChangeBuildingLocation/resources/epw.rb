@@ -59,6 +59,7 @@ require 'csv'
 # TODO: this should its own gem because this file may be useful in various workflows
 module OpenStudio
   module Weather
+    # @todo Describe the Epw class.
     class Epw
       # access to all the weather data in array of arrays
       attr_accessor :filename, :data_type, :data_period, :weather_data
@@ -82,19 +83,28 @@ module OpenStudio
         process_header
       end
 
+      # TODO: describe what load does.
+      #
+      # @param filename [TODO] TODO
+      # @return [TODO] TODO
       def self.load(filename)
         raise "EPW file does not exist: #{filename}" unless File.file?(filename)
 
         f = OpenStudio::Weather::Epw.new(filename)
       end
 
+      # TODO: describe what to_kml does.
+      #
+      # @param xml_builder_obj [TODO] TODO
+      # @param url [TODO] TODO
+      # @return [TODO] TODO
       def to_kml(xml_builder_obj, url)
         xml_builder_obj.Placemark do
           xml_builder_obj.name @city
           xml_builder_obj.visibility '0'
           xml_builder_obj.description do
-            xml_builder_obj.cdata!('<img src="kml/ep_header8.png" width=180 align=right><br><table><tr><td colspan="2">'\
-                           "<b>#{@city}</b></href></td></tr>\n" +
+            xml_builder_obj.cdata!('<img src="kml/ep_header8.png" width=180 align=right><br><table><tr><td colspan="2">' \
+                                   "<b>#{@city}</b></href></td></tr>\n" +
                                        # "<tr><td></td><td><b>Data Type</td></tr>\n"+
                                        "<tr><td></td><td>WMO <b>#{@wmo}</b></td></tr>\n" +
                                        # "<tr><td></td><td>E   3� 15'   N 36� 43'</td></tr>\n"+
@@ -113,10 +123,17 @@ module OpenStudio
         end
       end
 
+      # TODO: describe what valid? does.
+      #
+      # @return [TODO] TODO
       def valid?
         return @valid
       end
 
+      # TODO: describe what save_as does.
+      #
+      # @param filename [TODO] TODO
+      # @return [Boolean] TODO
       def save_as(filename)
         File.delete filename
         FileUtils.mkdir_p(File.dirname(filename))
@@ -147,6 +164,9 @@ module OpenStudio
         prev_length + to_append.weather_data.size == @weather_data.size
       end
 
+      # TODO: describe what metadata_to_hash does.
+      #
+      # @return [TODO] TODO
       def metadata_to_hash
         {
           city: @city,
@@ -200,11 +220,12 @@ module OpenStudio
             @state = row[2]
             @country = row[3]
             @data_type = row[4]
-            if @data_type =~ /TMY3/i
+            case @data_type
+            when /TMY3/i
               @data_type = 'TMY3'
-            elsif @data_type =~ /TMY2/i
+            when /TMY2/i
               @data_type = 'TMY2'
-            elsif @data_type =~ /TMY/i
+            when /TMY/i
               @data_type = 'TMY'
             end
             @wmo = row[5]

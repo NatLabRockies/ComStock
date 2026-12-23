@@ -187,7 +187,7 @@ class LightingControlsTest < Minitest::Test
     assert_equal(['retail'], daylit)
 
     _result, _model, daylit = daylit_spaces.call('RetailStandalone', [['lobby', 'lobby_lighting', 0.4, nil],
-                                                                       ['retail - mass merchandising', 'retail_mass_merchandising_lighting', 0.7, nil]])
+                                                                      ['retail - mass merchandising', 'retail_mass_merchandising_lighting', 0.7, nil]])
     assert_equal(['retail - mass merchandising'], daylit)
   end
 
@@ -239,5 +239,70 @@ class LightingControlsTest < Minitest::Test
     names = table.map { |r| r['standards_space_type'] }
     assert_empty(used - names, 'typical space types missing from occupancy_sensor_reduction_by_typical_space_type.csv')
     table.each { |r| assert((0.0..1.0).cover?(r['lpd_reduction'].to_f), r['standards_space_type']) }
+  end
+
+  def test_occupancy_controls_reduce_general_lighting
+    model, lights_definition = classroom_model('ComStock 90.1-2004')
+
+    result = run_measure(model, apply_daylighting: false, apply_occupancy: true)
+
+    assert_equal('Success', result.value.valueName)
+    assert_in_delta(7.0, lights_definition.wattsperSpaceFloorArea.get, 0.001)
+    assert_empty(model.getDaylightingControls)
+  end
+
+  def test_occupancy_controls_skip_spaces_already_required_by_code
+    model, lights_definition = classroom_model('ComStock 90.1-2013')
+
+    result = run_measure(model, apply_daylighting: false, apply_occupancy: true)
+
+    assert_equal('NA', result.value.valueName)
+    assert_in_delta(10.0, lights_definition.wattsperSpaceFloorArea.get, 0.001)
+  end
+
+  def test_disabled_controls_leave_lighting_unchanged
+    model, lights_definition = classroom_model('ComStock 90.1-2004')
+
+    result = run_measure(model, apply_daylighting: false, apply_occupancy: false)
+
+    assert_equal('NA', result.value.valueName)
+    assert_in_delta(10.0, lights_definition.wattsperSpaceFloorArea.get, 0.001)
+    assert_empty(model.getDaylightingControls)
+  end
+
+  def test_daylighting_controls_skip_spaces_without_exterior_fenestration
+    model, lights_definition = classroom_model('ComStock 90.1-2004')
+
+    result = run_measure(model, apply_daylighting: true, apply_occupancy: false)
+
+    assert_equal('NA', result.value.valueName)
+    assert_in_delta(10.0, lights_definition.wattsperSpaceFloorArea.get, 0.001)
+    assert_empty(model.getDaylightingControls)
+  end
+
+  def classroom_model(template)
+    model = OpenStudio::Model::Model.new
+    model.getBuilding.additionalProperties.setFeature(
+      'energy_code_in_force_during_original_building_construction', template
+    )
+
+    space_type = OpenStudio::Model::SpaceType.new(model)
+    space_type.setStandardsBuildingType('SecondarySchool')
+    space_type.setStandardsSpaceType('Classroom')
+
+    # the measure counts a space type only when it has floor area
+    floor_print = OpenStudio::Point3dVector.new
+    [[0, 0, 0], [0, 10, 0], [10, 10, 0], [10, 0, 0]].each { |p| floor_print << OpenStudio::Point3d.new(*p) }
+    space = OpenStudio::Model::Space.fromFloorPrint(floor_print, 3.0, model).get
+    space.setSpaceType(space_type)
+    space.setThermalZone(OpenStudio::Model::ThermalZone.new(model))
+
+    lights_definition = OpenStudio::Model::LightsDefinition.new(model)
+    lights_definition.setWattsperSpaceFloorArea(10.0)
+    lights = OpenStudio::Model::Lights.new(lights_definition)
+    lights.setName('Classroom General Lighting')
+    lights.setSpaceType(space_type)
+
+    [model, lights_definition]
   end
 end

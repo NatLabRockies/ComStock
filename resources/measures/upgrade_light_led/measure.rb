@@ -160,7 +160,6 @@ class LightLED < OpenStudio::Measure::ModelMeasure
     return lights_changed
   end
 
-  # define what happens when the measure is run
   # The gem's lighting space type rows, read from the loaded gem (nil and an error if the file is missing).
   def load_gem_lighting_space_types(runner)
     source = OpenstudioStandards::InteriorLighting.method(:create_typical_interior_lighting).source_location.first
@@ -193,6 +192,7 @@ class LightLED < OpenStudio::Measure::ModelMeasure
     }
   end
 
+  # define what happens when the measure is run
   def run(model, runner, user_arguments)
     super(model, runner, user_arguments)
 

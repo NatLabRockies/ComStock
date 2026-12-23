@@ -63,7 +63,6 @@ class HVACExhaustAirEnergyOrHeatRecovery < OpenStudio::Measure::ModelMeasure
     return args
   end
 
-  # define what happens when the measure is run
   # Real energy recovery units stop the wheel and open bypass dampers when recovery would not help (90.1 section 6.5.6.1),
   # which removes the wheel's added fan pressure; EnergyPlus charges Nominal Electric Power whenever the HX is available.
   # An EMS program keeps the HX available only when it would warm or cool the outdoor air toward its outlet setpoint.
@@ -117,6 +116,7 @@ class HVACExhaustAirEnergyOrHeatRecovery < OpenStudio::Measure::ModelMeasure
     true
   end
 
+  # define what happens when the measure is run
   def run(model, runner, user_arguments)
     super(model, runner, user_arguments)
 
@@ -169,6 +169,7 @@ class HVACExhaustAirEnergyOrHeatRecovery < OpenStudio::Measure::ModelMeasure
       oa_sys = air_loop_hvac.airLoopHVACOutdoorAirSystem
       no_oa_air_loops += 1 unless oa_sys.is_initialized
       next unless oa_sys.is_initialized
+
       # skip data center CRAC/CRAH loops: recirculating units with little outdoor air, counted as inapplicable
       if air_loop_hvac.name.to_s.match?(/\b(CRAC|CRAH)\b/i) || air_loop_hvac.thermalZones.any? { |z| OpenstudioStandards::HVAC.respond_to?(:thermal_zone_data_center?) && OpenstudioStandards::HVAC.thermal_zone_data_center?(z) }
         na_space_type_air_loops += 1

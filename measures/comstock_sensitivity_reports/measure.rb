@@ -6,6 +6,34 @@ require 'erb'
 
 # start the measure
 class ComStockSensitivityReports < OpenStudio::Measure::ReportingMeasure
+  # Values calculated from EnergyPlus results differ in their last digits between otherwise identical runs,
+  # likely because floating-point math differs between CPUs. Registering them with this many significant
+  # digits keeps results the same on every run; drift so far has stayed below 1e-11 relative.
+  SIGNIFICANT_DIGITS = 6
+
+  # Rounds a Float to a number of significant digits; returns any other value, and zero, NaN and infinite
+  # values, unchanged.
+  #
+  # @param value [Object] value to round
+  # @param digits [Integer] significant digits to keep
+  # @return [Object] the rounded Float, or value unchanged
+  def round_to_significant_digits(value, digits)
+    return value unless value.is_a?(Float) && value.finite? && !value.zero?
+
+    value.round(digits - 1 - Math.log10(value.abs).floor).to_f
+  end
+
+  # Registers a value with runner.registerValue, rounding a Float to SIGNIFICANT_DIGITS significant digits.
+  #
+  # @param runner [OpenStudio::Measure::OSRunner] OpenStudio measure runner
+  # @param name [String] output name
+  # @param value [Object] output value
+  # @param units [Array<String>] optional units
+  # @return [void]
+  def register_value(runner, name, value, *units)
+    runner.registerValue(name, round_to_significant_digits(value, SIGNIFICANT_DIGITS), *units)
+  end
+
   # human readable name
   def name
     # Measure name should be the title case of the class name.
@@ -325,6 +353,10 @@ class ComStockSensitivityReports < OpenStudio::Measure::ReportingMeasure
     end
   end
 
+  # TODO: describe what convert_timeseries_to_list does.
+  #
+  # @param timeseries [TODO] TODO
+  # @return [TODO] TODO
   def convert_timeseries_to_list(timeseries)
     if timeseries.is_initialized
       ts_list = []
@@ -336,6 +368,10 @@ class ComStockSensitivityReports < OpenStudio::Measure::ReportingMeasure
     return ts_list
   end
 
+  # TODO: describe what get_average_from_array does.
+  #
+  # @param array [TODO] TODO
+  # @return [TODO] TODO
   def get_average_from_array(array)
     sum = array.sum
     count = array.size
@@ -343,6 +379,11 @@ class ComStockSensitivityReports < OpenStudio::Measure::ReportingMeasure
     return average
   end
 
+  # TODO: describe what get_cooling_coil_curves does.
+  #
+  # @param runner [OpenStudio::Measure::OSRunner] OpenStudio measure runner
+  # @param coil [TODO] TODO
+  # @return [TODO] TODO
   def get_cooling_coil_curves(runner, coil)
     # initialize parameter
     capacity_w = 99999999999.0
@@ -376,6 +417,11 @@ class ComStockSensitivityReports < OpenStudio::Measure::ReportingMeasure
     return curve_plr_to_plf
   end
 
+  # TODO: describe what get_heating_coil_curves does.
+  #
+  # @param runner [OpenStudio::Measure::OSRunner] OpenStudio measure runner
+  # @param coil [TODO] TODO
+  # @return [TODO] TODO
   def get_heating_coil_curves(runner, coil)
     # initialize parameter
     capacity_w = 99999999999.0
@@ -406,6 +452,12 @@ class ComStockSensitivityReports < OpenStudio::Measure::ReportingMeasure
     return curve_plr_to_plf
   end
 
+  # TODO: describe what get_cooling_coil_capacity_and_cop does.
+  #
+  # @param runner [OpenStudio::Measure::OSRunner] OpenStudio measure runner
+  # @param model [OpenStudio::Model::Model] OpenStudio model
+  # @param coil [TODO] TODO
+  # @return [TODO] TODO
   def get_cooling_coil_capacity_and_cop(runner, model, coil)
     capacity_w = 0.0
     coil_design_cop = 0.0
@@ -497,6 +549,12 @@ class ComStockSensitivityReports < OpenStudio::Measure::ReportingMeasure
     return capacity_w, coil_design_cop
   end
 
+  # TODO: describe what get_heating_coil_capacity_and_cop does.
+  #
+  # @param runner [OpenStudio::Measure::OSRunner] OpenStudio measure runner
+  # @param model [OpenStudio::Model::Model] OpenStudio model
+  # @param coil [TODO] TODO
+  # @return [TODO] TODO
   def get_heating_coil_capacity_and_cop(runner, model, coil)
     # get coil rated capacity and cop
     capacity_w = 0.0
@@ -679,7 +737,7 @@ class ComStockSensitivityReports < OpenStudio::Measure::ReportingMeasure
       end
     end
 
-    if (ann_env_pd.nil?) || (ann_env_pd == false)
+    if ann_env_pd.nil? || (ann_env_pd == false)
       runner.registerError('Cannot find a weather runperiod. Make sure you ran an annual simulation, not just the design days.')
       return false
     end
@@ -695,7 +753,7 @@ class ComStockSensitivityReports < OpenStudio::Measure::ReportingMeasure
     # build standard to access methods
     std = Standard.build('ComStock 90.1-2013')
 
-    standard_air_density = 1.225 #kg/m3, using standard air density since need a single value
+    standard_air_density = 1.225 # kg/m3, using standard air density since need a single value
 
     # get building floor area properties
     total_building_area_m2 = 0.0
@@ -745,25 +803,25 @@ class ComStockSensitivityReports < OpenStudio::Measure::ReportingMeasure
     num_zones = 0
     zones = model.getThermalZones
     zones.each { |z| num_zones += z.multiplier }
-    runner.registerValue('com_report_number_of_model_zones', zones.size)
-    runner.registerValue('com_report_number_of_zones', num_zones)
+    register_value(runner, 'com_report_number_of_model_zones', zones.size)
+    register_value(runner, 'com_report_number_of_zones', num_zones)
 
     # total number of spaces
     num_spaces = 0
     spaces.each { |s| num_spaces += s.multiplier }
-    runner.registerValue('com_report_number_of_model_spaces', spaces.size)
-    runner.registerValue('com_report_number_of_spaces', num_spaces)
+    register_value(runner, 'com_report_number_of_model_spaces', spaces.size)
+    register_value(runner, 'com_report_number_of_spaces', num_spaces)
 
     # smallest space size
-    runner.registerValue('com_report_smallest_space_m2', smallest_space_m2, 'm^2')
+    register_value(runner, 'com_report_smallest_space_m2', smallest_space_m2, 'm^2')
 
     # total number of surfaces
-    runner.registerValue('com_report_number_of_surfaces', num_surfaces)
+    register_value(runner, 'com_report_number_of_surfaces', num_surfaces)
 
     # Average roof absorptance
     if roof_area_m2 > 0
       average_roof_absorptance = roof_absorptance_times_area / roof_area_m2
-      runner.registerValue('com_report_average_roof_absorptance', average_roof_absorptance)
+      register_value(runner, 'com_report_average_roof_absorptance', average_roof_absorptance)
     else
       runner.registerWarning('Roof area is zero. Cannot calculate average absorptance.')
     end
@@ -771,8 +829,8 @@ class ComStockSensitivityReports < OpenStudio::Measure::ReportingMeasure
     # Average roof U-value
     if roof_area_m2 > 0
       average_roof_u_value_si = roof_ua_si / roof_area_m2
-      runner.registerValue('com_report_roof_area_m2', roof_area_m2, 'm^2')
-      runner.registerValue('com_report_average_roof_u_value_si', average_roof_u_value_si)
+      register_value(runner, 'com_report_roof_area_m2', roof_area_m2, 'm^2')
+      register_value(runner, 'com_report_average_roof_u_value_si', average_roof_u_value_si)
     else
       runner.registerWarning('Roof area is zero. Cannot calculate average U-value.')
     end
@@ -780,8 +838,8 @@ class ComStockSensitivityReports < OpenStudio::Measure::ReportingMeasure
     # Average wall U-value
     if exterior_wall_area_m2 > 0
       average_exterior_wall_u_value_si = exterior_wall_ua_si / exterior_wall_area_m2
-      runner.registerValue('com_report_exterior_wall_area_m2', exterior_wall_area_m2, 'm^2')
-      runner.registerValue('com_report_average_exterior_wall_u_value_si', average_exterior_wall_u_value_si, 'W/m^2*K')
+      register_value(runner, 'com_report_exterior_wall_area_m2', exterior_wall_area_m2, 'm^2')
+      register_value(runner, 'com_report_average_exterior_wall_u_value_si', average_exterior_wall_u_value_si, 'W/m^2*K')
     else
       runner.registerWarning('Exterior wall area is zero. Cannot calculate average U-value.')
     end
@@ -792,7 +850,7 @@ class ComStockSensitivityReports < OpenStudio::Measure::ReportingMeasure
     val = sql.execAndReturnFirstDouble(var_val_query)
     if val.is_initialized
       window_area_m2 = val.get
-      runner.registerValue('com_report_window_area_m2', window_area_m2, 'm^2')
+      register_value(runner, 'com_report_window_area_m2', window_area_m2, 'm^2')
     else
       runner.registerWarning('Overall window area not available.')
     end
@@ -802,7 +860,7 @@ class ComStockSensitivityReports < OpenStudio::Measure::ReportingMeasure
     val = sql.execAndReturnFirstDouble(var_val_query)
     if val.is_initialized
       window_u_value_si = val.get
-      runner.registerValue('com_report_window_u_value_si', window_u_value_si, 'W/m^2*K')
+      register_value(runner, 'com_report_window_u_value_si', window_u_value_si, 'W/m^2*K')
     else
       runner.registerWarning('Overall average window U-value not available.')
     end
@@ -812,7 +870,7 @@ class ComStockSensitivityReports < OpenStudio::Measure::ReportingMeasure
     val = sql.execAndReturnFirstDouble(var_val_query)
     if val.is_initialized
       window_shgc = val.get
-      runner.registerValue('com_report_window_shgc', window_shgc)
+      register_value(runner, 'com_report_window_shgc', window_shgc)
     else
       runner.registerWarning('Overall average window SHGC not available.')
     end
@@ -822,7 +880,7 @@ class ComStockSensitivityReports < OpenStudio::Measure::ReportingMeasure
     val = sql.execAndReturnFirstDouble(var_val_query)
     if val.is_initialized
       window_vlt = val.get
-      runner.registerValue('com_report_window_vlt', window_vlt)
+      register_value(runner, 'com_report_window_vlt', window_vlt)
     else
       runner.registerWarning('Overall average window VLT not available.')
     end
@@ -832,7 +890,7 @@ class ComStockSensitivityReports < OpenStudio::Measure::ReportingMeasure
     val = sql.execAndReturnFirstDouble(var_val_query)
     if val.is_initialized
       wwr = val.get / 100.0
-      runner.registerValue('com_report_wwr', wwr)
+      register_value(runner, 'com_report_wwr', wwr)
     else
       runner.registerWarning('Overall window to wall ratio not available.')
     end
@@ -851,7 +909,7 @@ class ComStockSensitivityReports < OpenStudio::Measure::ReportingMeasure
       total_space_area_m2 += space_area_m2
     end
     internal_mass_area_ratio = total_space_area_m2 > 0.0 ? internal_mass_area_m2 / total_space_area_m2 : 0.0
-    runner.registerValue('com_report_internal_mass_area_ratio', internal_mass_area_ratio)
+    register_value(runner, 'com_report_internal_mass_area_ratio', internal_mass_area_ratio)
 
     # Daylight control space fraction
     weighted_daylight_control_area_m2 = 0.0
@@ -865,14 +923,14 @@ class ComStockSensitivityReports < OpenStudio::Measure::ReportingMeasure
       total_zone_area_m2 += zone_area_m2
     end
     daylight_control_fraction = total_zone_area_m2 > 0.0 ? weighted_daylight_control_area_m2 / total_zone_area_m2 : 0.0
-    runner.registerValue('com_report_daylight_control_fraction', daylight_control_fraction)
+    register_value(runner, 'com_report_daylight_control_fraction', daylight_control_fraction)
 
     # Exterior lighting power
     var_val_query = "SELECT Value FROM TabularDataWithStrings WHERE ReportName = 'LightingSummary' AND ReportForString = 'Entire Facility' AND TableName = 'Exterior Lighting' AND RowName = 'Exterior Lighting Total' AND ColumnName = 'Total Watts'"
     val = sql.execAndReturnFirstDouble(var_val_query)
     if val.is_initialized
       exterior_lighting_power_w = sql.execAndReturnFirstDouble(var_val_query).get
-      runner.registerValue('com_report_exterior_lighting_power_w', exterior_lighting_power_w, 'W')
+      register_value(runner, 'com_report_exterior_lighting_power_w', exterior_lighting_power_w, 'W')
     else
       runner.registerWarning('Total exterior lighting power not available.')
     end
@@ -886,7 +944,7 @@ class ComStockSensitivityReports < OpenStudio::Measure::ReportingMeasure
     else
       runner.registerWarning('Annual elevator energy use not available.')
     end
-    runner.registerValue('com_report_elevator_energy_use_gj', elevator_energy_use_gj, 'GJ')
+    register_value(runner, 'com_report_elevator_energy_use_gj', elevator_energy_use_gj, 'GJ')
 
     # Average interior lighting equivalent full load hours
     interior_lighting_total_power_w = 0
@@ -911,7 +969,7 @@ class ComStockSensitivityReports < OpenStudio::Measure::ReportingMeasure
 
     if interior_lighting_total_power_w > 0
       interior_lighting_eflh = (interior_lighting_consumption_gj * 1e9) / (interior_lighting_total_power_w * 3600.0)
-      runner.registerValue('com_report_interior_lighting_eflh', interior_lighting_eflh, 'hr')
+      register_value(runner, 'com_report_interior_lighting_eflh', interior_lighting_eflh, 'hr')
     else
       runner.registerWarning('Interior lighting power is not available; cannot calculate equivalent full load hours.')
     end
@@ -919,7 +977,7 @@ class ComStockSensitivityReports < OpenStudio::Measure::ReportingMeasure
     # Average interior lighting power density
     if total_building_area_m2 > 0 && interior_lighting_total_power_w > 0
       interior_lighting_power_density_w_per_m2 = interior_lighting_total_power_w / total_building_area_m2
-      runner.registerValue('com_report_interior_lighting_power_density_w_per_m2', interior_lighting_power_density_w_per_m2, 'W/m^2')
+      register_value(runner, 'com_report_interior_lighting_power_density_w_per_m2', interior_lighting_power_density_w_per_m2, 'W/m^2')
     else
       runner.registerWarning('Average interior lighting power density not available.')
     end
@@ -989,12 +1047,12 @@ class ComStockSensitivityReports < OpenStudio::Measure::ReportingMeasure
 
     # Average plug load power density
     interior_electric_equipment_power_density_w_per_m2 = total_zone_electric_equipment_area_m2 > 0.0 ? total_zone_electric_equipment_power_w / total_zone_electric_equipment_area_m2 : 0.0
-    runner.registerValue('com_report_interior_electric_equipment_power_density_w_per_m2', interior_electric_equipment_power_density_w_per_m2, 'W/m^2')
+    register_value(runner, 'com_report_interior_electric_equipment_power_density_w_per_m2', interior_electric_equipment_power_density_w_per_m2, 'W/m^2')
 
     # Average plug load equivalent full load hours (EPD*area*8760 / annual energy use)
     if total_zone_electric_equipment_power_w > 0
       interior_electric_equipment_eflh = (total_bldg_electric_equipment_energy_gj * 1e9) / (total_zone_electric_equipment_power_w * 3600.0)
-      runner.registerValue('com_report_interior_electric_equipment_eflh', interior_electric_equipment_eflh, 'hr')
+      register_value(runner, 'com_report_interior_electric_equipment_eflh', interior_electric_equipment_eflh, 'hr')
       # runner.registerInfo("total_bldg_electric_equipment_energy_gj: #{total_bldg_electric_equipment_energy_gj}")
       # runner.registerInfo("total_zone_electric_equipment_energy_gj: #{total_zone_electric_equipment_energy_gj}")
       # runner.registerInfo("total_zone_electric_equipment_power_w: #{total_zone_electric_equipment_power_w}")
@@ -1008,7 +1066,7 @@ class ComStockSensitivityReports < OpenStudio::Measure::ReportingMeasure
       # get PV system capacity
       pv_capacity_w += pv_sys.dcSystemCapacity / 1000
     end
-    runner.registerValue('com_report_pv_system_size_kw', pv_capacity_w, 'kW')
+    register_value(runner, 'com_report_pv_system_size_kw', pv_capacity_w, 'kW')
 
     # get battery storage information
     battery_capacity_kwh = 0.0
@@ -1019,9 +1077,9 @@ class ComStockSensitivityReports < OpenStudio::Measure::ReportingMeasure
       max_charge_kw += batt.maximumPowerforCharging / 1000.0       # W → kW
       max_discharge_kw += batt.maximumPowerforDischarging / 1000.0 # W → kW
     end
-    runner.registerValue('com_report_battery_capacity_kwh', battery_capacity_kwh.round(2), 'kWh')
-    runner.registerValue('com_report_battery_max_charge_kw', max_charge_kw.round(2), 'kW')
-    runner.registerValue('com_report_battery_max_discharge_kw', max_discharge_kw.round(2), 'kW')
+    register_value(runner, 'com_report_battery_capacity_kwh', battery_capacity_kwh.round(2), 'kWh')
+    register_value(runner, 'com_report_battery_max_charge_kw', max_charge_kw.round(2), 'kW')
+    register_value(runner, 'com_report_battery_max_discharge_kw', max_discharge_kw.round(2), 'kW')
 
     # Occupant calculations
     total_zone_occupant_area_m2 = 0.0
@@ -1036,12 +1094,12 @@ class ComStockSensitivityReports < OpenStudio::Measure::ReportingMeasure
 
     # Average occupant density
     occupant_density_ppl_per_m2 = total_zone_occupant_area_m2 > 0.0 ? total_zone_design_ppl / total_zone_occupant_area_m2 : 0.0
-    runner.registerValue('com_report_occupant_density_ppl_per_m2', occupant_density_ppl_per_m2, '1/m^2')
+    register_value(runner, 'com_report_occupant_density_ppl_per_m2', occupant_density_ppl_per_m2, '1/m^2')
 
     # Average occupant equivalent full load hours
     if total_zone_design_ppl > 0
       occupant_eflh = (total_zone_ppl_count / total_zone_design_ppl) * 8760.0
-      runner.registerValue('com_report_occupant_eflh', occupant_eflh, 'hr')
+      register_value(runner, 'com_report_occupant_eflh', occupant_eflh, 'hr')
     else
       runner.registerWarning('Zone occupancy is not available; cannot calculate equivalent full load hours.')
     end
@@ -1078,7 +1136,7 @@ class ComStockSensitivityReports < OpenStudio::Measure::ReportingMeasure
       end
     end
     design_outdoor_air_flow_rate_m3_per_m2s = design_outdoor_air_flow_rate_area_m2 > 0.0 ? total_design_outdoor_air_flow_rate_m3_per_s / design_outdoor_air_flow_rate_area_m2 : 0.0
-    runner.registerValue('com_report_design_outdoor_air_flow_rate_m3_per_m2s', design_outdoor_air_flow_rate_m3_per_m2s, 'm/s')
+    register_value(runner, 'com_report_design_outdoor_air_flow_rate_m3_per_m2s', design_outdoor_air_flow_rate_m3_per_m2s, 'm/s')
 
     # Air system outdoor air flow fraction
     # Air system fan properties
@@ -1181,10 +1239,10 @@ class ComStockSensitivityReports < OpenStudio::Measure::ReportingMeasure
       ts_ahu_ma_flow_rate_kg_s = sql.timeSeries(ann_env_pd, timeseries_timestep, 'Air System Mixed Air Mass Flow Rate', air_loop_hvac.name.to_s.upcase)
       ts_ahu_ma_flow_rate_kg_s_list = convert_timeseries_to_list(ts_ahu_ma_flow_rate_kg_s)
 
-      unless ts_ahu_ma_flow_rate_kg_s_list.nil?
-        average_non_zero_loop_mass_flow_kg_s = ts_ahu_ma_flow_rate_kg_s_list.reject(&:zero?).sum.to_f / ts_ahu_ma_flow_rate_kg_s_list.reject(&:zero?).count
-      else
+      if ts_ahu_ma_flow_rate_kg_s_list.nil?
         average_non_zero_loop_mass_flow_kg_s = 0.0
+      else
+        average_non_zero_loop_mass_flow_kg_s = ts_ahu_ma_flow_rate_kg_s_list.reject(&:zero?).sum.to_f / ts_ahu_ma_flow_rate_kg_s_list.reject(&:zero?).count
       end
 
       # Add to weighted
@@ -1203,25 +1261,25 @@ class ComStockSensitivityReports < OpenStudio::Measure::ReportingMeasure
     air_system_total_des_flow_rate_kg_s = air_system_total_des_flow_rate_m3_s * standard_air_density
 
     average_outdoor_air_fraction = air_system_total_mass_flow_kg_s > 0.0 ? air_system_total_oa_mass_flow_kg_s / air_system_total_mass_flow_kg_s : 0.0
-    runner.registerValue('com_report_air_system_average_outdoor_air_fraction', average_outdoor_air_fraction)
+    register_value(runner, 'com_report_air_system_average_outdoor_air_fraction', average_outdoor_air_fraction)
     air_system_fan_power_minimum_flow_fraction = air_system_total_mass_flow_kg_s > 0.0 ? air_system_weighted_fan_power_minimum_flow_fraction / air_system_total_mass_flow_kg_s : 0.0
-    runner.registerValue('com_report_air_system_fan_power_minimum_flow_fraction', air_system_fan_power_minimum_flow_fraction)
+    register_value(runner, 'com_report_air_system_fan_power_minimum_flow_fraction', air_system_fan_power_minimum_flow_fraction)
     air_system_fan_static_pressure = air_system_total_mass_flow_kg_s > 0.0 ? air_system_weighted_fan_static_pressure / air_system_total_mass_flow_kg_s : 0.0
-    runner.registerValue('com_report_air_system_fan_static_pressure', air_system_fan_static_pressure, 'Pa')
+    register_value(runner, 'com_report_air_system_fan_static_pressure', air_system_fan_static_pressure, 'Pa')
     air_system_fan_total_efficiency = air_system_total_mass_flow_kg_s > 0.0 ? air_system_weighted_fan_efficiency / air_system_total_mass_flow_kg_s : 0.0
-    runner.registerValue('com_report_air_system_fan_total_efficiency', air_system_fan_total_efficiency)
-    air_system_vav_avg_flow_ratio = air_system_total_des_flow_rate_kg_s > 0.0 ? air_system_total_vav_mass_flow_kg_s.to_f / air_system_total_des_flow_rate_kg_s.to_f : -999
+    register_value(runner, 'com_report_air_system_fan_total_efficiency', air_system_fan_total_efficiency)
+    air_system_vav_avg_flow_ratio = air_system_total_des_flow_rate_kg_s > 0.0 ? air_system_total_vav_mass_flow_kg_s.to_f / air_system_total_des_flow_rate_kg_s : -999
 
     # calculate economizer variables
     if economizer_statistics.empty?
-      runner.registerValue('com_report_hvac_economizer_control_type', 'NoEconomizer')
+      register_value(runner, 'com_report_hvac_economizer_control_type', 'NoEconomizer')
     else
       economizer_type_hash = economizer_statistics.group_by { |e| e[:economizer_type] }
       economizer_area_m2 = economizer_statistics.sum { |e| e[:air_loop_mass_flow_rate_kg_s] }
       economizer_type_areas = economizer_type_hash.map { |x, y| [x, y.inject(0) { |sum, i| sum + i[:air_loop_mass_flow_rate_kg_s] }] }
       largest_economizer_type = economizer_type_areas.max_by { |k, v| v }
       runner.registerInfo("'#{largest_economizer_type[0]}' serves #{largest_economizer_type[1].round(0)} m^2, the most floor area of any economizer type, out of #{economizer_area_m2.round(0)} m^2 served by economizers and #{total_building_area_m2.round(0)} m^2 total building area.")
-      runner.registerValue('com_report_hvac_economizer_control_type', largest_economizer_type[0])
+      register_value(runner, 'com_report_hvac_economizer_control_type', largest_economizer_type[0])
     end
 
     temperature_limited_hash = economizer_statistics.reject { |e| e[:economizer_high_limit_temperature_c].nil? }
@@ -1248,8 +1306,8 @@ class ComStockSensitivityReports < OpenStudio::Measure::ReportingMeasure
       end
       weighted_economizer_high_limit_enthalpy_j_per_kg /= weighted_economizer_high_limit_enthalpy_j_per_flow_rate_kg_s
     end
-    runner.registerValue('com_report_hvac_economizer_high_limit_temperature_c', weighted_economizer_high_limit_temperature_c)
-    runner.registerValue('com_report_hvac_economizer_high_limit_enthalpy_j_per_kg', weighted_economizer_high_limit_enthalpy_j_per_kg)
+    register_value(runner, 'com_report_hvac_economizer_high_limit_temperature_c', weighted_economizer_high_limit_temperature_c)
+    register_value(runner, 'com_report_hvac_economizer_high_limit_enthalpy_j_per_kg', weighted_economizer_high_limit_enthalpy_j_per_kg)
 
     # Zone HVAC properties
     zone_hvac_total_mass_flow_kg_s = 0.0
@@ -1389,23 +1447,23 @@ class ComStockSensitivityReports < OpenStudio::Measure::ReportingMeasure
       zone_hvac_total_oa_mass_flow_kg_s += zone_equip_oa_mass_flow_rate_kg_s
     end
 
-    runner.registerValue('com_report_zone_hvac_total_mass_flow_rate', zone_hvac_total_mass_flow_kg_s, 'kg/s')
-    runner.registerValue('com_report_air_sys_vav_avg_flow_ratio', air_system_vav_avg_flow_ratio)
-    runner.registerValue('com_report_zone_hvac_total_outdoor_air_mass_flow_rate', zone_hvac_total_oa_mass_flow_kg_s, 'kg/s')
+    register_value(runner, 'com_report_zone_hvac_total_mass_flow_rate', zone_hvac_total_mass_flow_kg_s, 'kg/s')
+    register_value(runner, 'com_report_air_sys_vav_avg_flow_ratio', air_system_vav_avg_flow_ratio)
+    register_value(runner, 'com_report_zone_hvac_total_outdoor_air_mass_flow_rate', zone_hvac_total_oa_mass_flow_kg_s, 'kg/s')
     zone_hvac_average_outdoor_air_fraction = zone_hvac_total_mass_flow_kg_s > 0.0 ? zone_hvac_total_oa_mass_flow_kg_s / zone_hvac_total_mass_flow_kg_s : 0.0
-    runner.registerValue('com_report_zone_hvac_average_outdoor_air_fraction', zone_hvac_average_outdoor_air_fraction)
+    register_value(runner, 'com_report_zone_hvac_average_outdoor_air_fraction', zone_hvac_average_outdoor_air_fraction)
     zone_hvac_fan_power_minimum_flow_fraction = zone_hvac_fan_total_air_flow_m3_per_s > 0.0 ? zone_hvac_weighted_fan_power_minimum_flow_fraction / zone_hvac_fan_total_air_flow_m3_per_s : 0.0
-    runner.registerValue('com_report_zone_hvac_fan_power_minimum_flow_fraction', zone_hvac_fan_power_minimum_flow_fraction)
+    register_value(runner, 'com_report_zone_hvac_fan_power_minimum_flow_fraction', zone_hvac_fan_power_minimum_flow_fraction)
     zone_hvac_fan_static_pressure = zone_hvac_fan_total_air_flow_m3_per_s > 0.0 ? zone_hvac_weighted_fan_static_pressure / zone_hvac_fan_total_air_flow_m3_per_s : 0.0
-    runner.registerValue('com_report_zone_hvac_fan_static_pressure', zone_hvac_fan_static_pressure, 'Pa')
+    register_value(runner, 'com_report_zone_hvac_fan_static_pressure', zone_hvac_fan_static_pressure, 'Pa')
     zone_hvac_fan_total_efficiency = zone_hvac_fan_total_air_flow_m3_per_s > 0.0 ? zone_hvac_weighted_fan_efficiency / zone_hvac_fan_total_air_flow_m3_per_s : 0.0
-    runner.registerValue('com_report_zone_hvac_fan_total_efficiency', zone_hvac_fan_total_efficiency)
+    register_value(runner, 'com_report_zone_hvac_fan_total_efficiency', zone_hvac_fan_total_efficiency)
     total_building_avg_mass_flow_rate_kg_s = zone_hvac_total_mass_flow_kg_s + air_system_total_mass_flow_kg_s
-    runner.registerValue('com_report_total_building_average_mass_flow_rate', total_building_avg_mass_flow_rate_kg_s, 'kg/s')
+    register_value(runner, 'com_report_total_building_average_mass_flow_rate', total_building_avg_mass_flow_rate_kg_s, 'kg/s')
     total_building_avg_oa_mass_flow_rate_kg_s = zone_hvac_total_oa_mass_flow_kg_s + air_system_total_oa_mass_flow_kg_s
-    runner.registerValue('com_report_total_building_average_oa_mass_flow_rate', total_building_avg_oa_mass_flow_rate_kg_s, 'kg/s')
+    register_value(runner, 'com_report_total_building_average_oa_mass_flow_rate', total_building_avg_oa_mass_flow_rate_kg_s, 'kg/s')
     total_building_avg_oa_fraction = total_building_avg_oa_mass_flow_rate_kg_s / total_building_avg_mass_flow_rate_kg_s
-    runner.registerValue('com_report_total_building_average_outdoor_air_fraction', total_building_avg_oa_fraction)
+    register_value(runner, 'com_report_total_building_average_outdoor_air_fraction', total_building_avg_oa_fraction)
 
     # Collect pump specifications
     all_pumps = []
@@ -1417,11 +1475,11 @@ class ComStockSensitivityReports < OpenStudio::Measure::ReportingMeasure
 
       plant_loop = loop.get
       if plant_loop.supplyComponents.any? do |comp|
-          comp.to_WaterHeaterMixed.is_initialized || comp.to_WaterHeaterStratified.is_initialized
-        end
-        :swh  # Service Water Heating
+           comp.to_WaterHeaterMixed.is_initialized || comp.to_WaterHeaterStratified.is_initialized
+         end
+        :swh # Service Water Heating
       else
-        :hvac  # Space Heating/Cooling
+        :hvac # Space Heating/Cooling
       end
     end
 
@@ -1460,7 +1518,7 @@ class ComStockSensitivityReports < OpenStudio::Measure::ReportingMeasure
     weighted_eff_sum = all_pumps.sum { |p| p[:flow].to_f * p[:efficiency] }
 
     avg_eff = total_flow.positive? ? weighted_eff_sum / total_flow : 0.0
-    runner.registerValue('com_report_pump_flow_weighted_avg_motor_efficiency', avg_eff)
+    register_value(runner, 'com_report_pump_flow_weighted_avg_motor_efficiency', avg_eff)
 
     # Rated-flow-weighted motor efficiency by type
     const_pumps = all_pumps.select { |p| p[:type] == :constant }
@@ -1475,12 +1533,8 @@ class ComStockSensitivityReports < OpenStudio::Measure::ReportingMeasure
     avg_eff_const = const_flow.positive? ? const_eff_sum / const_flow : 0.0
     avg_eff_var   = var_flow.positive? ? var_eff_sum / var_flow : 0.0
 
-    runner.registerValue(
-      'com_report_pump_flow_weighted_avg_motor_efficiency_const_spd', avg_eff_const
-    )
-    runner.registerValue(
-      'com_report_pump_flow_weighted_avg_motor_efficiency_var_spd', avg_eff_var
-    )
+    register_value(runner, 'com_report_pump_flow_weighted_avg_motor_efficiency_const_spd', avg_eff_const)
+    register_value(runner, 'com_report_pump_flow_weighted_avg_motor_efficiency_var_spd', avg_eff_var)
 
     # Pump counts by system and type
     hvac_pumps = all_pumps.select { |p| p[:system] == :hvac }
@@ -1491,10 +1545,10 @@ class ComStockSensitivityReports < OpenStudio::Measure::ReportingMeasure
     swh_const  = swh_pumps.count  { |p| p[:type] == :constant }
     swh_var    = swh_pumps.count  { |p| p[:type] == :variable }
 
-    runner.registerValue('com_report_pump_count_hvac_const_spd', hvac_const)
-    runner.registerValue('com_report_pump_count_hvac_var_spd',   hvac_var)
-    runner.registerValue('com_report_pump_count_swh_const_spd',  swh_const)
-    runner.registerValue('com_report_pump_count_swh_var_spd',    swh_var)
+    register_value(runner, 'com_report_pump_count_hvac_const_spd', hvac_const)
+    register_value(runner, 'com_report_pump_count_hvac_var_spd',   hvac_var)
+    register_value(runner, 'com_report_pump_count_swh_const_spd',  swh_const)
+    register_value(runner, 'com_report_pump_count_swh_var_spd',    swh_var)
 
     # Total rated power
     total_const_pwr_w = model.getPumpConstantSpeeds.sum do |pump|
@@ -1505,12 +1559,8 @@ class ComStockSensitivityReports < OpenStudio::Measure::ReportingMeasure
       pump.ratedPowerConsumption.is_initialized ? pump.ratedPowerConsumption.get : 0.0
     end
 
-    runner.registerValue(
-      'com_report_pump_total_constant_speed_pump_power_w', total_const_pwr_w, 'W'
-    )
-    runner.registerValue(
-      'com_report_pump_total_variable_speed_pump_power_w', total_var_pwr_w, 'W'
-    )
+    register_value(runner, 'com_report_pump_total_constant_speed_pump_power_w', total_const_pwr_w, 'W')
+    register_value(runner, 'com_report_pump_total_variable_speed_pump_power_w', total_var_pwr_w, 'W')
 
     # calculate building heating and cooling
     building_heated_zone_area_m2 = 0.0
@@ -1524,11 +1574,11 @@ class ComStockSensitivityReports < OpenStudio::Measure::ReportingMeasure
 
     # Fraction of building heated
     building_fraction_heated = building_heated_zone_area_m2 / building_zone_area_m2
-    runner.registerValue('com_report_building_fraction_heated', building_fraction_heated)
+    register_value(runner, 'com_report_building_fraction_heated', building_fraction_heated)
 
     # Fraction of building cooled
     building_fraction_cooled = building_cooled_zone_area_m2 / building_zone_area_m2
-    runner.registerValue('com_report_building_fraction_cooled', building_fraction_cooled)
+    register_value(runner, 'com_report_building_fraction_cooled', building_fraction_cooled)
 
     # Derive building-wide area weighted averages for heating and cooling minimum and maximum thermostat schedule values
     weighted_thermostat_heating_min_c = 0.0
@@ -1624,25 +1674,25 @@ class ComStockSensitivityReports < OpenStudio::Measure::ReportingMeasure
       has_htg_setback_all_tstats = false
     end
 
-    runner.registerValue('com_report_has_htg_setback_all_tstats', has_htg_setback_all_tstats)
-    runner.registerValue('com_report_has_clg_setback_all_tstats', has_clg_setback_all_tstats)
-    runner.registerValue('com_report_has_at_least_one_htg_setback', at_least_one_htg_setback)
-    runner.registerValue('com_report_has_at_least_one_clg_setback', at_least_one_clg_setback)
+    register_value(runner, 'com_report_has_htg_setback_all_tstats', has_htg_setback_all_tstats)
+    register_value(runner, 'com_report_has_clg_setback_all_tstats', has_clg_setback_all_tstats)
+    register_value(runner, 'com_report_has_at_least_one_htg_setback', at_least_one_htg_setback)
+    register_value(runner, 'com_report_has_at_least_one_clg_setback', at_least_one_clg_setback)
 
     # Thermostat heating setpoint minimum and maximum
     if weighted_thermostat_heating_area_m2 > 0.0
       average_heating_setpoint_min_c = weighted_thermostat_heating_min_c / weighted_thermostat_heating_area_m2
       average_heating_setpoint_max_c = weighted_thermostat_heating_max_c / weighted_thermostat_heating_area_m2
-      runner.registerValue('com_report_average_heating_setpoint_min_c', average_heating_setpoint_min_c, 'C')
-      runner.registerValue('com_report_average_heating_setpoint_max_c', average_heating_setpoint_max_c, 'C')
+      register_value(runner, 'com_report_average_heating_setpoint_min_c', average_heating_setpoint_min_c, 'C')
+      register_value(runner, 'com_report_average_heating_setpoint_max_c', average_heating_setpoint_max_c, 'C')
     end
 
     # Thermostat cooling setpoint minimum and maximum
     if weighted_thermostat_cooling_area_m2 > 0.0
       average_cooling_setpoint_min_c = weighted_thermostat_cooling_min_c / weighted_thermostat_cooling_area_m2
       average_cooling_setpoint_max_c = weighted_thermostat_cooling_max_c / weighted_thermostat_cooling_area_m2
-      runner.registerValue('com_report_average_cooling_setpoint_min_c', average_cooling_setpoint_min_c, 'C')
-      runner.registerValue('com_report_average_cooling_setpoint_max_c', average_cooling_setpoint_max_c, 'C')
+      register_value(runner, 'com_report_average_cooling_setpoint_min_c', average_cooling_setpoint_min_c, 'C')
+      register_value(runner, 'com_report_average_cooling_setpoint_max_c', average_cooling_setpoint_max_c, 'C')
     end
 
     # calculate fraction of building area with different air loop features
@@ -1723,17 +1773,17 @@ class ComStockSensitivityReports < OpenStudio::Measure::ReportingMeasure
     building_area_fraction_with_mz_vav_optimization = building_area_with_mz_vav_optimization_m2 / building_zone_area_m2
     building_area_fraction_with_supply_air_temperature_reset = building_area_with_supply_air_temperature_reset_m2 / building_zone_area_m2
     building_area_fraction_with_unoccupied_shutdown = building_area_with_unoccupied_shutdown_m2 / building_zone_area_m2
-    runner.registerValue('com_report_hvac_number_of_air_loops', number_of_air_loops)
-    runner.registerValue('com_report_hvac_number_of_air_loops_with_dcv', number_of_air_loops_with_dcv)
-    runner.registerValue('com_report_hvac_number_of_air_loops_with_economizer', number_of_air_loops_with_economizer)
-    runner.registerValue('com_report_hvac_number_of_air_loops_with_heat_recovery', number_of_air_loops_with_heat_recovery)
-    runner.registerValue('com_report_hvac_area_fraction_with_dcv', building_area_fraction_with_dcv)
-    runner.registerValue('com_report_hvac_area_fraction_with_economizer', building_area_fraction_with_economizer)
-    runner.registerValue('com_report_hvac_area_fraction_with_heat_recovery', building_area_fraction_with_heat_recovery)
-    runner.registerValue('com_report_hvac_area_fraction_with_motorized_oa_damper', building_area_fraction_with_motorized_oa_damper)
-    runner.registerValue('com_report_hvac_area_fraction_with_mz_vav_optimization', building_area_fraction_with_mz_vav_optimization)
-    runner.registerValue('com_report_hvac_area_fraction_with_supply_air_temperature_reset', building_area_fraction_with_supply_air_temperature_reset)
-    runner.registerValue('com_report_hvac_area_fraction_with_unoccupied_shutdown', building_area_fraction_with_unoccupied_shutdown)
+    register_value(runner, 'com_report_hvac_number_of_air_loops', number_of_air_loops)
+    register_value(runner, 'com_report_hvac_number_of_air_loops_with_dcv', number_of_air_loops_with_dcv)
+    register_value(runner, 'com_report_hvac_number_of_air_loops_with_economizer', number_of_air_loops_with_economizer)
+    register_value(runner, 'com_report_hvac_number_of_air_loops_with_heat_recovery', number_of_air_loops_with_heat_recovery)
+    register_value(runner, 'com_report_hvac_area_fraction_with_dcv', building_area_fraction_with_dcv)
+    register_value(runner, 'com_report_hvac_area_fraction_with_economizer', building_area_fraction_with_economizer)
+    register_value(runner, 'com_report_hvac_area_fraction_with_heat_recovery', building_area_fraction_with_heat_recovery)
+    register_value(runner, 'com_report_hvac_area_fraction_with_motorized_oa_damper', building_area_fraction_with_motorized_oa_damper)
+    register_value(runner, 'com_report_hvac_area_fraction_with_mz_vav_optimization', building_area_fraction_with_mz_vav_optimization)
+    register_value(runner, 'com_report_hvac_area_fraction_with_supply_air_temperature_reset', building_area_fraction_with_supply_air_temperature_reset)
+    register_value(runner, 'com_report_hvac_area_fraction_with_unoccupied_shutdown', building_area_fraction_with_unoccupied_shutdown)
 
     # VRF variables
     vrf_indoor_unit_count = 0.0
@@ -2133,76 +2183,76 @@ class ComStockSensitivityReports < OpenStudio::Measure::ReportingMeasure
       end
     end
     # report counts and line length statistics
-    runner.registerValue('com_report_hvac_vrf_indoor_unit_count', vrf_indoor_unit_count)
-    runner.registerValue('com_report_hvac_vrf_outdoor_unit_count', vrf_outdoor_unit_count)
+    register_value(runner, 'com_report_hvac_vrf_indoor_unit_count', vrf_indoor_unit_count)
+    register_value(runner, 'com_report_hvac_vrf_outdoor_unit_count', vrf_outdoor_unit_count)
     average_num_compressors = total_vrf_area_m2 > 0.0 ? weighted_vrf_num_compressors / total_vrf_area_m2 : 0.0
-    runner.registerValue('com_report_hvac_vrf_area_average_num_compressors', average_num_compressors)
+    register_value(runner, 'com_report_hvac_vrf_area_average_num_compressors', average_num_compressors)
     average_line_length_m = total_vrf_area_m2 > 0.0 ? weighted_vrf_length_m / total_vrf_area_m2 : 0.0
-    runner.registerValue('com_report_hvac_vrf_area_average_line_length_m', average_line_length_m)
+    register_value(runner, 'com_report_hvac_vrf_area_average_line_length_m', average_line_length_m)
     average_line_height_m = total_vrf_area_m2 > 0.0 ? weighted_vrf_height_m / total_vrf_area_m2 : 0.0
-    runner.registerValue('com_report_hvac_vrf_area_average_line_height_m', average_line_height_m)
+    register_value(runner, 'com_report_hvac_vrf_area_average_line_height_m', average_line_height_m)
 
     # report indoor and outdoor unit equipment capacities
-    runner.registerValue('com_report_hvac_vrf_total_indoor_unit_cooling_capacity_w', vrf_total_indoor_unit_cooling_capacity_w)
-    runner.registerValue('com_report_hvac_vrf_total_indoor_unit_heating_capacity_w', vrf_total_indoor_unit_heating_capacity_w)
+    register_value(runner, 'com_report_hvac_vrf_total_indoor_unit_cooling_capacity_w', vrf_total_indoor_unit_cooling_capacity_w)
+    register_value(runner, 'com_report_hvac_vrf_total_indoor_unit_heating_capacity_w', vrf_total_indoor_unit_heating_capacity_w)
     average_indoor_unit_cooling_capacity_w = total_vrf_area_m2 > 0.0 ? vrf_area_weighted_indoor_unit_cooling_capacity_w / total_vrf_area_m2 : 0.0
-    runner.registerValue('com_report_hvac_vrf_area_average_indoor_unit_cooling_capacity_w', average_indoor_unit_cooling_capacity_w)
+    register_value(runner, 'com_report_hvac_vrf_area_average_indoor_unit_cooling_capacity_w', average_indoor_unit_cooling_capacity_w)
     average_indoor_unit_heating_capacity_w = total_vrf_area_m2 > 0.0 ? vrf_area_weighted_indoor_unit_heating_capacity_w / total_vrf_area_m2 : 0.0
-    runner.registerValue('com_report_hvac_vrf_area_average_indoor_unit_heating_capacity_w', average_indoor_unit_heating_capacity_w)
-    runner.registerValue('com_report_hvac_vrf_total_outdoor_unit_cooling_capacity_w', vrf_total_outdoor_unit_cooling_capacity_w)
-    runner.registerValue('com_report_hvac_vrf_total_outdoor_unit_heating_capacity_w', vrf_total_outdoor_unit_heating_capacity_w)
+    register_value(runner, 'com_report_hvac_vrf_area_average_indoor_unit_heating_capacity_w', average_indoor_unit_heating_capacity_w)
+    register_value(runner, 'com_report_hvac_vrf_total_outdoor_unit_cooling_capacity_w', vrf_total_outdoor_unit_cooling_capacity_w)
+    register_value(runner, 'com_report_hvac_vrf_total_outdoor_unit_heating_capacity_w', vrf_total_outdoor_unit_heating_capacity_w)
     average_outdoor_unit_cooling_capacity_w = total_vrf_area_m2 > 0.0 ? vrf_area_weighted_outdoor_unit_cooling_capacity_w / total_vrf_area_m2 : 0.0
-    runner.registerValue('com_report_hvac_vrf_area_average_outdoor_unit_cooling_capacity_w', average_outdoor_unit_cooling_capacity_w)
+    register_value(runner, 'com_report_hvac_vrf_area_average_outdoor_unit_cooling_capacity_w', average_outdoor_unit_cooling_capacity_w)
     average_outdoor_unit_heating_capacity_w = total_vrf_area_m2 > 0.0 ? vrf_area_weighted_outdoor_unit_heating_capacity_w / total_vrf_area_m2 : 0.0
-    runner.registerValue('com_report_hvac_vrf_area_average_outdoor_unit_heating_capacity_w', average_outdoor_unit_heating_capacity_w)
+    register_value(runner, 'com_report_hvac_vrf_area_average_outdoor_unit_heating_capacity_w', average_outdoor_unit_heating_capacity_w)
 
     # report out VRF loads
-    runner.registerValue('com_report_hvac_vrf_total_cooling_load_j', vrf_total_cooling_load_j)
-    runner.registerValue('com_report_hvac_vrf_total_heating_load_j', vrf_total_heating_load_j)
-    runner.registerValue('com_report_hvac_vrf_total_heat_recovery_j', vrf_total_heat_recovery_j)
+    register_value(runner, 'com_report_hvac_vrf_total_cooling_load_j', vrf_total_cooling_load_j)
+    register_value(runner, 'com_report_hvac_vrf_total_heating_load_j', vrf_total_heating_load_j)
+    register_value(runner, 'com_report_hvac_vrf_total_heat_recovery_j', vrf_total_heat_recovery_j)
 
     # report out VRF COPs
     average_vrf_cooling_load_weighted_cop = vrf_total_cooling_load_j > 0.0 ? vrf_cooling_load_weighted_cop / vrf_total_cooling_load_j : 0.0
-    runner.registerValue('com_report_hvac_vrf_cooling_average_cop', average_vrf_cooling_load_weighted_cop)
+    register_value(runner, 'com_report_hvac_vrf_cooling_average_cop', average_vrf_cooling_load_weighted_cop)
     average_vrf_heating_load_weighted_cop = vrf_total_heating_load_j > 0.0 ? vrf_heating_load_weighted_cop / vrf_total_heating_load_j : 0.0
-    runner.registerValue('com_report_hvac_vrf_heating_average_cop', average_vrf_heating_load_weighted_cop)
+    register_value(runner, 'com_report_hvac_vrf_heating_average_cop', average_vrf_heating_load_weighted_cop)
     average_vrf_heating_load_weighted_total_cop = vrf_total_heating_load_j > 0.0 ? vrf_heating_load_weighted_total_cop / vrf_total_heating_load_j : 0.0
-    runner.registerValue('com_report_hvac_vrf_heating_average_total_cop', average_vrf_heating_load_weighted_total_cop)
+    register_value(runner, 'com_report_hvac_vrf_heating_average_total_cop', average_vrf_heating_load_weighted_total_cop)
     average_vrf_cooling_load_weighted_design_cop = vrf_total_cooling_load_j > 0.0 ? vrf_cooling_load_weighted_design_cop / vrf_total_cooling_load_j : 0.0
-    runner.registerValue('com_report_hvac_vrf_cooling_design_cop', average_vrf_cooling_load_weighted_design_cop)
+    register_value(runner, 'com_report_hvac_vrf_cooling_design_cop', average_vrf_cooling_load_weighted_design_cop)
     average_vrf_cooling_load_weighted_design_cop_35F = vrf_total_cooling_load_j > 0.0 ? vrf_cooling_load_weighted_design_cop_35F / vrf_total_cooling_load_j : 0.0
-    runner.registerValue('com_report_hvac_vrf_cooling_design_cop_35_f', average_vrf_cooling_load_weighted_design_cop_35F)
+    register_value(runner, 'com_report_hvac_vrf_cooling_design_cop_35_f', average_vrf_cooling_load_weighted_design_cop_35F)
     average_vrf_cooling_load_weighted_design_cop_60F = vrf_total_cooling_load_j > 0.0 ? vrf_cooling_load_weighted_design_cop_60F / vrf_total_cooling_load_j : 0.0
-    runner.registerValue('com_report_hvac_vrf_cooling_design_cop_60_f', average_vrf_cooling_load_weighted_design_cop_60F)
+    register_value(runner, 'com_report_hvac_vrf_cooling_design_cop_60_f', average_vrf_cooling_load_weighted_design_cop_60F)
     average_vrf_cooling_load_weighted_design_cop_85F = vrf_total_cooling_load_j > 0.0 ? vrf_cooling_load_weighted_design_cop_85F / vrf_total_cooling_load_j : 0.0
-    runner.registerValue('com_report_hvac_vrf_cooling_design_cop_85_f', average_vrf_cooling_load_weighted_design_cop_85F)
+    register_value(runner, 'com_report_hvac_vrf_cooling_design_cop_85_f', average_vrf_cooling_load_weighted_design_cop_85F)
     average_vrf_cooling_load_weighted_design_cop_110F = vrf_total_cooling_load_j > 0.0 ? vrf_cooling_load_weighted_design_cop_110F / vrf_total_cooling_load_j : 0.0
-    runner.registerValue('com_report_hvac_vrf_cooling_design_cop_110_f', average_vrf_cooling_load_weighted_design_cop_110F)
+    register_value(runner, 'com_report_hvac_vrf_cooling_design_cop_110_f', average_vrf_cooling_load_weighted_design_cop_110F)
     average_vrf_heating_load_weighted_design_cop = vrf_total_heating_load_j > 0.0 ? vrf_heating_load_weighted_design_cop / vrf_total_heating_load_j : 0.0
-    runner.registerValue('com_report_hvac_vrf_heating_design_cop', average_vrf_heating_load_weighted_design_cop)
+    register_value(runner, 'com_report_hvac_vrf_heating_design_cop', average_vrf_heating_load_weighted_design_cop)
     average_vrf_heating_load_weighted_design_cop_minus22F = vrf_total_heating_load_j > 0.0 ? vrf_heating_load_weighted_design_cop_minus22F / vrf_total_heating_load_j : 0.0
-    runner.registerValue('com_report_hvac_vrf_heating_design_cop_minus_22_f', average_vrf_heating_load_weighted_design_cop_minus22F)
+    register_value(runner, 'com_report_hvac_vrf_heating_design_cop_minus_22_f', average_vrf_heating_load_weighted_design_cop_minus22F)
     average_vrf_heating_load_weighted_design_cop_0F = vrf_total_heating_load_j > 0.0 ? vrf_heating_load_weighted_design_cop_0F / vrf_total_heating_load_j : 0.0
-    runner.registerValue('com_report_hvac_vrf_heating_design_cop_0_f', average_vrf_heating_load_weighted_design_cop_0F)
+    register_value(runner, 'com_report_hvac_vrf_heating_design_cop_0_f', average_vrf_heating_load_weighted_design_cop_0F)
     average_vrf_heating_load_weighted_design_cop_20F = vrf_total_heating_load_j > 0.0 ? vrf_heating_load_weighted_design_cop_20F / vrf_total_heating_load_j : 0.0
-    runner.registerValue('com_report_hvac_vrf_heating_design_cop_20_f', average_vrf_heating_load_weighted_design_cop_20F)
+    register_value(runner, 'com_report_hvac_vrf_heating_design_cop_20_f', average_vrf_heating_load_weighted_design_cop_20F)
     average_vrf_heating_load_weighted_design_cop_40F = vrf_total_heating_load_j > 0.0 ? vrf_heating_load_weighted_design_cop_40F / vrf_total_heating_load_j : 0.0
-    runner.registerValue('com_report_hvac_vrf_heating_design_cop_40_f', average_vrf_heating_load_weighted_design_cop_40F)
-    runner.registerValue('com_report_hvac_vrf_heating_performance_curve_temperature_type', vrf_heating_largest_load_performance_curve_temperature_type)
+    register_value(runner, 'com_report_hvac_vrf_heating_design_cop_40_f', average_vrf_heating_load_weighted_design_cop_40F)
+    register_value(runner, 'com_report_hvac_vrf_heating_performance_curve_temperature_type', vrf_heating_largest_load_performance_curve_temperature_type)
 
     # report out VRF fraction of heating load met by supplemental equipment
     vrf_fraction_heating_load_supplemental = 0.0
     if vrf_total_heating_load_j > 0.0
       vrf_fraction_heating_load_supplemental = (vrf_total_heating_supplemental_load_j / vrf_total_heating_load_j)
     end
-    runner.registerValue('com_report_hvac_vrf_fraction_heating_load_supplemental', vrf_fraction_heating_load_supplemental)
+    register_value(runner, 'com_report_hvac_vrf_fraction_heating_load_supplemental', vrf_fraction_heating_load_supplemental)
 
     # report out DX supplemental heating load and electric
-    runner.registerValue('com_report_hvac_vrf_total_heating_supplemental_load_j', vrf_total_heating_supplemental_load_j)
-    runner.registerValue('com_report_hvac_vrf_total_heating_supplemental_load_electric_j', vrf_total_heating_supplemental_load_electric_j)
-    runner.registerValue('com_report_hvac_vrf_total_heating_supplemental_load_gas_j', vrf_total_heating_supplemental_load_gas_j)
-    runner.registerValue('com_report_hvac_vrf_total_heating_supplemental_electric_j', vrf_total_heating_supplemental_electric_j)
-    runner.registerValue('com_report_hvac_vrf_total_heating_supplemental_gas_j', vrf_total_heating_supplemental_gas_j)
+    register_value(runner, 'com_report_hvac_vrf_total_heating_supplemental_load_j', vrf_total_heating_supplemental_load_j)
+    register_value(runner, 'com_report_hvac_vrf_total_heating_supplemental_load_electric_j', vrf_total_heating_supplemental_load_electric_j)
+    register_value(runner, 'com_report_hvac_vrf_total_heating_supplemental_load_gas_j', vrf_total_heating_supplemental_load_gas_j)
+    register_value(runner, 'com_report_hvac_vrf_total_heating_supplemental_electric_j', vrf_total_heating_supplemental_electric_j)
+    register_value(runner, 'com_report_hvac_vrf_total_heating_supplemental_gas_j', vrf_total_heating_supplemental_gas_j)
 
     # Cooling tower water use
     cooling_towers = model.getCoolingTowerSingleSpeeds.map { |c| c }
@@ -2213,7 +2263,7 @@ class ComStockSensitivityReports < OpenStudio::Measure::ReportingMeasure
       water_use_m3 = sql_get_report_variable_data_double(runner, sql, cooling_tower, 'Cooling Tower Make Up Water Volume')
       cooling_tower_total_water_use_m3 += water_use_m3
     end
-    runner.registerValue('com_report_hvac_cooling_tower_water_use_m3', cooling_tower_total_water_use_m3)
+    register_value(runner, 'com_report_hvac_cooling_tower_water_use_m3', cooling_tower_total_water_use_m3)
 
     # Design and annual average chiller efficiency
     chiller_total_load_j = 0.0
@@ -2294,24 +2344,24 @@ class ComStockSensitivityReports < OpenStudio::Measure::ReportingMeasure
       chiller_load_weighted_iplv_eer += chiller_load_j * chiller_iplv_eer
     end
     average_chiller_cop = chiller_total_load_j > 0.0 ? chiller_load_weighted_cop / chiller_total_load_j : 0.0
-    runner.registerValue('com_report_hvac_average_chiller_cop', average_chiller_cop)
+    register_value(runner, 'com_report_hvac_average_chiller_cop', average_chiller_cop)
     design_chiller_cop = chiller_total_load_j > 0.0 ? chiller_load_weighted_design_cop / chiller_total_load_j : 0.0
-    runner.registerValue('com_report_hvac_design_chiller_cop', design_chiller_cop)
+    register_value(runner, 'com_report_hvac_design_chiller_cop', design_chiller_cop)
     chiller_total_capacity_tons = OpenStudio.convert(chiller_total_capacity_w, 'W', 'ton').get
-    runner.registerValue('com_report_hvac_chiller_capacity_tons', chiller_total_capacity_tons)
-    runner.registerValue('com_report_hvac_count_chillers_0_to_75_tons', chiller_count_0_to_75_tons)
-    runner.registerValue('com_report_hvac_count_chillers_75_to_150_tons', chiller_count_75_to_150_tons)
-    runner.registerValue('com_report_hvac_count_chillers_150_to_300_tons', chiller_count_150_to_300_tons)
-    runner.registerValue('com_report_hvac_count_chillers_300_to_600_tons', chiller_count_300_to_600_tons)
-    runner.registerValue('com_report_hvac_count_chillers_600_plus_tons', chiller_count_600_plus_tons)
+    register_value(runner, 'com_report_hvac_chiller_capacity_tons', chiller_total_capacity_tons)
+    register_value(runner, 'com_report_hvac_count_chillers_0_to_75_tons', chiller_count_0_to_75_tons)
+    register_value(runner, 'com_report_hvac_count_chillers_75_to_150_tons', chiller_count_75_to_150_tons)
+    register_value(runner, 'com_report_hvac_count_chillers_150_to_300_tons', chiller_count_150_to_300_tons)
+    register_value(runner, 'com_report_hvac_count_chillers_300_to_600_tons', chiller_count_300_to_600_tons)
+    register_value(runner, 'com_report_hvac_count_chillers_600_plus_tons', chiller_count_600_plus_tons)
     chiller_acc_capacity_fraction = chiller_total_capacity_w > 0.0 ? chiller_acc_capacity_fraction_weighted_sum / chiller_total_capacity_w : 0.0
     chiller_wcc_capacity_fraction = chiller_total_capacity_w > 0.0 ? chiller_wcc_capacity_fraction_weighted_sum / chiller_total_capacity_w : 0.0
     chiller_ecc_capacity_fraction = chiller_total_capacity_w > 0.0 ? chiller_ecc_capacity_fraction_weighted_sum / chiller_total_capacity_w : 0.0
-    runner.registerValue('com_report_hvac_chiller_acc_capacity_fraction', chiller_acc_capacity_fraction)
-    runner.registerValue('com_report_hvac_chiller_wcc_capacity_fraction', chiller_wcc_capacity_fraction)
-    runner.registerValue('com_report_hvac_chiller_ecc_capacity_fraction', chiller_ecc_capacity_fraction)
+    register_value(runner, 'com_report_hvac_chiller_acc_capacity_fraction', chiller_acc_capacity_fraction)
+    register_value(runner, 'com_report_hvac_chiller_wcc_capacity_fraction', chiller_wcc_capacity_fraction)
+    register_value(runner, 'com_report_hvac_chiller_ecc_capacity_fraction', chiller_ecc_capacity_fraction)
     chiller_iplv_eer = chiller_total_load_j > 0.0 ? chiller_load_weighted_iplv_eer / chiller_total_load_j : 0.0
-    runner.registerValue('com_report_hvac_chiller_iplv_eer', chiller_iplv_eer)
+    register_value(runner, 'com_report_hvac_chiller_iplv_eer', chiller_iplv_eer)
 
     # water to air heat pump cooling capacity, load, and efficiencies
     wa_hp_cooling_total_electric_j = 0.0
@@ -2347,15 +2397,15 @@ class ComStockSensitivityReports < OpenStudio::Measure::ReportingMeasure
       wa_hp_cooling_load_weighted_cop += coil_cooling_energy_j * coil_annual_cop
       wa_hp_cooling_load_weighted_design_cop += coil_cooling_energy_j * coil_design_cop
     end
-    runner.registerValue('com_report_hvac_water_air_heat_pump_cooling_total_capacity_w', wa_hp_cooling_total_capacity_w)
+    register_value(runner, 'com_report_hvac_water_air_heat_pump_cooling_total_capacity_w', wa_hp_cooling_total_capacity_w)
     average_water_air_hp_cooling_cop = wa_hp_cooling_total_load_j > 0.0 ? wa_hp_cooling_load_weighted_cop / wa_hp_cooling_total_load_j : 0.0
-    runner.registerValue('com_report_hvac_water_air_heat_pump_cooling_average_cop', average_water_air_hp_cooling_cop)
+    register_value(runner, 'com_report_hvac_water_air_heat_pump_cooling_average_cop', average_water_air_hp_cooling_cop)
     design_water_air_hp_cooling_cop = wa_hp_cooling_total_load_j > 0.0 ? wa_hp_cooling_load_weighted_design_cop / wa_hp_cooling_total_load_j : 0.0
-    runner.registerValue('com_report_hvac_water_air_heat_pump_cooling_design_cop', design_water_air_hp_cooling_cop)
+    register_value(runner, 'com_report_hvac_water_air_heat_pump_cooling_design_cop', design_water_air_hp_cooling_cop)
 
     # report out water to air heat pump cooling load and electricity
-    runner.registerValue('com_report_hvac_water_air_heat_pump_cooling_total_electric_j', wa_hp_cooling_total_electric_j)
-    runner.registerValue('com_report_hvac_water_air_heat_pump_cooling_total_load_j', wa_hp_cooling_total_load_j)
+    register_value(runner, 'com_report_hvac_water_air_heat_pump_cooling_total_electric_j', wa_hp_cooling_total_electric_j)
+    register_value(runner, 'com_report_hvac_water_air_heat_pump_cooling_total_load_j', wa_hp_cooling_total_load_j)
 
     # water to air heat pump heating capacity, load, and efficiencies
     wa_hp_heating_total_electric_j = 0.0
@@ -2391,15 +2441,15 @@ class ComStockSensitivityReports < OpenStudio::Measure::ReportingMeasure
       wa_hp_heating_load_weighted_cop += coil_heating_energy_j * coil_annual_cop
       wa_hp_heating_load_weighted_design_cop += coil_heating_energy_j * coil_design_cop
     end
-    runner.registerValue('com_report_hvac_water_air_heat_pump_heating_total_capacity_w', wa_hp_heating_total_capacity_w)
+    register_value(runner, 'com_report_hvac_water_air_heat_pump_heating_total_capacity_w', wa_hp_heating_total_capacity_w)
     average_water_air_hp_heating_cop = wa_hp_heating_total_load_j > 0.0 ? wa_hp_heating_load_weighted_cop / wa_hp_heating_total_load_j : 0.0
-    runner.registerValue('com_report_hvac_water_air_heat_pump_heating_average_cop', average_water_air_hp_heating_cop)
+    register_value(runner, 'com_report_hvac_water_air_heat_pump_heating_average_cop', average_water_air_hp_heating_cop)
     design_water_air_hp_heating_cop = wa_hp_heating_total_load_j > 0.0 ? wa_hp_heating_load_weighted_design_cop / wa_hp_heating_total_load_j : 0.0
-    runner.registerValue('com_report_hvac_water_air_heat_pump_heating_design_cop', design_water_air_hp_heating_cop)
+    register_value(runner, 'com_report_hvac_water_air_heat_pump_heating_design_cop', design_water_air_hp_heating_cop)
 
     # report out water to air heat pump heating load and electricity
-    runner.registerValue('com_report_hvac_water_air_heat_pump_heating_total_electric_j', wa_hp_heating_total_electric_j)
-    runner.registerValue('com_report_hvac_water_air_heat_pump_heating_total_load_j', wa_hp_heating_total_load_j)
+    register_value(runner, 'com_report_hvac_water_air_heat_pump_heating_total_electric_j', wa_hp_heating_total_electric_j)
+    register_value(runner, 'com_report_hvac_water_air_heat_pump_heating_total_load_j', wa_hp_heating_total_load_j)
 
     # DX cooling coils capacity, load, and efficiencies
     dx_cooling_total_electric_j = 0.0
@@ -2515,45 +2565,45 @@ class ComStockSensitivityReports < OpenStudio::Measure::ReportingMeasure
       runner.registerInfo("Cooling coil '#{coil.name}' has design capacity #{capacity_w.round(2)} W, design cop #{coil_design_cop.round(2)}, and annual weighted cop #{coil_annual_cop.round(2)}.")
     end
     average_dx_cooling_cop = dx_cooling_total_load_j > 0.0 ? dx_cooling_load_weighted_cop / dx_cooling_total_load_j : 0.0
-    runner.registerValue('com_report_hvac_dx_cooling_average_cop', average_dx_cooling_cop)
+    register_value(runner, 'com_report_hvac_dx_cooling_average_cop', average_dx_cooling_cop)
     design_dx_cooling_cop = dx_cooling_total_load_j > 0.0 ? dx_cooling_load_weighted_design_cop / dx_cooling_total_load_j : 0.0
-    runner.registerValue('com_report_hvac_dx_cooling_design_cop', design_dx_cooling_cop)
+    register_value(runner, 'com_report_hvac_dx_cooling_design_cop', design_dx_cooling_cop)
 
     # report out DX cooling load and electricity
-    runner.registerValue('com_report_hvac_dx_cooling_total_electric_j', dx_cooling_total_electric_j)
-    runner.registerValue('com_report_hvac_dx_cooling_total_load_j', dx_cooling_total_load_j)
+    register_value(runner, 'com_report_hvac_dx_cooling_total_electric_j', dx_cooling_total_electric_j)
+    register_value(runner, 'com_report_hvac_dx_cooling_total_load_j', dx_cooling_total_load_j)
 
     # report out DX cooling SEER2s, EER2s, IEERs at each size category
     dx_cooling_design_seer_0_to_30_kbtuh = dx_cooling_0_to_30_kbtuh_total_load_j > 0.0 ? dx_cooling_load_weighted_design_seer_0_to_30_kbtuh / dx_cooling_0_to_30_kbtuh_total_load_j : 0
-    runner.registerValue('com_report_hvac_dx_cooling_design_seer_2_0_to_30_kbtuh', dx_cooling_design_seer_0_to_30_kbtuh)
+    register_value(runner, 'com_report_hvac_dx_cooling_design_seer_2_0_to_30_kbtuh', dx_cooling_design_seer_0_to_30_kbtuh)
     dx_cooling_design_seer_30_to_65_kbtuh = dx_cooling_30_to_65_kbtuh_total_load_j > 0.0 ? dx_cooling_load_weighted_design_seer_30_to_65_kbtuh / dx_cooling_30_to_65_kbtuh_total_load_j : 0
-    runner.registerValue('com_report_hvac_dx_cooling_design_seer_2_30_to_65_kbtuh', dx_cooling_design_seer_30_to_65_kbtuh)
+    register_value(runner, 'com_report_hvac_dx_cooling_design_seer_2_30_to_65_kbtuh', dx_cooling_design_seer_30_to_65_kbtuh)
     dx_cooling_design_eer_65_to_135_kbtuh = dx_cooling_65_to_135_kbtuh_total_load_j > 0.0 ? dx_cooling_load_weighted_design_eer_65_to_135_kbtuh / dx_cooling_65_to_135_kbtuh_total_load_j : 0
-    runner.registerValue('com_report_hvac_dx_cooling_design_eer_2_65_to_135_kbtuh', dx_cooling_design_eer_65_to_135_kbtuh)
+    register_value(runner, 'com_report_hvac_dx_cooling_design_eer_2_65_to_135_kbtuh', dx_cooling_design_eer_65_to_135_kbtuh)
     dx_cooling_design_ieer_65_to_135_kbtuh = dx_cooling_65_to_135_kbtuh_total_load_j > 0.0 ? dx_cooling_load_weighted_design_ieer_65_to_135_kbtuh / dx_cooling_65_to_135_kbtuh_total_load_j : 0
-    runner.registerValue('com_report_hvac_dx_cooling_design_ieer_65_to_135_kbtuh', dx_cooling_design_ieer_65_to_135_kbtuh)
+    register_value(runner, 'com_report_hvac_dx_cooling_design_ieer_65_to_135_kbtuh', dx_cooling_design_ieer_65_to_135_kbtuh)
     dx_cooling_design_eer_135_to_240_kbtuh = dx_cooling_135_to_240_kbtuh_total_load_j > 0.0 ? dx_cooling_load_weighted_design_eer_135_to_240_kbtuh / dx_cooling_135_to_240_kbtuh_total_load_j : 0
-    runner.registerValue('com_report_hvac_dx_cooling_design_eer_2_135_to_240_kbtuh', dx_cooling_design_eer_135_to_240_kbtuh)
+    register_value(runner, 'com_report_hvac_dx_cooling_design_eer_2_135_to_240_kbtuh', dx_cooling_design_eer_135_to_240_kbtuh)
     dx_cooling_design_ieer_135_to_240_kbtuh = dx_cooling_135_to_240_kbtuh_total_load_j > 0.0 ? dx_cooling_load_weighted_design_ieer_135_to_240_kbtuh / dx_cooling_135_to_240_kbtuh_total_load_j : 0
-    runner.registerValue('com_report_hvac_dx_cooling_design_ieer_135_to_240_kbtuh', dx_cooling_design_ieer_135_to_240_kbtuh)
+    register_value(runner, 'com_report_hvac_dx_cooling_design_ieer_135_to_240_kbtuh', dx_cooling_design_ieer_135_to_240_kbtuh)
     dx_cooling_design_eer_240_to_760_kbtuh = dx_cooling_240_to_760_kbtuh_total_load_j > 0.0 ? dx_cooling_load_weighted_design_eer_240_to_760_kbtuh / dx_cooling_240_to_760_kbtuh_total_load_j : 0
-    runner.registerValue('com_report_hvac_dx_cooling_design_eer_2_240_to_760_kbtuh', dx_cooling_design_eer_240_to_760_kbtuh)
+    register_value(runner, 'com_report_hvac_dx_cooling_design_eer_2_240_to_760_kbtuh', dx_cooling_design_eer_240_to_760_kbtuh)
     dx_cooling_design_ieer_240_to_760_kbtuh = dx_cooling_240_to_760_kbtuh_total_load_j > 0.0 ? dx_cooling_load_weighted_design_ieer_240_to_760_kbtuh / dx_cooling_240_to_760_kbtuh_total_load_j : 0
-    runner.registerValue('com_report_hvac_dx_cooling_design_ieer_240_to_760_kbtuh', dx_cooling_design_ieer_240_to_760_kbtuh)
+    register_value(runner, 'com_report_hvac_dx_cooling_design_ieer_240_to_760_kbtuh', dx_cooling_design_ieer_240_to_760_kbtuh)
     dx_cooling_design_eer_760_plus_kbtuh = dx_cooling_760_plus_kbtuh_total_load_j > 0.0 ? dx_cooling_load_weighted_design_eer_760_plus_kbtuh / dx_cooling_760_plus_kbtuh_total_load_j : 0
-    runner.registerValue('com_report_hvac_dx_cooling_design_eer_2_760_plus_kbtuh', dx_cooling_design_eer_760_plus_kbtuh)
+    register_value(runner, 'com_report_hvac_dx_cooling_design_eer_2_760_plus_kbtuh', dx_cooling_design_eer_760_plus_kbtuh)
     dx_cooling_design_ieer_760_plus_kbtuh = dx_cooling_760_plus_kbtuh_total_load_j > 0.0 ? dx_cooling_load_weighted_design_ieer_760_plus_kbtuh / dx_cooling_760_plus_kbtuh_total_load_j : 0
-    runner.registerValue('com_report_hvac_dx_cooling_design_ieer_760_plus_kbtuh', dx_cooling_design_ieer_760_plus_kbtuh)
+    register_value(runner, 'com_report_hvac_dx_cooling_design_ieer_760_plus_kbtuh', dx_cooling_design_ieer_760_plus_kbtuh)
 
     # report counts
     dx_cooling_total_capacity_tons = OpenStudio.convert(dx_cooling_total_capacity_w, 'W', 'ton').get
-    runner.registerValue('com_report_hvac_dx_cooling_capacity_tons', dx_cooling_total_capacity_tons)
-    runner.registerValue('com_report_hvac_count_dx_cooling_0_to_30_kbtuh', dx_cooling_count_0_to_30_kbtuh)
-    runner.registerValue('com_report_hvac_count_dx_cooling_30_to_65_kbtuh', dx_cooling_count_30_to_65_kbtuh)
-    runner.registerValue('com_report_hvac_count_dx_cooling_65_to_135_kbtuh', dx_cooling_count_65_to_135_kbtuh)
-    runner.registerValue('com_report_hvac_count_dx_cooling_135_to_240_kbtuh', dx_cooling_count_135_to_240_kbtuh)
-    runner.registerValue('com_report_hvac_count_dx_cooling_240_to_760_kbtuh', dx_cooling_count_240_to_760_kbtuh)
-    runner.registerValue('com_report_hvac_count_dx_cooling_760_plus_kbtuh', dx_cooling_count_760_plus_kbtuh)
+    register_value(runner, 'com_report_hvac_dx_cooling_capacity_tons', dx_cooling_total_capacity_tons)
+    register_value(runner, 'com_report_hvac_count_dx_cooling_0_to_30_kbtuh', dx_cooling_count_0_to_30_kbtuh)
+    register_value(runner, 'com_report_hvac_count_dx_cooling_30_to_65_kbtuh', dx_cooling_count_30_to_65_kbtuh)
+    register_value(runner, 'com_report_hvac_count_dx_cooling_65_to_135_kbtuh', dx_cooling_count_65_to_135_kbtuh)
+    register_value(runner, 'com_report_hvac_count_dx_cooling_135_to_240_kbtuh', dx_cooling_count_135_to_240_kbtuh)
+    register_value(runner, 'com_report_hvac_count_dx_cooling_240_to_760_kbtuh', dx_cooling_count_240_to_760_kbtuh)
+    register_value(runner, 'com_report_hvac_count_dx_cooling_760_plus_kbtuh', dx_cooling_count_760_plus_kbtuh)
 
     # DX heating coil capacity, load, and efficiences, including supplemental coils
     dx_heating_total_load_j = 0.0
@@ -2789,107 +2839,107 @@ class ComStockSensitivityReports < OpenStudio::Measure::ReportingMeasure
     end
     # report out DX heating COPs
     average_dx_heating_total_cop = dx_heating_total_load_j > 0.0 ? dx_heating_load_weighted_total_cop / dx_heating_total_load_j : 0.0
-    runner.registerValue('com_report_hvac_dx_heating_average_total_cop', average_dx_heating_total_cop)
+    register_value(runner, 'com_report_hvac_dx_heating_average_total_cop', average_dx_heating_total_cop)
     average_dx_heating_cop = dx_heating_total_dx_load_j > 0.0 ? dx_heating_load_weighted_cop / dx_heating_total_dx_load_j : 0.0
-    runner.registerValue('com_report_hvac_dx_heating_average_cop', average_dx_heating_cop)
+    register_value(runner, 'com_report_hvac_dx_heating_average_cop', average_dx_heating_cop)
     dx_heating_design_cop = dx_heating_total_dx_load_j > 0.0 ? dx_heating_load_weighted_design_cop / dx_heating_total_dx_load_j : 0.0
-    runner.registerValue('com_report_hvac_dx_heating_design_cop', dx_heating_design_cop)
+    register_value(runner, 'com_report_hvac_dx_heating_design_cop', dx_heating_design_cop)
     dx_heating_design_cop_17F = dx_heating_total_dx_load_j > 0.0 ? dx_heating_load_weighted_design_cop_17F / dx_heating_total_dx_load_j : 0.0
-    runner.registerValue('com_report_hvac_dx_heating_design_cop_17f', dx_heating_design_cop_17F)
+    register_value(runner, 'com_report_hvac_dx_heating_design_cop_17f', dx_heating_design_cop_17F)
     dx_heating_design_cop_5F = dx_heating_total_dx_load_j > 0.0 ? dx_heating_load_weighted_design_cop_5F / dx_heating_total_dx_load_j : 0.0
-    runner.registerValue('com_report_hvac_dx_heating_design_cop_5f', dx_heating_design_cop_5F)
+    register_value(runner, 'com_report_hvac_dx_heating_design_cop_5f', dx_heating_design_cop_5F)
     dx_heating_design_cop_0F = dx_heating_total_dx_load_j > 0.0 ? dx_heating_load_weighted_design_cop_0F / dx_heating_total_dx_load_j : 0.0
-    runner.registerValue('com_report_hvac_dx_heating_design_cop_0f', dx_heating_design_cop_0F)
+    register_value(runner, 'com_report_hvac_dx_heating_design_cop_0f', dx_heating_design_cop_0F)
 
     # report out DX heating HSPF2s and COPs at each size category
     dx_heating_design_hspf_0_to_30_kbtuh = dx_heating_0_to_30_kbtuh_total_load_j > 0.0 ? dx_heating_load_weighted_design_hspf_0_to_30_kbtuh / dx_heating_0_to_30_kbtuh_total_load_j : 0
-    runner.registerValue('com_report_hvac_dx_heating_design_hspf_2_0_to_30_kbtuh', dx_heating_design_hspf_0_to_30_kbtuh)
+    register_value(runner, 'com_report_hvac_dx_heating_design_hspf_2_0_to_30_kbtuh', dx_heating_design_hspf_0_to_30_kbtuh)
     dx_heating_design_hspf_30_to_65_kbtuh = dx_heating_30_to_65_kbtuh_total_load_j > 0.0 ? dx_heating_load_weighted_design_hspf_30_to_65_kbtuh / dx_heating_30_to_65_kbtuh_total_load_j : 0
-    runner.registerValue('com_report_hvac_dx_heating_design_hspf_2_30_to_65_kbtuh', dx_heating_design_hspf_30_to_65_kbtuh)
+    register_value(runner, 'com_report_hvac_dx_heating_design_hspf_2_30_to_65_kbtuh', dx_heating_design_hspf_30_to_65_kbtuh)
     dx_heating_design_cop_65_to_135_kbtuh = dx_heating_65_to_135_kbtuh_total_load_j > 0.0 ? dx_heating_load_weighted_design_cop_65_to_135_kbtuh / dx_heating_65_to_135_kbtuh_total_load_j : 0
-    runner.registerValue('com_report_hvac_dx_heating_design_cop_65_to_135_kbtuh', dx_heating_design_cop_65_to_135_kbtuh)
+    register_value(runner, 'com_report_hvac_dx_heating_design_cop_65_to_135_kbtuh', dx_heating_design_cop_65_to_135_kbtuh)
     dx_heating_design_cop_135_to_240_kbtuh = dx_heating_135_to_240_kbtuh_total_load_j > 0.0 ? dx_heating_load_weighted_design_cop_135_to_240_kbtuh / dx_heating_135_to_240_kbtuh_total_load_j : 0
-    runner.registerValue('com_report_hvac_dx_heating_design_cop_135_to_240_kbtuh', dx_heating_design_cop_135_to_240_kbtuh)
+    register_value(runner, 'com_report_hvac_dx_heating_design_cop_135_to_240_kbtuh', dx_heating_design_cop_135_to_240_kbtuh)
     dx_heating_design_cop_240_plus_kbtuh = dx_heating_240_plus_kbtuh_total_load_j > 0.0 ? dx_heating_load_weighted_design_cop_240_plus_kbtuh / dx_heating_240_plus_kbtuh_total_load_j : 0
-    runner.registerValue('com_report_hvac_dx_heating_design_cop_240_plus_kbtuh', dx_heating_design_cop_240_plus_kbtuh)
+    register_value(runner, 'com_report_hvac_dx_heating_design_cop_240_plus_kbtuh', dx_heating_design_cop_240_plus_kbtuh)
 
     # report out minimum operating temperatures
     weighted_min_temp_c = dx_heating_total_capacity_w > 0.0 ? dx_heating_capacity_weighted_min_temp_w_c / dx_heating_total_capacity_w : 0.0
     # weighted_min_temp_c = OpenStudio.convert(weighted_min_temp_k, 'K', 'C').get
-    runner.registerValue('com_report_hvac_dx_heating_average_minimum_operating_temperature_c', weighted_min_temp_c)
+    register_value(runner, 'com_report_hvac_dx_heating_average_minimum_operating_temperature_c', weighted_min_temp_c)
 
     # report out DX heating capacities
     dx_heating_total_capacity_kbtuh = OpenStudio.convert(dx_heating_total_capacity_w, 'W', 'kBtu/h').get
-    runner.registerValue('com_report_hvac_dx_heating_capacity_kbtuh', dx_heating_total_capacity_kbtuh)
+    register_value(runner, 'com_report_hvac_dx_heating_capacity_kbtuh', dx_heating_total_capacity_kbtuh)
     dx_heating_total_capacity_17F_kbtuh = OpenStudio.convert(dx_heating_total_capacity_17F_w, 'W', 'kBtu/h').get
-    runner.registerValue('com_report_hvac_dx_heating_capacity_17f_kbtuh', dx_heating_total_capacity_17F_kbtuh)
+    register_value(runner, 'com_report_hvac_dx_heating_capacity_17f_kbtuh', dx_heating_total_capacity_17F_kbtuh)
     dx_heating_total_capacity_5F_kbtuh = OpenStudio.convert(dx_heating_total_capacity_5F_w, 'W', 'kBtu/h').get
-    runner.registerValue('com_report_hvac_dx_heating_capacity_5f_kbtuh', dx_heating_total_capacity_5F_kbtuh)
+    register_value(runner, 'com_report_hvac_dx_heating_capacity_5f_kbtuh', dx_heating_total_capacity_5F_kbtuh)
     dx_heating_total_capacity_0F_kbtuh = OpenStudio.convert(dx_heating_total_capacity_0F_w, 'W', 'kBtu/h').get
-    runner.registerValue('com_report_hvac_dx_heating_capacity_0f_kbtuh', dx_heating_total_capacity_0F_kbtuh)
-    runner.registerValue('com_report_hvac_count_dx_heating_0_to_30_kbtuh', dx_heating_count_0_to_30_kbtuh)
-    runner.registerValue('com_report_hvac_count_dx_heating_30_to_65_kbtuh', dx_heating_count_30_to_65_kbtuh)
-    runner.registerValue('com_report_hvac_count_dx_heating_65_to_135_kbtuh', dx_heating_count_65_to_135_kbtuh)
-    runner.registerValue('com_report_hvac_count_dx_heating_135_to_240_kbtuh', dx_heating_count_135_to_240_kbtuh)
-    runner.registerValue('com_report_hvac_count_dx_heating_240_plus_kbtuh', dx_heating_count_240_plus_kbtuh)
+    register_value(runner, 'com_report_hvac_dx_heating_capacity_0f_kbtuh', dx_heating_total_capacity_0F_kbtuh)
+    register_value(runner, 'com_report_hvac_count_dx_heating_0_to_30_kbtuh', dx_heating_count_0_to_30_kbtuh)
+    register_value(runner, 'com_report_hvac_count_dx_heating_30_to_65_kbtuh', dx_heating_count_30_to_65_kbtuh)
+    register_value(runner, 'com_report_hvac_count_dx_heating_65_to_135_kbtuh', dx_heating_count_65_to_135_kbtuh)
+    register_value(runner, 'com_report_hvac_count_dx_heating_135_to_240_kbtuh', dx_heating_count_135_to_240_kbtuh)
+    register_value(runner, 'com_report_hvac_count_dx_heating_240_plus_kbtuh', dx_heating_count_240_plus_kbtuh)
 
     # report out crankcase heater capacities
     dx_heating_total_crankcase_capacity_kbtuh = OpenStudio.convert(dx_heating_total_crankcase_capacity_w, 'W', 'kBtu/h').get
-    runner.registerValue('com_report_hvac_dx_heating_crankcase_heater_capacity_kbtuh', dx_heating_total_crankcase_capacity_kbtuh)
+    register_value(runner, 'com_report_hvac_dx_heating_crankcase_heater_capacity_kbtuh', dx_heating_total_crankcase_capacity_kbtuh)
 
     # report out DX heating load and electric
-    runner.registerValue('com_report_hvac_dx_heating_total_dx_electric_j', dx_heating_total_dx_electric_j)
-    runner.registerValue('com_report_hvac_dx_heating_total_dx_load_j', dx_heating_total_dx_load_j)
-    runner.registerValue('com_report_hvac_dx_heating_total_load_j', dx_heating_total_load_j)
+    register_value(runner, 'com_report_hvac_dx_heating_total_dx_electric_j', dx_heating_total_dx_electric_j)
+    register_value(runner, 'com_report_hvac_dx_heating_total_dx_load_j', dx_heating_total_dx_load_j)
+    register_value(runner, 'com_report_hvac_dx_heating_total_load_j', dx_heating_total_load_j)
 
     # report out supplemental heating capacity
     dx_heating_total_supplemental_capacity_kbtuh = OpenStudio.convert(dx_heating_total_supplemental_capacity_w, 'W', 'kBtu/h').get
-    runner.registerValue('com_report_hvac_dx_heating_supplemental_capacity_kbtuh', dx_heating_total_supplemental_capacity_kbtuh)
+    register_value(runner, 'com_report_hvac_dx_heating_supplemental_capacity_kbtuh', dx_heating_total_supplemental_capacity_kbtuh)
     dx_heating_total_supplemental_capacity_electric_kbtuh = OpenStudio.convert(dx_heating_total_supplemental_capacity_electric_w, 'W', 'kBtu/h').get
-    runner.registerValue('com_report_hvac_dx_heating_supplemental_capacity_electric_kbtuh', dx_heating_total_supplemental_capacity_electric_kbtuh)
+    register_value(runner, 'com_report_hvac_dx_heating_supplemental_capacity_electric_kbtuh', dx_heating_total_supplemental_capacity_electric_kbtuh)
     dx_heating_total_supplemental_capacity_gas_kbtuh = OpenStudio.convert(dx_heating_total_supplemental_capacity_gas_w, 'W', 'kBtu/h').get
-    runner.registerValue('com_report_hvac_dx_heating_supplemental_capacity_gas_kbtuh', dx_heating_total_supplemental_capacity_gas_kbtuh)
+    register_value(runner, 'com_report_hvac_dx_heating_supplemental_capacity_gas_kbtuh', dx_heating_total_supplemental_capacity_gas_kbtuh)
 
     # report out fraction of dx heating equipment load met by supplemental equipment
     dx_heating_fraction_heating_load_supplemental = 0.0
     if dx_heating_total_supplemental_load_j > 0.0
       dx_heating_fraction_heating_load_supplemental = (dx_heating_total_supplemental_load_j / (dx_heating_total_supplemental_load_j + dx_heating_total_dx_load_j))
     end
-    runner.registerValue('com_report_hvac_dx_heating_fraction_heating_load_supplemental', dx_heating_fraction_heating_load_supplemental)
+    register_value(runner, 'com_report_hvac_dx_heating_fraction_heating_load_supplemental', dx_heating_fraction_heating_load_supplemental)
 
     # report out DX supplemental heating load and electric
-    runner.registerValue('com_report_hvac_dx_heating_total_supplemental_load_j', dx_heating_total_supplemental_load_j)
-    runner.registerValue('com_report_hvac_dx_heating_total_supplemental_load_electric_j', dx_heating_total_supplemental_load_electric_j)
-    runner.registerValue('com_report_hvac_dx_heating_total_supplemental_load_gas_j', dx_heating_total_supplemental_load_gas_j)
-    runner.registerValue('com_report_hvac_dx_heating_total_supplemental_electric_j', dx_heating_total_supplemental_electric_j)
-    runner.registerValue('com_report_hvac_dx_heating_total_supplemental_gas_j', dx_heating_total_supplemental_gas_j)
+    register_value(runner, 'com_report_hvac_dx_heating_total_supplemental_load_j', dx_heating_total_supplemental_load_j)
+    register_value(runner, 'com_report_hvac_dx_heating_total_supplemental_load_electric_j', dx_heating_total_supplemental_load_electric_j)
+    register_value(runner, 'com_report_hvac_dx_heating_total_supplemental_load_gas_j', dx_heating_total_supplemental_load_gas_j)
+    register_value(runner, 'com_report_hvac_dx_heating_total_supplemental_electric_j', dx_heating_total_supplemental_electric_j)
+    register_value(runner, 'com_report_hvac_dx_heating_total_supplemental_gas_j', dx_heating_total_supplemental_gas_j)
 
     # fraction of DX heating associated electric that is supplemental
     dx_heating_fraction_electric_supplemental = 0.0
     if dx_heating_total_supplemental_load_electric_j > 0.0
       dx_heating_fraction_electric_supplemental = dx_heating_total_supplemental_load_electric_j / (dx_heating_total_supplemental_load_electric_j + dx_heating_defrost_energy_j + dx_heating_total_dx_electric_j)
     end
-    runner.registerValue('com_report_hvac_dx_heating_fraction_electric_supplemental', dx_heating_fraction_electric_supplemental)
+    register_value(runner, 'com_report_hvac_dx_heating_fraction_electric_supplemental', dx_heating_fraction_electric_supplemental)
 
     # report out DX heating defrost energy and fraction of heating energy
     dx_heating_defrost_energy_kwh = OpenStudio.convert(dx_heating_defrost_energy_j, 'J', 'kWh').get
-    runner.registerValue('com_report_hvac_dx_heating_defrost_energy_kwh', dx_heating_defrost_energy_kwh)
+    register_value(runner, 'com_report_hvac_dx_heating_defrost_energy_kwh', dx_heating_defrost_energy_kwh)
     dx_heating_ratio_defrost_to_heating_load = 0.0
     if dx_heating_defrost_energy_j > 0.0
       dx_heating_ratio_defrost_to_heating_load = (dx_heating_defrost_energy_j / (dx_heating_total_supplemental_load_j + dx_heating_total_dx_load_j))
     end
-    runner.registerValue('com_report_hvac_dx_heating_ratio_defrost_to_heating_load', dx_heating_ratio_defrost_to_heating_load)
+    register_value(runner, 'com_report_hvac_dx_heating_ratio_defrost_to_heating_load', dx_heating_ratio_defrost_to_heating_load)
 
     # fraction of DX heating associated electric that is defrost
     dx_heating_fraction_electric_defrost = 0.0
     if dx_heating_defrost_energy_j > 0.0
       dx_heating_fraction_electric_defrost = dx_heating_defrost_energy_j / (dx_heating_total_supplemental_load_electric_j + dx_heating_defrost_energy_j + dx_heating_total_dx_electric_j)
     end
-    runner.registerValue('com_report_hvac_dx_heating_fraction_electric_defrost', dx_heating_fraction_electric_defrost)
+    register_value(runner, 'com_report_hvac_dx_heating_fraction_electric_defrost', dx_heating_fraction_electric_defrost)
 
     # report out crankcase heater energy
     dx_heating_crankcase_heater_energy_kwh = OpenStudio.convert(dx_heating_total_crankcase_electric_j, 'J', 'kWh').get
-    runner.registerValue('com_report_hvac_dx_heating_crankcase_heater_energy_kwh', dx_heating_crankcase_heater_energy_kwh)
+    register_value(runner, 'com_report_hvac_dx_heating_crankcase_heater_energy_kwh', dx_heating_crankcase_heater_energy_kwh)
 
     # cycling ratio for unitary system
     # initialize variables
@@ -3022,12 +3072,12 @@ class ComStockSensitivityReports < OpenStudio::Measure::ReportingMeasure
     com_report_unitary_sys_cycling_ratio_heating = total_capacity_w_heating > 0.0 ? cycling_ratio_heating_weighted_sum / total_capacity_w_heating : 0.0
     com_report_unitary_sys_cycling_excess_electricity_cooling_pcnt = total_capacity_w_cooling > 0.0 ? cycling_excess_electricity_used_cooling_pcnt / total_capacity_w_cooling : 0.0
     com_report_unitary_sys_cycling_excess_electricity_heating_pcnt = total_capacity_w_heating > 0.0 ? cycling_excess_electricity_used_heating_pcnt / total_capacity_w_heating : 0.0
-    runner.registerValue('com_report_unitary_sys_cycling_ratio_cooling', com_report_unitary_sys_cycling_ratio_cooling)
-    runner.registerValue('com_report_unitary_sys_cycling_ratio_heating', com_report_unitary_sys_cycling_ratio_heating)
-    runner.registerValue('com_report_unitary_sys_cycling_excess_electricity_cooling_pcnt',
-                         com_report_unitary_sys_cycling_excess_electricity_cooling_pcnt)
-    runner.registerValue('com_report_unitary_sys_cycling_excess_electricity_heating_pcnt',
-                         com_report_unitary_sys_cycling_excess_electricity_heating_pcnt)
+    register_value(runner, 'com_report_unitary_sys_cycling_ratio_cooling', com_report_unitary_sys_cycling_ratio_cooling)
+    register_value(runner, 'com_report_unitary_sys_cycling_ratio_heating', com_report_unitary_sys_cycling_ratio_heating)
+    register_value(runner, 'com_report_unitary_sys_cycling_excess_electricity_cooling_pcnt',
+                   com_report_unitary_sys_cycling_excess_electricity_cooling_pcnt)
+    register_value(runner, 'com_report_unitary_sys_cycling_excess_electricity_heating_pcnt',
+                   com_report_unitary_sys_cycling_excess_electricity_heating_pcnt)
 
     # calculate DX heating load during hybrid heating
     # sums DX heating coil energy in zone timesteps where the supplemental gas coil is also heating
@@ -3048,7 +3098,7 @@ class ComStockSensitivityReports < OpenStudio::Measure::ReportingMeasure
         com_report_hvac_dx_heating_load_during_hybrid_heating_j += dx_j if gas_heating_j[i] > 0.0
       end
     end
-    runner.registerValue('com_report_hvac_dx_heating_load_during_hybrid_heating_j', com_report_hvac_dx_heating_load_during_hybrid_heating_j)
+    register_value(runner, 'com_report_hvac_dx_heating_load_during_hybrid_heating_j', com_report_hvac_dx_heating_load_during_hybrid_heating_j)
 
     # air loop counts from upgrade_hvac_add_heat_pump_rtu, which stores them on the building because an upgrade
     # measure's own registered values don't reach the ComStock results; 0 when that measure did not change the model
@@ -3059,7 +3109,7 @@ class ComStockSensitivityReports < OpenStudio::Measure::ReportingMeasure
      'hprtu_air_loops_with_removed_stages',
      'hprtu_air_loops_with_removed_stages_min_oa'].each do |name|
       count = building_props.getFeatureAsInteger(name)
-      runner.registerValue("com_report_hvac_#{name}", count.is_initialized ? count.get : 0)
+      register_value(runner, "com_report_hvac_#{name}", count.is_initialized ? count.get : 0)
     end
 
     # Get the outdoor air temp timeseries and calculate heating and cooling degree days
@@ -3104,16 +3154,16 @@ class ComStockSensitivityReports < OpenStudio::Measure::ReportingMeasure
     else
       runner.registerWarning('Site Outdoor Air Drybulb Temperature could not be found, cannot calculate hours below x degF.')
     end
-    runner.registerValue('com_report_hours_below_minus_20_f', hours_below_minus_20_F)
-    runner.registerValue('com_report_hours_below_0_f', hours_below_0_F)
-    runner.registerValue('com_report_hours_below_5_f', hours_below_5_F)
-    runner.registerValue('com_report_hours_below_17_f', hours_below_17_F)
-    runner.registerValue('com_report_hours_below_50_f', hours_below_50_F)
-    runner.registerValue('com_report_hours_above_65_f', hours_above_65_F)
-    runner.registerValue('com_report_hdd50f', hdd50f)
-    runner.registerValue('com_report_hdd65f', hdd65f)
-    runner.registerValue('com_report_cdd50f', cdd50f)
-    runner.registerValue('com_report_cdd65f', cdd65f)
+    register_value(runner, 'com_report_hours_below_minus_20_f', hours_below_minus_20_F)
+    register_value(runner, 'com_report_hours_below_0_f', hours_below_0_F)
+    register_value(runner, 'com_report_hours_below_5_f', hours_below_5_F)
+    register_value(runner, 'com_report_hours_below_17_f', hours_below_17_F)
+    register_value(runner, 'com_report_hours_below_50_f', hours_below_50_F)
+    register_value(runner, 'com_report_hours_above_65_f', hours_above_65_F)
+    register_value(runner, 'com_report_hdd50f', hdd50f)
+    register_value(runner, 'com_report_hdd65f', hdd65f)
+    register_value(runner, 'com_report_cdd50f', cdd50f)
+    register_value(runner, 'com_report_cdd65f', cdd65f)
 
     # Boiler capacity, load, and efficiencies
     boiler_total_load_j = 0.0
@@ -3185,21 +3235,21 @@ class ComStockSensitivityReports < OpenStudio::Measure::ReportingMeasure
       end
     end
     average_boiler_capacity_weighted_design_efficiency = boiler_total_capacity_w > 0.0 ? boiler_capacity_weighted_design_efficiency / boiler_total_capacity_w : 0.0
-    runner.registerValue('com_report_hvac_boiler_capacity_weighted_design_efficiency', average_boiler_capacity_weighted_design_efficiency)
+    register_value(runner, 'com_report_hvac_boiler_capacity_weighted_design_efficiency', average_boiler_capacity_weighted_design_efficiency)
     average_boiler_load_weighted_design_efficiency = boiler_total_load_j > 0.0 ? boiler_load_weighted_design_efficiency / boiler_total_load_j : 0.0
-    runner.registerValue('com_report_hvac_boiler_load_weighted_design_efficiency', average_boiler_load_weighted_design_efficiency)
+    register_value(runner, 'com_report_hvac_boiler_load_weighted_design_efficiency', average_boiler_load_weighted_design_efficiency)
     average_boiler_efficiency = boiler_total_load_j > 0.0 ? boiler_load_weighted_efficiency / boiler_total_load_j : 0.0
-    runner.registerValue('com_report_hvac_boiler_average_efficiency', average_boiler_efficiency)
-    runner.registerValue('com_report_hvac_boiler_total_load_j', boiler_total_load_j)
-    runner.registerValue('com_report_hvac_boiler_total_electric_j', boiler_total_electric_j)
-    runner.registerValue('com_report_hvac_boiler_total_gas_j', boiler_total_gas_j)
-    runner.registerValue('com_report_hvac_boiler_total_other_fuel_j', boiler_total_other_fuel_j)
+    register_value(runner, 'com_report_hvac_boiler_average_efficiency', average_boiler_efficiency)
+    register_value(runner, 'com_report_hvac_boiler_total_load_j', boiler_total_load_j)
+    register_value(runner, 'com_report_hvac_boiler_total_electric_j', boiler_total_electric_j)
+    register_value(runner, 'com_report_hvac_boiler_total_gas_j', boiler_total_gas_j)
+    register_value(runner, 'com_report_hvac_boiler_total_other_fuel_j', boiler_total_other_fuel_j)
     boiler_total_capacity_kbtuh = OpenStudio.convert(boiler_total_capacity_w, 'W', 'kBtu/h').get
-    runner.registerValue('com_report_hvac_boiler_capacity_kbtuh', boiler_total_capacity_kbtuh)
-    runner.registerValue('com_report_hvac_count_boilers', boiler_count)
-    runner.registerValue('com_report_hvac_count_boilers_0_to_300_kbtuh', boiler_count_0_to_300_kbtuh)
-    runner.registerValue('com_report_hvac_count_boilers_300_to_2500_kbtuh', boiler_count_300_to_2500_kbtuh)
-    runner.registerValue('com_report_hvac_count_boilers_2500_plus_kbtuh', boiler_count_2500_plus_kbtuh)
+    register_value(runner, 'com_report_hvac_boiler_capacity_kbtuh', boiler_total_capacity_kbtuh)
+    register_value(runner, 'com_report_hvac_count_boilers', boiler_count)
+    register_value(runner, 'com_report_hvac_count_boilers_0_to_300_kbtuh', boiler_count_0_to_300_kbtuh)
+    register_value(runner, 'com_report_hvac_count_boilers_300_to_2500_kbtuh', boiler_count_300_to_2500_kbtuh)
+    register_value(runner, 'com_report_hvac_count_boilers_2500_plus_kbtuh', boiler_count_2500_plus_kbtuh)
 
     # Heat pump cooling capacity, load, and efficiencies
     heat_pump_cooling_total_load_j = 0.0
@@ -3247,18 +3297,18 @@ class ComStockSensitivityReports < OpenStudio::Measure::ReportingMeasure
       heat_pump_cooling_count += 1
     end
     average_heat_pump_cooling_capacity_weighted_design_cop = heat_pump_cooling_total_capacity_w > 0.0 ? heat_pump_cooling_capacity_weighted_design_cop / heat_pump_cooling_total_capacity_w : 0.0
-    runner.registerValue('com_report_hvac_water_water_heat_pump_cooling_capacity_weighted_design_cop', average_heat_pump_cooling_capacity_weighted_design_cop)
+    register_value(runner, 'com_report_hvac_water_water_heat_pump_cooling_capacity_weighted_design_cop', average_heat_pump_cooling_capacity_weighted_design_cop)
     average_heat_pump_cooling_load_weighted_design_cop = heat_pump_cooling_total_load_j > 0.0 ? heat_pump_cooling_load_weighted_design_cop / heat_pump_cooling_total_load_j : 0.0
-    runner.registerValue('com_report_hvac_water_water_heat_pump_cooling_load_weighted_design_cop', average_heat_pump_cooling_load_weighted_design_cop)
+    register_value(runner, 'com_report_hvac_water_water_heat_pump_cooling_load_weighted_design_cop', average_heat_pump_cooling_load_weighted_design_cop)
     average_heat_pump_cooling_cop = heat_pump_cooling_total_load_j > 0.0 ? heat_pump_cooling_load_weighted_cop / heat_pump_cooling_total_load_j : 0.0
-    runner.registerValue('com_report_hvac_water_water_heat_pump_cooling_average_cop', average_heat_pump_cooling_cop)
-    runner.registerValue('com_report_hvac_water_water_heat_pump_cooling_total_load_j', heat_pump_cooling_total_load_j)
-    runner.registerValue('com_report_hvac_water_water_heat_pump_cooling_total_electric_j', heat_pump_cooling_total_electric_j)
+    register_value(runner, 'com_report_hvac_water_water_heat_pump_cooling_average_cop', average_heat_pump_cooling_cop)
+    register_value(runner, 'com_report_hvac_water_water_heat_pump_cooling_total_load_j', heat_pump_cooling_total_load_j)
+    register_value(runner, 'com_report_hvac_water_water_heat_pump_cooling_total_electric_j', heat_pump_cooling_total_electric_j)
     heat_pump_cooling_total_capacity_kbtuh = OpenStudio.convert(heat_pump_cooling_total_capacity_w, 'W', 'kBtu/h').get
-    runner.registerValue('com_report_hvac_water_water_heat_pump_cooling_capacity_kbtuh', heat_pump_cooling_total_capacity_kbtuh)
-    runner.registerValue('com_report_hvac_count_water_water_heat_pumps_cooling', heat_pump_cooling_count)
+    register_value(runner, 'com_report_hvac_water_water_heat_pump_cooling_capacity_kbtuh', heat_pump_cooling_total_capacity_kbtuh)
+    register_value(runner, 'com_report_hvac_count_water_water_heat_pumps_cooling', heat_pump_cooling_count)
     average_heat_pump_cooling_load_weighted_source_inlet_temperature_c = heat_pump_cooling_total_load_j > 0.0 ? heat_pump_cooling_load_weighted_source_inlet_temperature_c / heat_pump_cooling_total_load_j : -999
-    runner.registerValue('com_report_hvac_water_water_heat_pump_cooling_load_weighted_source_inlet_temperature_c', average_heat_pump_cooling_load_weighted_source_inlet_temperature_c)
+    register_value(runner, 'com_report_hvac_water_water_heat_pump_cooling_load_weighted_source_inlet_temperature_c', average_heat_pump_cooling_load_weighted_source_inlet_temperature_c)
 
     # Heat pump heating capacity, load, and efficiencies
     heat_pump_heating_total_load_j = 0.0
@@ -3317,21 +3367,21 @@ class ComStockSensitivityReports < OpenStudio::Measure::ReportingMeasure
       end
     end
     average_heat_pump_heating_capacity_weighted_design_cop = heat_pump_heating_total_capacity_w > 0.0 ? heat_pump_heating_capacity_weighted_design_cop / heat_pump_heating_total_capacity_w : 0.0
-    runner.registerValue('com_report_hvac_water_water_heat_pump_heating_capacity_weighted_design_cop', average_heat_pump_heating_capacity_weighted_design_cop)
+    register_value(runner, 'com_report_hvac_water_water_heat_pump_heating_capacity_weighted_design_cop', average_heat_pump_heating_capacity_weighted_design_cop)
     average_heat_pump_heating_load_weighted_design_cop = heat_pump_heating_total_load_j > 0.0 ? heat_pump_heating_load_weighted_design_cop / heat_pump_heating_total_load_j : 0.0
-    runner.registerValue('com_report_hvac_water_water_heat_pump_heating_load_weighted_design_cop', average_heat_pump_heating_load_weighted_design_cop)
+    register_value(runner, 'com_report_hvac_water_water_heat_pump_heating_load_weighted_design_cop', average_heat_pump_heating_load_weighted_design_cop)
     average_heat_pump_cop = heat_pump_heating_total_load_j > 0.0 ? heat_pump_heating_load_weighted_cop / heat_pump_heating_total_load_j : 0.0
-    runner.registerValue('com_report_hvac_water_water_heat_pump_heating_average_cop', average_heat_pump_cop)
-    runner.registerValue('com_report_hvac_water_water_heat_pump_heating_total_load_j', heat_pump_heating_total_load_j)
-    runner.registerValue('com_report_hvac_water_water_heat_pump_heating_total_electric_j', heat_pump_heating_total_electric_j)
+    register_value(runner, 'com_report_hvac_water_water_heat_pump_heating_average_cop', average_heat_pump_cop)
+    register_value(runner, 'com_report_hvac_water_water_heat_pump_heating_total_load_j', heat_pump_heating_total_load_j)
+    register_value(runner, 'com_report_hvac_water_water_heat_pump_heating_total_electric_j', heat_pump_heating_total_electric_j)
     heat_pump_heating_total_capacity_kbtuh = OpenStudio.convert(heat_pump_heating_total_capacity_w, 'W', 'kBtu/h').get
-    runner.registerValue('com_report_hvac_water_water_heat_pump_heating_capacity_kbtuh', heat_pump_heating_total_capacity_kbtuh)
-    runner.registerValue('com_report_hvac_count_water_water_heat_pumps_heating', heat_pump_heating_count)
-    runner.registerValue('com_report_hvac_count_water_water_heat_pumps_heating_0_to_300_kbtuh', heat_pump_heating_count_0_to_300_kbtuh)
-    runner.registerValue('com_report_hvac_count_water_water_heat_pumps_heating_300_to_2500_kbtuh', heat_pump_heating_count_300_to_2500_kbtuh)
-    runner.registerValue('com_report_hvac_count_water_water_heat_pumps_heating_2500_plus_kbtuh', heat_pump_heating_count_2500_plus_kbtuh)
+    register_value(runner, 'com_report_hvac_water_water_heat_pump_heating_capacity_kbtuh', heat_pump_heating_total_capacity_kbtuh)
+    register_value(runner, 'com_report_hvac_count_water_water_heat_pumps_heating', heat_pump_heating_count)
+    register_value(runner, 'com_report_hvac_count_water_water_heat_pumps_heating_0_to_300_kbtuh', heat_pump_heating_count_0_to_300_kbtuh)
+    register_value(runner, 'com_report_hvac_count_water_water_heat_pumps_heating_300_to_2500_kbtuh', heat_pump_heating_count_300_to_2500_kbtuh)
+    register_value(runner, 'com_report_hvac_count_water_water_heat_pumps_heating_2500_plus_kbtuh', heat_pump_heating_count_2500_plus_kbtuh)
     average_heat_pump_heating_load_weighted_source_inlet_temperature_c = heat_pump_heating_total_load_j > 0.0 ? heat_pump_heating_load_weighted_source_inlet_temperature_c / heat_pump_heating_total_load_j : -999
-    runner.registerValue('com_report_hvac_water_water_heat_pump_heating_load_weighted_source_inlet_temperature_c', average_heat_pump_heating_load_weighted_source_inlet_temperature_c)
+    register_value(runner, 'com_report_hvac_water_water_heat_pump_heating_load_weighted_source_inlet_temperature_c', average_heat_pump_heating_load_weighted_source_inlet_temperature_c)
 
     # export temperature data for ground loop heat exchangers if present
     num_boreholes = 0.0
@@ -3389,28 +3439,28 @@ class ComStockSensitivityReports < OpenStudio::Measure::ReportingMeasure
       heat_exchanger_weighted_demand_inlet_temperature_c += heat_exchanger_energy_j * heat_exchanger_demand_inlet_temperature_c
       heat_exchanger_weighted_demand_outlet_temperature_c += heat_exchanger_energy_j * heat_exchanger_demand_outlet_temperature_c
     end
-    runner.registerValue('com_report_hvac_ghx_num_boreholes', num_boreholes)
+    register_value(runner, 'com_report_hvac_ghx_num_boreholes', num_boreholes)
     average_borehole_depth_ft = num_boreholes > 0.0 ? total_borehole_depth_ft.to_f : 0.0
-    runner.registerValue('com_report_hvac_ghx_average_borehole_depth_ft', average_borehole_depth_ft)
+    register_value(runner, 'com_report_hvac_ghx_average_borehole_depth_ft', average_borehole_depth_ft)
     average_ghx_design_flow_rate_ft3_per_min = num_boreholes > 0.0 ? total_ghx_design_flow_rate_ft3_per_min / num_boreholes.to_f : 0.0
-    runner.registerValue('com_report_hvac_average_ghx_design_flow_rate_ft3_per_min', average_ghx_design_flow_rate_ft3_per_min)
-    runner.registerValue('com_report_hvac_fluid_heat_exchanger_total_transfer_energy_j', heat_exchanger_total_energy_j)
+    register_value(runner, 'com_report_hvac_average_ghx_design_flow_rate_ft3_per_min', average_ghx_design_flow_rate_ft3_per_min)
+    register_value(runner, 'com_report_hvac_fluid_heat_exchanger_total_transfer_energy_j', heat_exchanger_total_energy_j)
     average_heat_exchanger_weighted_supply_inlet_temperature_c = heat_exchanger_total_energy_j.zero? ? -999 : heat_exchanger_weighted_supply_inlet_temperature_c / heat_exchanger_total_energy_j
-    runner.registerValue('com_report_hvac_fluid_heat_exchanger_weighted_supply_inlet_temperature_c', average_heat_exchanger_weighted_supply_inlet_temperature_c)
+    register_value(runner, 'com_report_hvac_fluid_heat_exchanger_weighted_supply_inlet_temperature_c', average_heat_exchanger_weighted_supply_inlet_temperature_c)
     average_heat_exchanger_weighted_supply_outlet_temperature_c = heat_exchanger_total_energy_j.zero? ? -999 : heat_exchanger_weighted_supply_outlet_temperature_c / heat_exchanger_total_energy_j
-    runner.registerValue('com_report_hvac_fluid_heat_exchanger_weighted_supply_outlet_temperature_c', average_heat_exchanger_weighted_supply_outlet_temperature_c)
+    register_value(runner, 'com_report_hvac_fluid_heat_exchanger_weighted_supply_outlet_temperature_c', average_heat_exchanger_weighted_supply_outlet_temperature_c)
     average_heat_exchanger_weighted_demand_inlet_temperature_c = heat_exchanger_total_energy_j.zero? ? -999 : heat_exchanger_weighted_demand_inlet_temperature_c / heat_exchanger_total_energy_j
-    runner.registerValue('com_report_hvac_fluid_heat_exchanger_weighted_demand_inlet_temperature_c', average_heat_exchanger_weighted_demand_inlet_temperature_c)
+    register_value(runner, 'com_report_hvac_fluid_heat_exchanger_weighted_demand_inlet_temperature_c', average_heat_exchanger_weighted_demand_inlet_temperature_c)
     average_heat_exchanger_weighted_demand_outlet_temperature_c = heat_exchanger_total_energy_j.zero? ? -999 : heat_exchanger_weighted_demand_outlet_temperature_c / heat_exchanger_total_energy_j
-    runner.registerValue('com_report_hvac_fluid_heat_exchanger_weighted_demand_outlet_temperature_c', average_heat_exchanger_weighted_demand_outlet_temperature_c)
+    register_value(runner, 'com_report_hvac_fluid_heat_exchanger_weighted_demand_outlet_temperature_c', average_heat_exchanger_weighted_demand_outlet_temperature_c)
 
     # Hot water loop equipment proportion from different heating sources
     hot_water_loop_total_heating_j = boiler_total_load_j + heat_pump_heating_total_load_j
     hot_water_loop_boiler_fraction = hot_water_loop_total_heating_j > 0.0 ? boiler_total_load_j / hot_water_loop_total_heating_j : 0.0
     hot_water_loop_heat_pump_fraction = hot_water_loop_total_heating_j > 0.0 ? heat_pump_heating_total_load_j / hot_water_loop_total_heating_j : 0.0
-    runner.registerValue('com_report_hvac_hot_water_loop_total_load_j', hot_water_loop_total_heating_j)
-    runner.registerValue('com_report_hvac_hot_water_loop_boiler_fraction', hot_water_loop_boiler_fraction)
-    runner.registerValue('com_report_hvac_hot_water_loop_heat_pump_fraction', hot_water_loop_heat_pump_fraction)
+    register_value(runner, 'com_report_hvac_hot_water_loop_total_load_j', hot_water_loop_total_heating_j)
+    register_value(runner, 'com_report_hvac_hot_water_loop_boiler_fraction', hot_water_loop_boiler_fraction)
+    register_value(runner, 'com_report_hvac_hot_water_loop_heat_pump_fraction', hot_water_loop_heat_pump_fraction)
 
     # Average primary gas coil efficiency
     primary_gas_coil_capacity_weighted_efficiency = 0.0
@@ -3514,30 +3564,30 @@ class ComStockSensitivityReports < OpenStudio::Measure::ReportingMeasure
     # report the primary gas coil counts, weight efficiency, and total capacity
     primary_capacity_weighted_gas_coil_efficiency = primary_gas_coil_total_capacity_w > 0.0 ? primary_gas_coil_capacity_weighted_efficiency / primary_gas_coil_total_capacity_w : 0.0
     primary_gas_coil_total_capacity_kbuth = OpenStudio.convert(primary_gas_coil_total_capacity_w, 'W', 'kBtu/h').get
-    runner.registerValue('com_report_hvac_capacity_weighted_primary_gas_coil_efficiency', primary_capacity_weighted_gas_coil_efficiency)
-    runner.registerValue('com_report_hvac_primary_gas_coil_capacity_kbtuh', primary_gas_coil_total_capacity_kbuth)
-    runner.registerValue('com_report_hvac_count_primary_gas_coil_0_to_30_kbtuh', primary_gas_count_0_to_30_kbtuh)
-    runner.registerValue('com_report_hvac_count_primary_gas_coil_30_to_65_kbtuh', primary_gas_count_30_to_65_kbtuh)
-    runner.registerValue('com_report_hvac_count_primary_gas_coil_65_to_135_kbtuh', primary_gas_count_65_to_135_kbtuh)
-    runner.registerValue('com_report_hvac_count_primary_gas_coil_135_to_240_kbtuh', primary_gas_count_135_to_240_kbtuh)
-    runner.registerValue('com_report_hvac_count_primary_gas_coil_240_plus_kbtuh', primary_gas_count_240_plus_kbtuh)
+    register_value(runner, 'com_report_hvac_capacity_weighted_primary_gas_coil_efficiency', primary_capacity_weighted_gas_coil_efficiency)
+    register_value(runner, 'com_report_hvac_primary_gas_coil_capacity_kbtuh', primary_gas_coil_total_capacity_kbuth)
+    register_value(runner, 'com_report_hvac_count_primary_gas_coil_0_to_30_kbtuh', primary_gas_count_0_to_30_kbtuh)
+    register_value(runner, 'com_report_hvac_count_primary_gas_coil_30_to_65_kbtuh', primary_gas_count_30_to_65_kbtuh)
+    register_value(runner, 'com_report_hvac_count_primary_gas_coil_65_to_135_kbtuh', primary_gas_count_65_to_135_kbtuh)
+    register_value(runner, 'com_report_hvac_count_primary_gas_coil_135_to_240_kbtuh', primary_gas_count_135_to_240_kbtuh)
+    register_value(runner, 'com_report_hvac_count_primary_gas_coil_240_plus_kbtuh', primary_gas_count_240_plus_kbtuh)
 
     # report the supplemental gas coil counts, weight efficiency, and total capacity
     supplemental_capacity_weighted_gas_coil_efficiency = supplemental_gas_coil_total_capacity_w > 0.0 ? supplemental_gas_coil_capacity_weighted_efficiency / supplemental_gas_coil_total_capacity_w : 0.0
     supplemental_gas_coil_total_capacity_kbuth = OpenStudio.convert(supplemental_gas_coil_total_capacity_w, 'W', 'kBtu/h').get
-    runner.registerValue('com_report_hvac_supplemental_capacity_weighted_gas_coil_efficiency', supplemental_capacity_weighted_gas_coil_efficiency)
-    runner.registerValue('com_report_hvac_supplemental_gas_coil_capacity_kbtuh', supplemental_gas_coil_total_capacity_kbuth)
-    runner.registerValue('com_report_hvac_count_supplemental_gas_coil_0_to_30_kbtuh', supplemental_gas_count_0_to_30_kbtuh)
-    runner.registerValue('com_report_hvac_count_supplemental_gas_coil_30_to_65_kbtuh', supplemental_gas_count_30_to_65_kbtuh)
-    runner.registerValue('com_report_hvac_count_supplemental_gas_coil_65_to_135_kbtuh', supplemental_gas_count_65_to_135_kbtuh)
-    runner.registerValue('com_report_hvac_count_supplemental_gas_coil_135_to_240_kbtuh', supplemental_gas_count_135_to_240_kbtuh)
-    runner.registerValue('com_report_hvac_count_supplemental_gas_coil_240_plus_kbtuh', supplemental_gas_count_240_plus_kbtuh)
+    register_value(runner, 'com_report_hvac_supplemental_capacity_weighted_gas_coil_efficiency', supplemental_capacity_weighted_gas_coil_efficiency)
+    register_value(runner, 'com_report_hvac_supplemental_gas_coil_capacity_kbtuh', supplemental_gas_coil_total_capacity_kbuth)
+    register_value(runner, 'com_report_hvac_count_supplemental_gas_coil_0_to_30_kbtuh', supplemental_gas_count_0_to_30_kbtuh)
+    register_value(runner, 'com_report_hvac_count_supplemental_gas_coil_30_to_65_kbtuh', supplemental_gas_count_30_to_65_kbtuh)
+    register_value(runner, 'com_report_hvac_count_supplemental_gas_coil_65_to_135_kbtuh', supplemental_gas_count_65_to_135_kbtuh)
+    register_value(runner, 'com_report_hvac_count_supplemental_gas_coil_135_to_240_kbtuh', supplemental_gas_count_135_to_240_kbtuh)
+    register_value(runner, 'com_report_hvac_count_supplemental_gas_coil_240_plus_kbtuh', supplemental_gas_count_240_plus_kbtuh)
 
     # Sum of heating and cooling equipment capacity
     cooling_equipment_capacity_tons = chiller_total_capacity_tons + dx_cooling_total_capacity_tons
-    runner.registerValue('com_report_hvac_cooling_equipment_tons', cooling_equipment_capacity_tons)
+    register_value(runner, 'com_report_hvac_cooling_equipment_tons', cooling_equipment_capacity_tons)
     heating_equipment_capacity_kbtuh = dx_heating_total_capacity_kbtuh + boiler_total_capacity_kbtuh + heat_pump_heating_total_capacity_kbtuh + primary_gas_coil_total_capacity_kbuth + supplemental_gas_coil_total_capacity_kbuth
-    runner.registerValue('com_report_hvac_heating_equipment_kbtuh', heating_equipment_capacity_kbtuh)
+    register_value(runner, 'com_report_hvac_heating_equipment_kbtuh', heating_equipment_capacity_kbtuh)
 
     # Service water heating hot water use
     total_annual_hot_water_m3 = 0
@@ -3545,7 +3595,7 @@ class ComStockSensitivityReports < OpenStudio::Measure::ReportingMeasure
       annual_hot_water_m3 = sql_get_report_variable_data_double(runner, sql, water_use_connection, 'Water Use Connections Hot Water Volume')
       total_annual_hot_water_m3 += annual_hot_water_m3
     end
-    runner.registerValue('com_report_annual_hot_water_m3', total_annual_hot_water_m3, 'm^3')
+    register_value(runner, 'com_report_annual_hot_water_m3', total_annual_hot_water_m3, 'm^3')
 
     # Service water heating equipment
     heat_pump_water_heater_count = 0.0
@@ -3800,28 +3850,28 @@ class ComStockSensitivityReports < OpenStudio::Measure::ReportingMeasure
       water_heater_unmet_heat_transfer_demand_j += wh_unmet_demand_energy_j
     end
     # report out counts and volumes for heat pump water heaters
-    runner.registerValue('com_report_shw_hp_water_heater_count', heat_pump_water_heater_count)
-    runner.registerValue('com_report_shw_hp_water_heater_0_to_40_gal_count', heat_pump_water_heater_0_to_40_gal_count)
-    runner.registerValue('com_report_shw_hp_water_heater_40_to_65_gal_count', heat_pump_water_heater_40_to_65_gal_count)
-    runner.registerValue('com_report_shw_hp_water_heater_65_to_90_gal_count', heat_pump_water_heater_65_to_90_gal_count)
-    runner.registerValue('com_report_shw_hp_water_heater_90_plus_gal_count', heat_pump_water_heater_90_plus_gal_count)
-    runner.registerValue('com_report_shw_hp_water_heater_total_volume_gal', heat_pump_water_heater_total_volume_gal)
-    runner.registerValue('com_report_shw_hp_water_heater_0_to_40_gal_total_volume_gal', heat_pump_water_heater_0_to_40_gal_total_volume_gal)
-    runner.registerValue('com_report_shw_hp_water_heater_40_to_65_gal_total_volume_gal', heat_pump_water_heater_40_to_65_gal_total_volume_gal)
-    runner.registerValue('com_report_shw_hp_water_heater_65_to_90_gal_total_volume_gal', heat_pump_water_heater_65_to_90_gal_total_volume_gal)
-    runner.registerValue('com_report_shw_hp_water_heater_90_plus_gal_total_volume_gal', heat_pump_water_heater_90_plus_gal_total_volume_gal)
+    register_value(runner, 'com_report_shw_hp_water_heater_count', heat_pump_water_heater_count)
+    register_value(runner, 'com_report_shw_hp_water_heater_0_to_40_gal_count', heat_pump_water_heater_0_to_40_gal_count)
+    register_value(runner, 'com_report_shw_hp_water_heater_40_to_65_gal_count', heat_pump_water_heater_40_to_65_gal_count)
+    register_value(runner, 'com_report_shw_hp_water_heater_65_to_90_gal_count', heat_pump_water_heater_65_to_90_gal_count)
+    register_value(runner, 'com_report_shw_hp_water_heater_90_plus_gal_count', heat_pump_water_heater_90_plus_gal_count)
+    register_value(runner, 'com_report_shw_hp_water_heater_total_volume_gal', heat_pump_water_heater_total_volume_gal)
+    register_value(runner, 'com_report_shw_hp_water_heater_0_to_40_gal_total_volume_gal', heat_pump_water_heater_0_to_40_gal_total_volume_gal)
+    register_value(runner, 'com_report_shw_hp_water_heater_40_to_65_gal_total_volume_gal', heat_pump_water_heater_40_to_65_gal_total_volume_gal)
+    register_value(runner, 'com_report_shw_hp_water_heater_65_to_90_gal_total_volume_gal', heat_pump_water_heater_65_to_90_gal_total_volume_gal)
+    register_value(runner, 'com_report_shw_hp_water_heater_90_plus_gal_total_volume_gal', heat_pump_water_heater_90_plus_gal_total_volume_gal)
 
     # report out counts and volumes for non-heat pump water heaters
-    runner.registerValue('com_report_shw_non_hp_water_heater_count', water_heater_count)
-    runner.registerValue('com_report_shw_non_hp_water_heater_0_to_40_gal_count', water_heater_0_to_40_gal_count)
-    runner.registerValue('com_report_shw_non_hp_water_heater_40_to_65_gal_count', water_heater_40_to_65_gal_count)
-    runner.registerValue('com_report_shw_non_hp_water_heater_65_to_90_gal_count', water_heater_65_to_90_gal_count)
-    runner.registerValue('com_report_shw_non_hp_water_heater_90_plus_gal_count', water_heater_90_plus_gal_count)
-    runner.registerValue('com_report_shw_non_hp_water_heater_total_volume_gal', water_heater_total_volume_gal)
-    runner.registerValue('com_report_shw_non_hp_water_heater_0_to_40_gal_total_volume_gal', water_heater_0_to_40_gal_total_volume_gal)
-    runner.registerValue('com_report_shw_non_hp_water_heater_40_to_65_gal_total_volume_gal', water_heater_40_to_65_gal_total_volume_gal)
-    runner.registerValue('com_report_shw_non_hp_water_heater_65_to_90_gal_total_volume_gal', water_heater_65_to_90_gal_total_volume_gal)
-    runner.registerValue('com_report_shw_non_hp_water_heater_90_plus_gal_total_volume_gal', water_heater_90_plus_gal_total_volume_gal)
+    register_value(runner, 'com_report_shw_non_hp_water_heater_count', water_heater_count)
+    register_value(runner, 'com_report_shw_non_hp_water_heater_0_to_40_gal_count', water_heater_0_to_40_gal_count)
+    register_value(runner, 'com_report_shw_non_hp_water_heater_40_to_65_gal_count', water_heater_40_to_65_gal_count)
+    register_value(runner, 'com_report_shw_non_hp_water_heater_65_to_90_gal_count', water_heater_65_to_90_gal_count)
+    register_value(runner, 'com_report_shw_non_hp_water_heater_90_plus_gal_count', water_heater_90_plus_gal_count)
+    register_value(runner, 'com_report_shw_non_hp_water_heater_total_volume_gal', water_heater_total_volume_gal)
+    register_value(runner, 'com_report_shw_non_hp_water_heater_0_to_40_gal_total_volume_gal', water_heater_0_to_40_gal_total_volume_gal)
+    register_value(runner, 'com_report_shw_non_hp_water_heater_40_to_65_gal_total_volume_gal', water_heater_40_to_65_gal_total_volume_gal)
+    register_value(runner, 'com_report_shw_non_hp_water_heater_65_to_90_gal_total_volume_gal', water_heater_65_to_90_gal_total_volume_gal)
+    register_value(runner, 'com_report_shw_non_hp_water_heater_90_plus_gal_total_volume_gal', water_heater_90_plus_gal_total_volume_gal)
 
     # report out capacities for heat pump water heaters
     heat_pump_water_heater_capacity_w = heat_pump_water_heater_total_volume_gal > 0.0 ? heat_pump_water_heater_capacity_w / heat_pump_water_heater_total_volume_gal : 0.0
@@ -3829,11 +3879,11 @@ class ComStockSensitivityReports < OpenStudio::Measure::ReportingMeasure
     heat_pump_water_heater_40_to_65_gal_capacity_w = heat_pump_water_heater_40_to_65_gal_total_volume_gal > 0.0 ? heat_pump_water_heater_40_to_65_gal_capacity_w / heat_pump_water_heater_40_to_65_gal_total_volume_gal : 0.0
     heat_pump_water_heater_65_to_90_gal_capacity_w = heat_pump_water_heater_65_to_90_gal_total_volume_gal > 0.0 ? heat_pump_water_heater_65_to_90_gal_capacity_w / heat_pump_water_heater_65_to_90_gal_total_volume_gal : 0.0
     heat_pump_water_heater_90_plus_capacity_w = heat_pump_water_heater_90_plus_gal_total_volume_gal > 0.0 ? heat_pump_water_heater_90_plus_capacity_w / heat_pump_water_heater_90_plus_gal_total_volume_gal : 0.0
-    runner.registerValue('com_report_shw_hp_water_heater_capacity_w', heat_pump_water_heater_capacity_w)
-    runner.registerValue('com_report_shw_hp_water_heater_0_to_40_gal_capacity_w', heat_pump_water_heater_0_to_40_gal_capacity_w)
-    runner.registerValue('com_report_shw_hp_water_heater_40_to_65_gal_capacity_w', heat_pump_water_heater_40_to_65_gal_capacity_w)
-    runner.registerValue('com_report_shw_hp_water_heater_65_to_90_gal_capacity_w', heat_pump_water_heater_65_to_90_gal_capacity_w)
-    runner.registerValue('com_report_shw_hp_water_heater_90_plus_capacity_w', heat_pump_water_heater_90_plus_capacity_w)
+    register_value(runner, 'com_report_shw_hp_water_heater_capacity_w', heat_pump_water_heater_capacity_w)
+    register_value(runner, 'com_report_shw_hp_water_heater_0_to_40_gal_capacity_w', heat_pump_water_heater_0_to_40_gal_capacity_w)
+    register_value(runner, 'com_report_shw_hp_water_heater_40_to_65_gal_capacity_w', heat_pump_water_heater_40_to_65_gal_capacity_w)
+    register_value(runner, 'com_report_shw_hp_water_heater_65_to_90_gal_capacity_w', heat_pump_water_heater_65_to_90_gal_capacity_w)
+    register_value(runner, 'com_report_shw_hp_water_heater_90_plus_capacity_w', heat_pump_water_heater_90_plus_capacity_w)
 
     # report out annual average cops for heat pump water heaters
     heat_pump_water_heater_cop = heat_pump_water_heater_total_input_j > 0.0 ? heat_pump_water_heater_total_output_j / heat_pump_water_heater_total_input_j : 0.0
@@ -3841,32 +3891,32 @@ class ComStockSensitivityReports < OpenStudio::Measure::ReportingMeasure
     heat_pump_water_heater_40_to_65_gal_cop = heat_pump_water_heater_40_to_65_gal_input_j > 0.0 ? heat_pump_water_heater_40_to_65_gal_output_j / heat_pump_water_heater_40_to_65_gal_input_j : 0.0
     heat_pump_water_heater_65_to_90_gal_cop = heat_pump_water_heater_65_to_90_gal_input_j > 0.0 ? heat_pump_water_heater_65_to_90_gal_output_j / heat_pump_water_heater_65_to_90_gal_input_j : 0.0
     heat_pump_water_heater_90_plus_gal_cop = heat_pump_water_heater_90_plus_input_j > 0.0 ? heat_pump_water_heater_90_plus_output_j / heat_pump_water_heater_90_plus_input_j : 0.0
-    runner.registerValue('com_report_shw_hp_water_heater_cop', heat_pump_water_heater_cop)
-    runner.registerValue('com_report_shw_hp_water_heater_0_to_40_gal_cop', heat_pump_water_heater_0_to_40_gal_cop)
-    runner.registerValue('com_report_shw_hp_water_heater_40_to_65_gal_cop', heat_pump_water_heater_40_to_65_gal_cop)
-    runner.registerValue('com_report_shw_hp_water_heater_65_to_90_gal_cop', heat_pump_water_heater_65_to_90_gal_cop)
-    runner.registerValue('com_report_shw_hp_water_heater_90_plus_gal_cop', heat_pump_water_heater_90_plus_gal_cop)
+    register_value(runner, 'com_report_shw_hp_water_heater_cop', heat_pump_water_heater_cop)
+    register_value(runner, 'com_report_shw_hp_water_heater_0_to_40_gal_cop', heat_pump_water_heater_0_to_40_gal_cop)
+    register_value(runner, 'com_report_shw_hp_water_heater_40_to_65_gal_cop', heat_pump_water_heater_40_to_65_gal_cop)
+    register_value(runner, 'com_report_shw_hp_water_heater_65_to_90_gal_cop', heat_pump_water_heater_65_to_90_gal_cop)
+    register_value(runner, 'com_report_shw_hp_water_heater_90_plus_gal_cop', heat_pump_water_heater_90_plus_gal_cop)
 
     # report out electric use for heat pump water heaters
-    runner.registerValue('com_report_shw_hp_water_heater_total_output_j', heat_pump_water_heater_total_output_j)
-    runner.registerValue('com_report_shw_hp_water_heater_heat_pump_output_j', heat_pump_water_heater_heat_pump_output_j)
-    runner.registerValue('com_report_shw_hp_water_heater_tank_output_j', heat_pump_water_heater_tank_output_j)
-    runner.registerValue('com_report_shw_hp_water_heater_total_electric_j', heat_pump_water_heater_total_electric_j)
-    runner.registerValue('com_report_shw_hp_water_heater_heat_pump_electric_j', heat_pump_water_heater_heat_pump_electric_j)
-    runner.registerValue('com_report_shw_hp_water_heater_backup_electric_j', heat_pump_water_heater_backup_electric_j)
+    register_value(runner, 'com_report_shw_hp_water_heater_total_output_j', heat_pump_water_heater_total_output_j)
+    register_value(runner, 'com_report_shw_hp_water_heater_heat_pump_output_j', heat_pump_water_heater_heat_pump_output_j)
+    register_value(runner, 'com_report_shw_hp_water_heater_tank_output_j', heat_pump_water_heater_tank_output_j)
+    register_value(runner, 'com_report_shw_hp_water_heater_total_electric_j', heat_pump_water_heater_total_electric_j)
+    register_value(runner, 'com_report_shw_hp_water_heater_heat_pump_electric_j', heat_pump_water_heater_heat_pump_electric_j)
+    register_value(runner, 'com_report_shw_hp_water_heater_backup_electric_j', heat_pump_water_heater_backup_electric_j)
 
     # report out electric and gas use for non-heat pump water heaters
-    runner.registerValue('com_report_shw_non_hp_water_heater_electric_j', water_heater_electric_j)
-    runner.registerValue('com_report_shw_non_hp_water_heater_gas_j', water_heater_gas_j)
-    runner.registerValue('com_report_shw_non_hp_water_heater_other_fuel_j', water_heater_other_fuel_j)
+    register_value(runner, 'com_report_shw_non_hp_water_heater_electric_j', water_heater_electric_j)
+    register_value(runner, 'com_report_shw_non_hp_water_heater_gas_j', water_heater_gas_j)
+    register_value(runner, 'com_report_shw_non_hp_water_heater_other_fuel_j', water_heater_other_fuel_j)
 
     # report out electric and gas use for booster water heaters
-    runner.registerValue('com_report_shw_booster_water_heater_electric_j', booster_water_heater_electric_j)
-    runner.registerValue('com_report_shw_booster_water_heater_gas_j', booster_water_heater_gas_j)
+    register_value(runner, 'com_report_shw_booster_water_heater_electric_j', booster_water_heater_electric_j)
+    register_value(runner, 'com_report_shw_booster_water_heater_gas_j', booster_water_heater_gas_j)
 
     # report out weater heater unmet demand heat transfer
-    runner.registerValue('com_report_shw_hp_water_heater_unmet_heat_transfer_demand_j', heat_pump_water_heater_unmet_heat_transfer_demand_j)
-    runner.registerValue('com_report_shw_non_hp_water_heater_unmet_heat_transfer_demand_j', water_heater_unmet_heat_transfer_demand_j)
+    register_value(runner, 'com_report_shw_hp_water_heater_unmet_heat_transfer_demand_j', heat_pump_water_heater_unmet_heat_transfer_demand_j)
+    register_value(runner, 'com_report_shw_non_hp_water_heater_unmet_heat_transfer_demand_j', water_heater_unmet_heat_transfer_demand_j)
 
     # Refrigeration cases and walk-ins
     # Medium temperature: caseOperatingTemperature > -3C; Low temperature: <= -3C
@@ -3884,10 +3934,10 @@ class ComStockSensitivityReports < OpenStudio::Measure::ReportingMeasure
         refrigeration_low_temp_case_total_defrost_electric_j += defrost_electric_j
       end
     end
-    runner.registerValue('com_report_refrigeration_med_temp_case_count', refrigeration_med_temp_case_count)
-    runner.registerValue('com_report_refrigeration_med_temp_case_total_defrost_electric_j', refrigeration_med_temp_case_total_defrost_electric_j, 'J')
-    runner.registerValue('com_report_refrigeration_low_temp_case_count', refrigeration_low_temp_case_count)
-    runner.registerValue('com_report_refrigeration_low_temp_case_total_defrost_electric_j', refrigeration_low_temp_case_total_defrost_electric_j, 'J')
+    register_value(runner, 'com_report_refrigeration_med_temp_case_count', refrigeration_med_temp_case_count)
+    register_value(runner, 'com_report_refrigeration_med_temp_case_total_defrost_electric_j', refrigeration_med_temp_case_total_defrost_electric_j, 'J')
+    register_value(runner, 'com_report_refrigeration_low_temp_case_count', refrigeration_low_temp_case_count)
+    register_value(runner, 'com_report_refrigeration_low_temp_case_total_defrost_electric_j', refrigeration_low_temp_case_total_defrost_electric_j, 'J')
 
     refrigeration_med_temp_walk_in_count = 0.0
     refrigeration_med_temp_walk_in_total_defrost_electric_j = 0.0
@@ -3903,10 +3953,10 @@ class ComStockSensitivityReports < OpenStudio::Measure::ReportingMeasure
         refrigeration_low_temp_walk_in_total_defrost_electric_j += defrost_electric_j
       end
     end
-    runner.registerValue('com_report_refrigeration_med_temp_walk_in_count', refrigeration_med_temp_walk_in_count)
-    runner.registerValue('com_report_refrigeration_med_temp_walk_in_total_defrost_electric_j', refrigeration_med_temp_walk_in_total_defrost_electric_j, 'J')
-    runner.registerValue('com_report_refrigeration_low_temp_walk_in_count', refrigeration_low_temp_walk_in_count)
-    runner.registerValue('com_report_refrigeration_low_temp_walk_in_total_defrost_electric_j', refrigeration_low_temp_walk_in_total_defrost_electric_j, 'J')
+    register_value(runner, 'com_report_refrigeration_med_temp_walk_in_count', refrigeration_med_temp_walk_in_count)
+    register_value(runner, 'com_report_refrigeration_med_temp_walk_in_total_defrost_electric_j', refrigeration_med_temp_walk_in_total_defrost_electric_j, 'J')
+    register_value(runner, 'com_report_refrigeration_low_temp_walk_in_count', refrigeration_low_temp_walk_in_count)
+    register_value(runner, 'com_report_refrigeration_low_temp_walk_in_total_defrost_electric_j', refrigeration_low_temp_walk_in_total_defrost_electric_j, 'J')
 
     # Error and Warning count from eplusout.err file (sql does not have data)
     err_path = File.join(File.dirname(sql.path.to_s), 'eplusout.err')
@@ -3915,8 +3965,8 @@ class ComStockSensitivityReports < OpenStudio::Measure::ReportingMeasure
 
       m = line.match(/.*EnergyPlus Completed Successfully-- (\d+) Warning; (\d+) Severe Errors/)
       if m
-        runner.registerValue('com_report_num_warnings', m[1].to_i)
-        runner.registerValue('com_report_num_errors', m[2].to_i)
+        register_value(runner, 'com_report_num_warnings', m[1].to_i)
+        register_value(runner, 'com_report_num_errors', m[2].to_i)
       else
         runner.registerWarning('Could not determine number of warnings or errors from error file')
       end

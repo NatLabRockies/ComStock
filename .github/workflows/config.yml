@@ -1,0 +1,439 @@
+name: Unit and Integration Tests
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  OPENSTUDIO_VER: '3.10.0'
+  OPENSTUDIO_SHA: '86d7e215a1'
+  OPENSTUDIO_PLATFORM: Ubuntu-24.04-x86_64
+  # This branch must be pushed to BuildStockBatch before running the integration job.
+  BUILDSTOCK_BATCH_REF: comstock-publication-hook
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  unit-tests:
+    name: unit-tests (${{ matrix.group }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    # One job per measure test group so the groups run in parallel; together they exceeded 2 hours.
+    strategy:
+      fail-fast: false
+      matrix:
+        group: [reporting, workflow, upgrade]
+    env:
+      BUNDLE_GEMFILE: ${{ github.workspace }}/resources/Gemfile
+      BUNDLE_PATH: ${{ github.workspace }}/.custom_gems
+      BUNDLE_WITHOUT: ''
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.11'
+
+      - uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: '3.2.2'
+          bundler: '2.4.10'
+
+      - name: Install official OpenStudio
+        run: |
+          package="OpenStudio-${OPENSTUDIO_VER}+${OPENSTUDIO_SHA}-${OPENSTUDIO_PLATFORM}.deb"
+          curl --fail --location --retry 3 \
+            "https://github.com/NatLabRockies/OpenStudio/releases/download/v${OPENSTUDIO_VER}/${package}" \
+            --output "${RUNNER_TEMP}/${package}"
+          sudo apt-get update
+          sudo apt-get install -y "${RUNNER_TEMP}/${package}"
+          os_root="/usr/local/openstudio-${OPENSTUDIO_VER}"
+          echo "${os_root}/bin" >> "$GITHUB_PATH"
+          echo "RUBYLIB=${os_root}/Ruby" >> "$GITHUB_ENV"
+          "${os_root}/bin/openstudio" --version
+
+      - name: Install measure dependencies
+        run: |
+          python -m pip install "numpy<2" GHEDesigner==1.0 NREL-PySAM==4.2.0
+          bundle _2.4.10_ install
+
+      # RuboCop and the helper tests run once, in the shortest group's job.
+      - name: Run RuboCop
+        if: ${{ matrix.group == 'workflow' }}
+        run: |
+          bundle _2.4.10_ exec rake 'rubocop[true]'
+          git diff --exit-code
+          bundle _2.4.10_ exec rake rubocop:check_docstrings
+
+      - name: Upload RuboCop results
+        if: ${{ !cancelled() && matrix.group == 'workflow' }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: rubocop-results
+          path: .rubocop/rubocop-results.html
+          if-no-files-found: ignore
+
+      - name: Run measure tests through Rake
+        id: measure-tests
+        run: bundle _2.4.10_ exec rake "unit_tests:measure_tests[${{ matrix.group }}]"
+
+      # Failures are reported by the Rake step itself; this only guards against a run in which
+      # no test executed, so a failing job carries one error annotation, not two.
+      - name: Check tests actually ran
+        if: ${{ !cancelled() && (steps.measure-tests.outcome == 'success' || steps.measure-tests.outcome == 'failure') }}
+        run: |
+          python - <<'PY'
+          from pathlib import Path
+          import xml.etree.ElementTree as ET
+
+          cases = [case for report in Path("test/reports").glob("**/*.xml")
+                   for case in ET.parse(report).getroot().iter("testcase")]
+          if not any(case.find("skipped") is None for case in cases):
+              raise SystemExit("No executed tests in JUnit reports; check Rake worker execution")
+          PY
+
+      - name: Run helper tests through Rake
+        if: ${{ !cancelled() && matrix.group == 'workflow' }}
+        run: bundle _2.4.10_ exec rake unit_tests:helper_tests
+
+      - name: Upload measure test reports
+        if: ${{ !cancelled() && (steps.measure-tests.outcome == 'success' || steps.measure-tests.outcome == 'failure') }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: measure-test-reports-${{ matrix.group }}
+          path: test/reports/
+
+  # Sample the full test bucket file from the current TSVs, pick a few buildings from that sample, and
+  # commit them to the branch (on push and manual runs, and on pull requests from this repository).
+  # integration-tests simulates these buildings: it checks out the branch head, which has the sample
+  # commit, and also downloads the sample artifact, so runs that skip the commit step (such as pull
+  # requests from forks) still use a changed sample.
+  integration-samples:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    permissions:
+      contents: write
+    env:
+      TSV_VERSION: v34
+      SIM_YEAR: '2018'
+      HVAC_SIZING: hardsize
+      N_INTEGRATION_BUILDINGS: '10'
+      # The test bucket file matching the current stock estimate (see sampling/README.md).
+      BUCKET_FILE: sampling/sample_input_20260919-1409_8634.csv
+      # Fixed so the same inputs give the same sample, and results change only when the inputs do.
+      SAMPLING_SEED: '1'
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          # A fork's branch is not in this repository; its pull request runs commit nothing, so they
+          # use the default merge commit.
+          ref: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) && github.sha || github.head_ref || github.ref_name }}
+          persist-credentials: false
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12.12'
+
+      # The sampler imports its Sobol sequence from BuildStockBatch. It assigns through
+      # DataFrame.values, which pandas 3 makes read-only.
+      - name: Install sampling dependencies
+        run: |
+          python -m pip install "pandas>=2.2,<3" joblib \
+            "git+https://github.com/NatLabRockies/buildstockbatch.git@${BUILDSTOCK_BATCH_REF}"
+
+      # The sampler requires n_samples to equal the bucket file's row count; n_buckets is 1 for the
+      # test bucket file (see sampling/README.md).
+      - name: Sample the full test bucket file
+        working-directory: sampling
+        run: |
+          n_samples=$(python -c 'import csv, sys; print(sum(1 for _ in csv.DictReader(open(sys.argv[1]))))' "../$BUCKET_FILE")
+          echo "N_SAMPLES=${n_samples}" >> "$GITHUB_ENV"
+          python tsv_sampling.py "$TSV_VERSION" "$SIM_YEAR" "$n_samples" 1 "$HVAC_SIZING" \
+            -p "../$BUCKET_FILE" -s "$SAMPLING_SEED"
+          shopt -s nullglob
+          samples=(output-buildstocks/intermediate/buildstock_*.csv)
+          if (( ${#samples[@]} != 1 )); then
+            echo "::error::Expected one sampled buildstock CSV, found ${#samples[@]}"
+            exit 1
+          fi
+          name="${samples[0]##*/}"
+          python join_geospatial.py "$name" -s "$SAMPLING_SEED"
+          echo "FULL_SAMPLE=sampling/output-buildstocks/final/${name}" >> "$GITHUB_ENV"
+
+      - name: Check the full sample has one row per bucket
+        run: |
+          python - <<'PY'
+          import os
+          import pandas as pd
+
+          sample = pd.read_csv(os.environ["FULL_SAMPLE"], index_col="Building")
+          expected = int(os.environ["N_SAMPLES"])
+          if len(sample) != expected or not sample.index.is_unique:
+              raise SystemExit(f"Sample has {len(sample)} rows ({sample.index.nunique()} unique), expected {expected}")
+          PY
+
+      # Keeps the committed buildings where their buckets still match, so TSV changes show up as
+      # changed characteristics of the same buildings.
+      - name: Pick the integration buildings
+        run: |
+          python .github/scripts/pick_integration_samples.py "$FULL_SAMPLE" samples/integration-samples.csv \
+            -n "$N_INTEGRATION_BUILDINGS" --previous samples/integration-samples.csv
+
+      - name: Upload integration sample
+        uses: actions/upload-artifact@v7
+        with:
+          name: integration-samples
+          path: samples/integration-samples.csv
+          if-no-files-found: error
+
+      - name: Commit and push integration sample
+        # Push and manual runs on a branch, and pull request runs from a branch in this repository
+        # (a fork's pull request gets a read-only token).
+        if: ${{ (github.ref_type == 'branch' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')) || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BRANCH: ${{ github.head_ref || github.ref_name }}
+        run: |
+          # Take any commit pushed to the branch during the run, so the push below is a fast-forward.
+          git -c credential.helper= -c 'credential.helper=!gh auth git-credential' \
+            pull --ff-only --no-tags --depth=3 origin "$BRANCH"
+          git add -- samples/integration-samples.csv
+          if ! git diff --cached --quiet -- samples/integration-samples.csv; then
+            git -c user.name="GitHub Actions" -c user.email="github-actions[bot]@users.noreply.github.com" \
+              commit -m "Integration test sample [skip ci]" -- samples/integration-samples.csv
+            git -c credential.helper= -c 'credential.helper=!gh auth git-credential' \
+              push origin "HEAD:refs/heads/${BRANCH}"
+          fi
+
+  integration-tests:
+    runs-on: ubuntu-24.04
+    needs: [integration-samples]
+    timeout-minutes: 360
+    permissions:
+      contents: write
+    steps:
+      # The branch head, not the triggering commit, so it includes the sample commit pushed above.
+      - uses: actions/checkout@v6
+        with:
+          # A fork's branch is not in this repository; its pull request runs commit nothing, so they
+          # use the default merge commit.
+          ref: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) && github.sha || github.head_ref || github.ref_name }}
+          persist-credentials: false
+
+      - name: Download integration sample
+        uses: actions/download-artifact@v8
+        with:
+          name: integration-samples
+          path: samples
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.11'
+
+      - name: Install measure Python dependencies
+        run: python -m pip install "numpy<2" GHEDesigner==1.0 NREL-PySAM==4.2.0
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12.12'
+
+      - uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: '3.2.2'
+          bundler: '2.4.10'
+
+      - name: Install official OpenStudio
+        run: |
+          package="OpenStudio-${OPENSTUDIO_VER}+${OPENSTUDIO_SHA}-${OPENSTUDIO_PLATFORM}.deb"
+          curl --fail --location --retry 3 \
+            "https://github.com/NatLabRockies/OpenStudio/releases/download/v${OPENSTUDIO_VER}/${package}" \
+            --output "${RUNNER_TEMP}/${package}"
+          sudo apt-get update
+          sudo apt-get install -y "${RUNNER_TEMP}/${package}"
+          os_exe="/usr/local/openstudio-${OPENSTUDIO_VER}/bin/openstudio"
+          echo "$(dirname "$os_exe")" >> "$GITHUB_PATH"
+          echo "OPENSTUDIO_EXE=${os_exe}" >> "$GITHUB_ENV"
+          "$os_exe" --version
+
+      - name: Install BuildStockBatch and ComStock postprocessing
+        run: |
+          python -m pip install "git+https://github.com/NatLabRockies/buildstockbatch.git@${BUILDSTOCK_BATCH_REF}"
+          python -m pip install -e ./postprocessing
+          python3.11 -c "import PySAM"
+          ghedesigner --help > /dev/null
+          python -c "import comstockpostproc.buildstockbatch"
+
+      - name: Run Python postprocessing and plotting tests
+        run: |
+          python -m pip install pytest
+          python -m pytest -v \
+            postprocessing/test/test_buildstockbatch.py \
+            test/test_plot_integration_branch_comparison.py \
+            test/test_sort_results_csv.py
+
+      # Needed on every run: ComStock postprocessing downloads truth data from the eulp S3 bucket.
+      # Only main also uploads results (see the next step).
+      - name: Configure AWS Credentials
+        uses: aws-actions/configure-aws-credentials@v6.1.1
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-region: us-east-2
+          role-duration-seconds: 1200
+          role-session-name: MySession
+
+      - name: Disable S3 upload outside main
+        if: ${{ github.ref != 'refs/heads/main' }}
+        run: |
+          ruby -ryaml - <<'RUBY'
+          project_file = 'ymls/bsb-integration-test-upgrades.yml'
+          project = YAML.safe_load_file(project_file)
+          raise 'Missing postprocessing AWS configuration' unless project.fetch('postprocessing').delete('aws')
+          File.write(project_file, YAML.dump(project))
+          RUBY
+
+      - name: Run baseline and upgrade simulations with BuildStockBatch postprocessing
+        id: integration-run
+        run: |
+          upload_args=()
+          if [[ "$GITHUB_REF" == "refs/heads/main" ]]; then
+            upload_args+=(--replace_existing)
+          fi
+          buildstock_local --low-disk "${upload_args[@]}" ymls/bsb-integration-test-upgrades.yml -j 4
+
+      - name: Decompress raw integration results CSVs
+        if: ${{ !cancelled() && steps.integration-run.outcome == 'success' }}
+        run: gunzip -k upgrades_test_output/results_csvs/*.csv.gz
+
+      - name: Upload raw integration results CSVs
+        if: ${{ !cancelled() && steps.integration-run.outcome == 'success' }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: integration-results-raw
+          path: upgrades_test_output/results_csvs/*.csv
+          if-no-files-found: error
+
+      - name: Upload BuildStockBatch crash details
+        if: ${{ !cancelled() && steps.integration-run.outcome == 'failure' }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: integration-crash-details
+          path: buildstockbatch_crash_details.log
+          if-no-files-found: warn
+
+      - name: Upload available raw integration results CSVs
+        if: ${{ !cancelled() && steps.integration-run.outcome == 'failure' }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: integration-results-raw-partial
+          path: upgrades_test_output/results_csvs/
+          if-no-files-found: warn
+
+      - name: Upload integration postprocessing inputs
+        if: ${{ !cancelled() && steps.integration-run.outcome == 'failure' }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: integration-postprocessing-inputs
+          path: |
+            upgrades_test_output/simulation_output/results_job*.json.gz
+            upgrades_test_output/simulation_output/timeseries/
+            national/housing_characteristics/buildstock.csv
+          if-no-files-found: warn
+
+      - name: Check baseline and upgrade simulation results
+        run: |
+          python .github/scripts/check_baseline_results.py \
+            samples/integration-samples.csv \
+            upgrades_test_output/simulation_output/results_job0.json.gz \
+            --project-file ymls/bsb-integration-test-upgrades.yml
+
+      - name: Prepare published integration results CSVs
+        run: |
+          mkdir -p test/base_results/upgrades
+          for archive in upgrades_test_output/results_csvs_pub/results_up*.csv.gz; do
+            gunzip -k "$archive"
+            # BuildStockBatch row order varies between runs; sort so diffs show only real changes.
+            csv="${archive%.gz}"
+            python .github/scripts/sort_results_csv.py "$csv" "test/base_results/upgrades/${csv##*/}"
+          done
+          while IFS= read -r -d '' file; do
+            if [[ ! -f "upgrades_test_output/results_csvs_pub/${file##*/}.gz" ]]; then
+              rm -- "$file"
+            fi
+          done < <(git ls-files -z -- 'test/base_results/upgrades/results_up*.csv')
+
+      # Pull requests compare against the results committed on the base branch. Push and manual runs,
+      # and pull requests whose base branch has no results yet, plot against mocked base results.
+      - name: Checkout base branch results
+        if: github.event_name == 'pull_request'
+        uses: actions/checkout@v6
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          path: test/base_branch_checkout
+          sparse-checkout: test/base_results/upgrades
+          persist-credentials: false
+
+      - name: Configure base branch comparison
+        if: github.event_name == 'pull_request'
+        env:
+          BASE_LABEL: ${{ github.event.pull_request.base.ref }}
+        run: |
+          python - <<'PY'
+          import os
+          from pathlib import Path
+          import yaml
+
+          base_results_dir = 'test/base_branch_checkout/test/base_results/upgrades'
+          if not any(Path(base_results_dir).glob('results_up*.csv')):
+              print('::notice::The base branch has no integration results yet; plotting against mocked base results')
+              raise SystemExit(0)
+          config = yaml.safe_load(Path('test/integration_branch_comparison.yml').read_text())
+          config['base_results_dir'] = base_results_dir
+          config['base_label'] = os.environ['BASE_LABEL']
+          config_path = Path(os.environ['RUNNER_TEMP']) / 'integration_branch_comparison.yml'
+          config_path.write_text(yaml.safe_dump(config))
+          with open(os.environ['GITHUB_ENV'], 'a') as env_file:
+              env_file.write(f'COMPARISON_CONFIG={config_path}\n')
+          PY
+
+      - name: Plot integration branch comparison
+        run: python test/plot_integration_branch_comparison.py --config "${COMPARISON_CONFIG:-test/integration_branch_comparison.yml}"
+
+      - name: Upload integration branch comparison
+        uses: actions/upload-artifact@v7
+        with:
+          name: integration-branch-comparison
+          path: test/base_results/upgrades/branch_comparison_plots/
+          if-no-files-found: error
+
+      - name: Commit and push upgrade integration results CSVs
+        # Push and manual runs on a branch, and pull request runs from a branch in this repository
+        # (a fork's pull request gets a read-only token).
+        if: ${{ (github.ref_type == 'branch' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')) || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BRANCH: ${{ github.head_ref || github.ref_name }}
+        run: |
+          # Take any commit pushed to the branch during the run, so the push below is a fast-forward.
+          git -c credential.helper= -c 'credential.helper=!gh auth git-credential' \
+            pull --ff-only --no-tags --depth=3 origin "$BRANCH"
+          git add -A -- 'test/base_results/upgrades/results_up*.csv'
+          if ! git diff --cached --quiet -- 'test/base_results/upgrades/results_up*.csv'; then
+            git -c user.name="GitHub Actions" -c user.email="github-actions[bot]@users.noreply.github.com" \
+              commit -m "Upgrade integration test results [skip ci]" -- 'test/base_results/upgrades/results_up*.csv'
+            git -c credential.helper= -c 'credential.helper=!gh auth git-credential' \
+              push origin "HEAD:refs/heads/${BRANCH}"
+          fi

@@ -2,6 +2,7 @@ AllCops:
   Exclude:
     - 'build/**/*'
     - 'documentation/**/*'
+    - 'lib/**/*'
     - 'national/**/*'
     - 'postprocessing/**/*'
     - 'samples/**/*'
@@ -14,6 +15,9 @@ inherit_from:
   - http://s3.amazonaws.com/openstudio-resources/styles/rubocop.yml
 
 # =============== ComStock Specific ===========
+Layout/EndOfLine:
+  EnforcedStyle: crlf
+
 Metrics/AbcSize:
   Max: 200
 
@@ -32,3 +36,21 @@ Style/HashSyntax:
 
 Style/HashEachMethods:
   Enabled: false
+
+Style/Documentation:
+  Enabled: true
+  Include:
+    - 'measures/**/*.rb'
+    - 'resources/measures/**/*.rb'
+    - 'resources/*.rb'
+  Exclude:
+    - '**/tests/**/*.rb'
+
+Style/DocumentationMethod:
+  Enabled: true
+  Include:
+    - 'measures/**/*.rb'
+    - 'resources/measures/**/*.rb'
+    - 'resources/*.rb'
+  Exclude:
+    - '**/tests/**/*.rb'

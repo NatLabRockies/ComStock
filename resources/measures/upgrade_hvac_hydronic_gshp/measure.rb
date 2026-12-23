@@ -114,7 +114,6 @@ class HVACHydronicGSHP < OpenStudio::Measure::ModelMeasure
     hp_des_cap_htg.setDefaultValue(40.0) # TODO: change this for GTHP
     args << hp_des_cap_htg
 
-
     hp_des_cap_clg = OpenStudio::Measure::OSArgument.makeDoubleArgument('hp_des_cap_clg', true)
     hp_des_cap_clg.setDisplayName('Rated capacity per cooling heat pump--maximum')
     hp_des_cap_clg.setUnits('kW')
@@ -157,6 +156,10 @@ class HVACHydronicGSHP < OpenStudio::Measure::ModelMeasure
     args
   end
 
+  # TODO: describe what vav_terminals? does.
+  #
+  # @param air_loop_hvac [OpenStudio::Model::AirLoopHVAC] OpenStudio air loop
+  # @return [Boolean] TODO
   def vav_terminals?(air_loop_hvac)
     air_loop_hvac.thermalZones.each do |thermal_zone| # iterate thru thermal zones and modify zone-level terminal units
       thermal_zone.equipment.each do |equip|
@@ -178,6 +181,10 @@ class HVACHydronicGSHP < OpenStudio::Measure::ModelMeasure
     false
   end
 
+  # TODO: describe what hhw_reheat? does.
+  #
+  # @param air_loop_hvac [OpenStudio::Model::AirLoopHVAC] OpenStudio air loop
+  # @return [Boolean] TODO
   def hhw_reheat?(air_loop_hvac)
     air_loop_hvac.thermalZones.each do |thermal_zone| # iterate thru thermal zones and modify zone-level terminal units
       thermal_zone.equipment.each do |equip|
@@ -220,6 +227,10 @@ class HVACHydronicGSHP < OpenStudio::Measure::ModelMeasure
     served_by_district_energy
   end
 
+  # TODO: describe what air_loop_hvac_unitary_system? does.
+  #
+  # @param air_loop_hvac [OpenStudio::Model::AirLoopHVAC] OpenStudio air loop
+  # @return [TODO] TODO
   def air_loop_hvac_unitary_system?(air_loop_hvac)
     is_unitary_system = false
     air_loop_hvac.supplyComponents.each do |component|
@@ -493,7 +504,6 @@ class HVACHydronicGSHP < OpenStudio::Measure::ModelMeasure
           runner.registerInfo("SupplyAirFlowRateMethodDuringHeatingOperation reset to use 'Autosize' method")
         end
 
-
       end
     end
 
@@ -542,7 +552,6 @@ class HVACHydronicGSHP < OpenStudio::Measure::ModelMeasure
     ground_loop_sizing = ground_loop.sizingPlant
     ground_loop_sizing.setLoopType('Condenser')
     ground_loop_sizing.setDesignLoopExitTemperature((ground_loop_sp_c + ground_loop_sp_h) / 2) # averaging the range
-
 
     # Create and add a pump to the loop: variable speed, as the measure documentation specifies for the ground loop.
     # It runs continuously at no less than 30% of design flow (set with the heat exchanger flows below). EnergyPlus
@@ -669,7 +678,6 @@ class HVACHydronicGSHP < OpenStudio::Measure::ModelMeasure
     # heat_exchanger.addToNode(inlet) ##AA commented this out and added line below 7/12
     intermed_htg_cond_loop.addDemandBranchForComponent(inter_htg_heat_exchanger) # #AA added this 7/13
 
-
     # #Add intermediate cooling condenser loop
     intermed_clg_cond_loop = OpenStudio::Model::PlantLoop.new(model)
     runner.registerInfo('Intermediate Cooling Condenser Loop added.')
@@ -687,7 +695,6 @@ class HVACHydronicGSHP < OpenStudio::Measure::ModelMeasure
     intermed_clg_cond_loop_setpoint_manager.setName('Intermediate Clg Cond Loop Supply Temp Setpoint Manager')
     intermed_clg_cond_loop_setpoint_manager.addToNode(intermed_clg_cond_loop.supplyOutletNode)
 
-
     # Add HX to connect clg loop and intermediate loop
     inter_clg_heat_exchanger = OpenStudio::Model::HeatExchangerFluidToFluid.new(model)
     inter_clg_heat_exchanger.setName('Intermediate heat ex--clg')
@@ -696,7 +703,6 @@ class HVACHydronicGSHP < OpenStudio::Measure::ModelMeasure
     inter_clg_heat_exchanger.setHeatTransferMeteringEndUseType('LoopToLoop')
     # heat_exchanger.addToNode(inlet) ##AA commented this out and added line below 7/12
     intermed_clg_cond_loop.addDemandBranchForComponent(inter_clg_heat_exchanger) # #AA added this 7/13
-
 
     # add a pump to the intermediate clg condenser loop
     pump_clg_intermed_loop = OpenStudio::Model::PumpConstantSpeed.new(model)
@@ -724,7 +730,6 @@ class HVACHydronicGSHP < OpenStudio::Measure::ModelMeasure
     # pump.addToNode(hp_loop.supplyInletNode) ##AA commented out
     pump.addToNode(cond_loop.supplyInletNode)
     pump.setPumpControlType('Continuous')
-
 
     # #AA added below for case where no CHW loop present
 
@@ -793,6 +798,7 @@ class HVACHydronicGSHP < OpenStudio::Measure::ModelMeasure
         end
         # only single-speed DX units are converted; the typical models also carry other unitary types
         next unless sys.coolingCoil.is_initialized && sys.coolingCoil.get.to_CoilCoolingDXSingleSpeed.is_initialized
+
         coil = sys.coolingCoil.get.to_CoilCoolingDXSingleSpeed.get
         if sys.supplementalHeatingCoil.is_initialized && sys.supplementalHeatingCoil.get.to_CoilHeatingElectric.is_initialized
           sup_htg_coil = sys.supplementalHeatingCoil.get.to_CoilHeatingElectric.get
@@ -862,7 +868,6 @@ class HVACHydronicGSHP < OpenStudio::Measure::ModelMeasure
 
     cap_coils_comb = cap_coils + unitary_cap
 
-
     ### end of additions for no chw loop case
     # get chw coil's air outlet node
 
@@ -898,9 +903,11 @@ class HVACHydronicGSHP < OpenStudio::Measure::ModelMeasure
         # units, coil systems or data center CRAH units, and coils without a node outlet, are left alone
         next if coil.containingZoneHVACComponent.is_initialized || coil.containingHVACComponent.is_initialized
         next unless coil.airLoopHVAC.is_initialized
+
         coil_loop = coil.airLoopHVAC.get
         next if coil_loop.name.to_s.match?(/\b(CRAC|CRAH)\b/i) || coil_loop.thermalZones.any? { |z| OpenstudioStandards::HVAC.respond_to?(:thermal_zone_data_center?) && OpenstudioStandards::HVAC.thermal_zone_data_center?(z) }
         next unless coil.airOutletModelObject.is_initialized && coil.airOutletModelObject.get.to_Node.is_initialized
+
         # autosize water and air flow rates
         coil.autosizeDesignWaterFlowRate
         coil.autosizeDesignAirFlowRate
@@ -950,7 +957,6 @@ class HVACHydronicGSHP < OpenStudio::Measure::ModelMeasure
       # end
       heating_heatpumps = []
 
-
       # calculate # of hps required
       working_des_cap_htg = [hp_des_cap_htg * 1000, elec_htg_cap].max
 
@@ -963,7 +969,6 @@ class HVACHydronicGSHP < OpenStudio::Measure::ModelMeasure
         no_hps = 1
         working_hp_cap_htg = elec_htg_cap.positive? ? elec_htg_cap : hp_des_cap_htg * 1000
       end
-
 
       (1..no_hps).each do |hp| # adding heat pumps to the loop
         # create water source heat pump object
@@ -994,7 +999,6 @@ class HVACHydronicGSHP < OpenStudio::Measure::ModelMeasure
         heatpump.setElectricInputtoOutputRatioModifierFunctionofPartLoadRatioCurve(hpwh_eir_plr)
         add_lookup_performance_data(model, heatpump, 'hydronic_gshp', 'Carrier_61WG_Glycol_90kW', runner)
 
-
         # adding the heat pump to the supply side of the heat pump loop
         # hp_loop.addSupplyBranchForComponent(heatpump) ##AA commented out
         cond_loop.addDemandBranchForComponent(heatpump) # #AA added
@@ -1022,9 +1026,6 @@ class HVACHydronicGSHP < OpenStudio::Measure::ModelMeasure
     # runner.registerInfo("coil outlet node#{coil.get.outletNode}")
 
     # end
-
-
-
 
     # if no_chillers == 0 && no_unit_sys == false
     # runner.registerAsNotApplicable('No chillers in model and unitary systems present--measure will not be applied.')
@@ -1127,7 +1128,6 @@ class HVACHydronicGSHP < OpenStudio::Measure::ModelMeasure
         pump.autosizeRatedPowerConsumption
       end
 
-
       working_des_cap_clg = [hp_des_cap_clg * 1000, cap_chiller].max
       # runner.registerInfo("cap chiller: #{cap_chiller}")
 
@@ -1154,7 +1154,6 @@ class HVACHydronicGSHP < OpenStudio::Measure::ModelMeasure
         heatpump.setReferenceCapacity(working_hp_cap_clg)
         # heatpump.setReferenceCapacity(hp_des_cap_htg*1000)
         # heatpump.setReferenceCoefficientofPerformance(cop)
-
 
         hpwh_eir_plr = OpenStudio::Model::CurveQuadratic.new(model)
         hpwh_eir_plr.setName('HPWH-EIR-PLR')
@@ -1184,7 +1183,6 @@ class HVACHydronicGSHP < OpenStudio::Measure::ModelMeasure
     end
 
     # end
-
 
     model.getBoilerHotWaters.sort.each do |boiler|
       # runner.registerInfo("starting hot water loop #{Time.now}")
@@ -1271,7 +1269,6 @@ class HVACHydronicGSHP < OpenStudio::Measure::ModelMeasure
         # heatpump.setElectricInputtoOutputRatioModifierFunctionofTemperatureCurve(hpwh_eir)
         heatpump.setElectricInputtoOutputRatioModifierFunctionofPartLoadRatioCurve(hpwh_eir_plr)
         add_lookup_performance_data(model, heatpump, 'hydronic_gshp', 'Carrier_61WG_Glycol_90kW', runner)
-
 
         # adding the heat pump to the supply side of the heat pump loop
         # hp_loop.addSupplyBranchForComponent(heatpump) ##AA commented out
@@ -1472,7 +1469,6 @@ class HVACHydronicGSHP < OpenStudio::Measure::ModelMeasure
       end
     end
 
-
     # Calculate maximum load on ground loop
     ground_loads_abs = ground_loads.map(&:abs)
     max_ground_loop_load = ground_loads_abs.max
@@ -1492,7 +1488,6 @@ class HVACHydronicGSHP < OpenStudio::Measure::ModelMeasure
     # for heatpump in cooling_heatpumps
     # heatpump.setSourceSideReferenceFlowRate(source_side_mcs)
     # end
-
 
     # Make directory for GHEDesigner simulation
     # ghedesigner_run_dir = "C:/Users/mprapros/Desktop/ghedesigner"
@@ -1627,7 +1622,6 @@ class HVACHydronicGSHP < OpenStudio::Measure::ModelMeasure
     ghx.setGFunctionReferenceRatio(reference_ratio)
     # ghx.setMaximumLengthofSimulation() # TODO
 
-
     # ratio of borehole radius (mm) to active length(m)
 
     # G function
@@ -1651,7 +1645,6 @@ class HVACHydronicGSHP < OpenStudio::Measure::ModelMeasure
     true
   end
 end
-
 
 # register the measure to be used by the application
 HVACHydronicGSHP.new.registerWithApplication

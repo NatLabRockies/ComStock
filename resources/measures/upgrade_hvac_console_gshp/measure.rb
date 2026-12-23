@@ -251,7 +251,6 @@ class AddConsoleGSHP < OpenStudio::Measure::ModelMeasure
       model.applySizingValues
     end
 
-
     # if a thermal zone started out with no equipment (aka it is unconditioned), skip this zone
     model.getThermalZones.each do |thermal_zone|
       if thermal_zone.equipment.empty?
@@ -385,8 +384,6 @@ class AddConsoleGSHP < OpenStudio::Measure::ModelMeasure
 
     # delete equipment from original loop
     equip_to_delete.each(&:remove)
-
-
 
     # get plant loops and remove
     # only relevant for direct evap coolers with baseboard gas boiler
@@ -623,8 +620,8 @@ class AddConsoleGSHP < OpenStudio::Measure::ModelMeasure
       end
       if occupancy_schedule.nil?
         occupancy_schedule = OpenstudioStandards::ThermalZone.thermal_zone_get_occupancy_schedule(thermal_zone,
-                                                                                                 sch_name: "#{thermal_zone.name} Occ Sch",
-                                                                                                 occupied_percentage_threshold: std.zone_hvac_unoccupied_threshold)
+                                                                                                  sch_name: "#{thermal_zone.name} Occ Sch",
+                                                                                                  occupied_percentage_threshold: std.zone_hvac_unoccupied_threshold)
       end
 
       # zone sizing

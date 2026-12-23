@@ -230,7 +230,6 @@ class HVACDCV < OpenStudio::Measure::ModelMeasure
     orig_hvac_code_comstock = model.getBuilding.additionalProperties.getFeatureAsString('hvac_as_constructed_template')
     std = Standard.build(orig_hvac_code_comstock.to_s)
 
-
     no_outdoor_air_loops = 0
     no_per_person_rates_loops = 0
     constant_volume_doas_loops = 0

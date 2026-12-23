@@ -119,7 +119,7 @@ class UpgradeHvacChiller < OpenStudio::Measure::ModelMeasure
   end
 
   # get pump specifications
-  def self.pump_specifications(applicable_pumps, pumps, std)
+  def self.pump_specifications(applicable_pumps, pumps, _std)
     # initialize variables
     pump_motor_eff_weighted_sum = 0.0
     pump_motor_bhp_weighted_sum = 0.0

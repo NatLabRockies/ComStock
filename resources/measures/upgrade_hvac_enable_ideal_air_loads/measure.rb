@@ -36,7 +36,6 @@
 # OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 # *******************************************************************************
 
-
 # dependencies
 require 'comstock-typical'
 
@@ -137,7 +136,6 @@ class UpgradeHvacEnableIdealAirLoads < OpenStudio::Measure::ModelMeasure
       ideal_loads.setName("Ideal Loads #{i + 1} #{zone_name[0, 55]}".strip)
     end
 
-
     # remove any EMS objects tied to ground HX; these will fail model since HVAC has been removed
     # get all EMS objects in the model
     ems_objects = model.getEnergyManagementSystemSensors +
@@ -158,7 +156,6 @@ class UpgradeHvacEnableIdealAirLoads < OpenStudio::Measure::ModelMeasure
       runner.registerInfo('Removing unused GSHP objects from the model.')
       object_to_remove.remove
     end
-
 
     # validity checks
     if ideal_loads_objects.empty?

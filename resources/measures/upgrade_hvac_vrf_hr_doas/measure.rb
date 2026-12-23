@@ -1075,7 +1075,6 @@ class HvacVrfHrDoas < OpenStudio::Measure::ModelMeasure
     [max_equiv_distance, max_net_vert_distance]
   end
 
-  # define what happens when the measure is run
   # Real energy recovery units stop the wheel and open bypass dampers when recovery would not help (90.1 section 6.5.6.1),
   # which removes the wheel's added fan pressure; EnergyPlus charges Nominal Electric Power whenever the HX is available.
   # An EMS program keeps the HX available only when it would warm or cool the outdoor air toward its outlet setpoint.
@@ -1129,6 +1128,7 @@ class HvacVrfHrDoas < OpenStudio::Measure::ModelMeasure
     true
   end
 
+  # define what happens when the measure is run
   def run(model, runner, user_arguments)
     super(model, runner, user_arguments)
 
@@ -1650,9 +1650,7 @@ class HvacVrfHrDoas < OpenStudio::Measure::ModelMeasure
     # Remove air aloops
     applicable_air_loops.each do |air_loop|
       # Don't remove airloops representing non-mechanically cooled systems
-      if !air_loop.additionalProperties.hasFeature('non_mechanically_cooled')
-        air_loop.remove
-      else
+      if air_loop.additionalProperties.hasFeature('non_mechanically_cooled')
         # Remove heating coil on
         air_loop.supplyComponents.each do |supply_comp|
           # Remove standalone heating coils
@@ -1669,6 +1667,8 @@ class HvacVrfHrDoas < OpenStudio::Measure::ModelMeasure
             end
           end
         end
+      else
+        air_loop.remove
       end
     end
     # Zone equipment for applicable thermal zones or non-applicable mz thermal zones needing new equipment

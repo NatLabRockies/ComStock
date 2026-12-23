@@ -3,6 +3,7 @@
 import argparse
 from copy import deepcopy
 from datetime import datetime
+import getpass
 import json
 from joblib import Parallel, delayed
 import logging
@@ -216,7 +217,11 @@ class ComStockBaseSampler:
 
         tmp_csv_path = os.path.join(self.tmp_dir, self.tsv_dirname, 'buildstock.csv')
 
-        username = os.getlogin()
+        # os.getlogin() needs a controlling terminal, which CI runners do not have.
+        try:
+            username = os.getlogin()
+        except OSError:
+            username = getpass.getuser()
         now = datetime.now()
         date = now.strftime("%Y%m%d-%H%m")
         if self.sample_number <= 0:
@@ -616,6 +621,10 @@ def parse_arguments():
     parser.add_argument(
         '-p', '--precomputed', type=str, default=None, help='Path to optional CSV specifying precomputed sample attrs'
     )
+    parser.add_argument(
+        '-s', '--seed', type=int, default=None, help='Random seed for Sobol shifts or pseudorandom draws, for a '\
+        'reproducible sample'
+    )
     argument = parser.parse_args()
     if argument.verbose:
         logger.setLevel('DEBUG')
@@ -625,6 +634,9 @@ def main():
     args = parse_arguments()
     for arg in vars(args):
         logger.debug(f'{arg} = {getattr(args, arg)}')
+    if args.seed is not None:
+        random.seed(args.seed)
+        np.random.seed(args.seed)
 
     sampler = ComStockBaseSampler(
         tsv_version=args.tsv_version,

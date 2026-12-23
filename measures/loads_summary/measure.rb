@@ -44,25 +44,31 @@ class LoadsSummary < OpenStudio::Measure::ReportingMeasure
     return outs
   end
 
+  # TODO: describe what components does.
+  #
+  # @return [TODO] TODO
   def components
     [
-    'people_gain',
-    'light_gain',
-    'equip_gain',
-    'ref_equip_gain',
-    'win_sol',
-    'ext_wall',
-    'fnd_wall',
-    'roof',
-    'ext_flr',
-    'gnd_flr',
-    'win_cond',
-    'door',
-    'infil',
-    'vent'
+      'people_gain',
+      'light_gain',
+      'equip_gain',
+      'ref_equip_gain',
+      'win_sol',
+      'ext_wall',
+      'fnd_wall',
+      'roof',
+      'ext_flr',
+      'gnd_flr',
+      'win_cond',
+      'door',
+      'infil',
+      'vent'
     ]
   end
 
+  # TODO: describe what modes does.
+  #
+  # @return [TODO] TODO
   def modes
     [
       'htg',
@@ -71,6 +77,9 @@ class LoadsSummary < OpenStudio::Measure::ReportingMeasure
     ]
   end
 
+  # TODO: describe what variables_names does.
+  #
+  # @return [TODO] TODO
   def variables_names
     [
       'Zone Air Heat Balance System Air Transfer Rate',
@@ -105,6 +114,12 @@ class LoadsSummary < OpenStudio::Measure::ReportingMeasure
     ]
   end
 
+  # TODO: describe what get_surface_names_areas_by_bc_and_type does.
+  #
+  # @param zone [TODO] TODO
+  # @param boundary_conditions [TODO] TODO
+  # @param type [TODO] TODO
+  # @return [TODO] TODO
   def get_surface_names_areas_by_bc_and_type(zone, boundary_conditions, type)
     surface_info = {}
     zone.spaces.each do |space|
@@ -116,6 +131,11 @@ class LoadsSummary < OpenStudio::Measure::ReportingMeasure
     surface_info
   end
 
+  # TODO: describe what get_subsurface_names_areas_by_type does.
+  #
+  # @param zone [TODO] TODO
+  # @param type [TODO] TODO
+  # @return [TODO] TODO
   def get_subsurface_names_areas_by_type(zone, type)
     subsurface_info = {}
     zone.spaces.each do |space|
@@ -129,6 +149,10 @@ class LoadsSummary < OpenStudio::Measure::ReportingMeasure
     subsurface_info
   end
 
+  # TODO: describe what get_internal_mass_names_areas does.
+  #
+  # @param zone [TODO] TODO
+  # @return [TODO] TODO
   def get_internal_mass_names_areas(zone)
     internal_mass_info = {}
     zone.spaces.each do |space|
@@ -145,6 +169,10 @@ class LoadsSummary < OpenStudio::Measure::ReportingMeasure
     internal_mass_info
   end
 
+  # TODO: describe what get_surface_info does.
+  #
+  # @param model [OpenStudio::Model::Model] OpenStudio model
+  # @return [TODO] TODO
   def get_surface_info(model)
     surf_h = {}
 
@@ -175,7 +203,6 @@ class LoadsSummary < OpenStudio::Measure::ReportingMeasure
   # If you mean to modify the model in a significant way, use a `ModelMeasure`
   # NOTE: this method will ONLY be called if you use the C++ CLI, not the `classic` (Ruby) one
   def modelOutputRequests(model, runner, user_arguments)
-
     timeseries_output = runner.getBoolArgumentValue('timeseries_output', user_arguments)
 
     # request advanced reporting for window heat gain components
@@ -194,16 +221,14 @@ class LoadsSummary < OpenStudio::Measure::ReportingMeasure
         py_out_var.setUpdateFrequency('ZoneTimestep')
         py_out_var.setUnits('J')
 
-
         # add a regular output variable that references it
-        out_var = OpenStudio::Model::OutputVariable.new("PythonPlugin:OutputVariable", model)
+        out_var = OpenStudio::Model::OutputVariable.new('PythonPlugin:OutputVariable', model)
         out_var.setKeyValue(py_out_var.nameString)
         if timeseries_output
           out_var.setReportingFrequency('Timestep')
         else
           out_var.setReportingFrequency('RunPeriod')
         end
-
       end
     end
 
@@ -237,7 +262,7 @@ class LoadsSummary < OpenStudio::Measure::ReportingMeasure
 
     # write the python plugin file to resources dir
     plugin_dir = File.join(Dir.pwd, 'python_EMS')
-    FileUtils.mkdir_p(plugin_dir) unless File.exist?(plugin_dir)
+    FileUtils.mkdir_p(plugin_dir)
     plugin_path = File.join(plugin_dir, 'in.py')
     File.write(plugin_path, py_out)
 
@@ -255,10 +280,22 @@ class LoadsSummary < OpenStudio::Measure::ReportingMeasure
     return true
   end
 
+  # TODO: describe what get_timeseries_array does.
+  #
+  # @param runner [OpenStudio::Measure::OSRunner] OpenStudio measure runner
+  # @param sql [TODO] TODO
+  # @param env_period [TODO] TODO
+  # @param timestep [TODO] TODO
+  # @param variable_name [TODO] TODO
+  # @param key_value [TODO] TODO
+  # @param num_timesteps [TODO] TODO
+  # @param expected_units [TODO] TODO
+  # @param desired_units [TODO] TODO
+  # @return [TODO] TODO
   def get_timeseries_array(runner, sql, env_period, timestep, variable_name, key_value, num_timesteps, expected_units = nil, desired_units = nil)
     time_series_array = []
     time_series = sql.timeSeries(env_period, timestep, variable_name, key_value)
-    if time_series.is_initialized #checks to see if time_series exists
+    if time_series.is_initialized # checks to see if time_series exists
       time_series = time_series.get
       # Check the units
       unless expected_units.nil?
@@ -270,7 +307,7 @@ class LoadsSummary < OpenStudio::Measure::ReportingMeasure
         if !desired_units.nil? && time_series.units != desired_units
           begin
             conversion = OpenStudio.convert(1.0, time_series.units, desired_units).get
-            time_series = time_series * conversion
+            time_series *= conversion
           rescue StandardError => e
             runner.registerError("Failed to convert units from #{time_series.units} to #{desired_units} for #{variable_name}: #{e.message}")
             return Array.new(num_timesteps, 0.0)
@@ -288,8 +325,16 @@ class LoadsSummary < OpenStudio::Measure::ReportingMeasure
     return time_series_array
   end
 
+  # TODO: describe what get_runperiod_variable_value does.
+  #
+  # @param runner [OpenStudio::Measure::OSRunner] OpenStudio measure runner
+  # @param sql [TODO] TODO
+  # @param env_period [TODO] TODO
+  # @param key_value [TODO] TODO
+  # @param desired_units [TODO] TODO
+  # @return [TODO] TODO
   def get_runperiod_variable_value(runner, sql, env_period, key_value, desired_units = nil)
-    query = %{
+    query = %(
     SELECT rvd.VariableValue
     FROM ReportVariableData AS rvd
     JOIN ReportVariableDataDictionary AS rvdd
@@ -300,11 +345,11 @@ class LoadsSummary < OpenStudio::Measure::ReportingMeasure
     AND rvdd.VariableName = 'PythonPlugin:OutputVariable'
     AND rvdd.ReportingFrequency = 'Run Period'
     AND t.IntervalType = 4;
-    }
+    )
 
     result = sql.execAndReturnFirstDouble(query)
     if result.empty?
-      runner.registerError('Cannot find run period variable value for ' + key_value)
+      runner.registerError("Cannot find run period variable value for #{key_value}")
       return false
     else
       result = result.get
@@ -345,11 +390,9 @@ class LoadsSummary < OpenStudio::Measure::ReportingMeasure
     ann_env_pd = nil
     sql_file.availableEnvPeriods.each do |env_pd|
       env_type = sql_file.environmentType(env_pd)
-      if env_type.is_initialized
-        if env_type.get == OpenStudio::EnvironmentType.new('WeatherRunPeriod')
-          ann_env_pd = env_pd
-          break
-        end
+      if env_type.is_initialized && (env_type.get == OpenStudio::EnvironmentType.new('WeatherRunPeriod'))
+        ann_env_pd = env_pd
+        break
       end
     end
 

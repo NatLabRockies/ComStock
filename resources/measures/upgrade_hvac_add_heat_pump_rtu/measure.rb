@@ -828,6 +828,11 @@ class AddHeatPumpRtu < OpenStudio::Measure::ModelMeasure
   end
 
   # bilinear interpolation of a two-variable TableLookup; inputs are clamped to the table bounds
+  #
+  # @param runner [OpenStudio::Measure::OSRunner] OpenStudio measure runner
+  # @param lookup_table [TODO] TODO
+  # @param input1 [TODO] TODO
+  # @param input2 [TODO] TODO
   # @return [Double, false] interpolated value, or false if the table is not two-dimensional or is malformed
   def self.get_dep_var_from_lookup_table_with_interpolation(runner, lookup_table, input1, input2)
     unless lookup_table.independentVariables.size == 2
@@ -1132,7 +1137,6 @@ class AddHeatPumpRtu < OpenStudio::Measure::ModelMeasure
     end
   end
 
-  # define what happens when the measure is run
   # Real energy recovery units stop the wheel and open bypass dampers when recovery would not help (90.1 section 6.5.6.1),
   # which removes the wheel's added fan pressure; EnergyPlus charges Nominal Electric Power whenever the HX is available.
   # An EMS program keeps the HX available only when it would warm or cool the outdoor air toward its outlet setpoint.
@@ -1186,6 +1190,7 @@ class AddHeatPumpRtu < OpenStudio::Measure::ModelMeasure
     true
   end
 
+  # define what happens when the measure is run
   def run(model, runner, user_arguments)
     super(model, runner, user_arguments)
 

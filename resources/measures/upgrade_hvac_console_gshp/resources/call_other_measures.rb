@@ -94,6 +94,11 @@ def call_walls(model, runner)
   [walls_result, runner]
 end
 
+# TODO: describe what call_roof does.
+#
+# @param model [OpenStudio::Model::Model] OpenStudio model
+# @param runner [OpenStudio::Measure::OSRunner] OpenStudio measure runner
+# @return [TODO] TODO
 def call_roof(model, runner)
   roof_measure_path = File.join(__dir__, '../../upgrade_env_roof_insul_aedg/measure.rb')
   unless File.exist?(roof_measure_path)
@@ -113,6 +118,11 @@ def call_roof(model, runner)
   [roof_result, runner]
 end
 
+# TODO: describe what call_windows does.
+#
+# @param model [OpenStudio::Model::Model] OpenStudio model
+# @param runner [OpenStudio::Measure::OSRunner] OpenStudio measure runner
+# @return [TODO] TODO
 def call_windows(model, runner)
   windows_measure_path = File.join(__dir__, '../../upgrade_env_new_aedg_windows/measure.rb')
   unless File.exist?(windows_measure_path)
@@ -132,6 +142,11 @@ def call_windows(model, runner)
   [windows_result, runner]
 end
 
+# TODO: describe what call_lighting does.
+#
+# @param model [OpenStudio::Model::Model] OpenStudio model
+# @param runner [OpenStudio::Measure::OSRunner] OpenStudio measure runner
+# @return [TODO] TODO
 def call_lighting(model, runner)
   lighting_measure_path = File.join(__dir__, '../../upgrade_light_led/measure.rb')
   unless File.exist?(lighting_measure_path)

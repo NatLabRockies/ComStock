@@ -43,6 +43,25 @@ require 'date'
 
 # start the measure
 class QOIReport < OpenStudio::Measure::ReportingMeasure
+  # Values calculated from EnergyPlus results differ in their last digits between otherwise identical runs,
+  # likely because floating-point math differs between CPUs. Registering them with this many significant
+  # digits keeps results the same on every run. Daily peaks come from single timesteps, so they drift more
+  # (up to about 1e-9 relative) than averages and totals (below 1e-11). Peak timing hours do not drift.
+  DAILY_PEAK_SIGNIFICANT_DIGITS = 4
+  SIGNIFICANT_DIGITS = 6
+
+  # Rounds a Float to a number of significant digits; returns any other value, and zero, NaN and infinite
+  # values, unchanged.
+  #
+  # @param value [Object] value to round
+  # @param digits [Integer] significant digits to keep
+  # @return [Object] the rounded Float, or value unchanged
+  def round_to_significant_digits(value, digits)
+    return value unless value.is_a?(Float) && value.finite? && !value.zero?
+
+    value.round(digits - 1 - Math.log10(value.abs).floor).to_f
+  end
+
   # human readable name
   def name
     'QOI Report'
@@ -86,6 +105,9 @@ class QOIReport < OpenStudio::Measure::ReportingMeasure
     result
   end
 
+  # TODO: describe what grid_regions does.
+  #
+  # @return [TODO] TODO
   def grid_regions
     grid_regions = [
       'AZNMc',
@@ -116,6 +138,9 @@ class QOIReport < OpenStudio::Measure::ReportingMeasure
     return grid_regions
   end
 
+  # TODO: describe what seasons does.
+  #
+  # @return [TODO] TODO
   def seasons
     return {
       'winter' => [-1e9, 55],
@@ -126,6 +151,9 @@ class QOIReport < OpenStudio::Measure::ReportingMeasure
     }
   end
 
+  # TODO: describe what months does.
+  #
+  # @return [TODO] TODO
   def months
     {
       'jan' => 1,
@@ -143,6 +171,9 @@ class QOIReport < OpenStudio::Measure::ReportingMeasure
     }
   end
 
+  # TODO: describe what average_daily_base_magnitude_by_season does.
+  #
+  # @return [TODO] TODO
   def average_daily_base_magnitude_by_season
     output_names = []
     seasons.each do |season, _temperature_range|
@@ -151,6 +182,9 @@ class QOIReport < OpenStudio::Measure::ReportingMeasure
     output_names
   end
 
+  # TODO: describe what average_daily_peak_magnitude_by_season does.
+  #
+  # @return [TODO] TODO
   def average_daily_peak_magnitude_by_season
     output_names = []
     seasons.each do |season, _temperature_range|
@@ -159,6 +193,9 @@ class QOIReport < OpenStudio::Measure::ReportingMeasure
     output_names
   end
 
+  # TODO: describe what average_daily_peak_timing_by_season does.
+  #
+  # @return [TODO] TODO
   def average_daily_peak_timing_by_season
     output_names = []
     seasons.each do |season, _temperature_range|
@@ -167,6 +204,9 @@ class QOIReport < OpenStudio::Measure::ReportingMeasure
     output_names
   end
 
+  # TODO: describe what top_ten_daily_seasonal_peak_magnitude_by_season does.
+  #
+  # @return [TODO] TODO
   def top_ten_daily_seasonal_peak_magnitude_by_season
     output_names = []
     seasons.each do |season, _temperature_range|
@@ -175,6 +215,9 @@ class QOIReport < OpenStudio::Measure::ReportingMeasure
     output_names
   end
 
+  # TODO: describe what top_ten_seasonal_timing_of_peak_by_season does.
+  #
+  # @return [TODO] TODO
   def top_ten_seasonal_timing_of_peak_by_season
     output_names = []
     seasons.each do |season, _temperature_range|
@@ -183,6 +226,9 @@ class QOIReport < OpenStudio::Measure::ReportingMeasure
     output_names
   end
 
+  # TODO: describe what min_daily_peak_by_month does.
+  #
+  # @return [TODO] TODO
   def min_daily_peak_by_month
     output_names = []
     months.each do |month, _month_val|
@@ -191,6 +237,9 @@ class QOIReport < OpenStudio::Measure::ReportingMeasure
     output_names
   end
 
+  # TODO: describe what q1_daily_peak_by_month does.
+  #
+  # @return [TODO] TODO
   def q1_daily_peak_by_month
     output_names = []
     months.each do |month, _month_val|
@@ -199,6 +248,9 @@ class QOIReport < OpenStudio::Measure::ReportingMeasure
     output_names
   end
 
+  # TODO: describe what med_daily_peak_by_month does.
+  #
+  # @return [TODO] TODO
   def med_daily_peak_by_month
     output_names = []
     months.each do |month, _month_val|
@@ -207,6 +259,9 @@ class QOIReport < OpenStudio::Measure::ReportingMeasure
     output_names
   end
 
+  # TODO: describe what q3_daily_peak_by_month does.
+  #
+  # @return [TODO] TODO
   def q3_daily_peak_by_month
     output_names = []
     months.each do |month, _month_val|
@@ -215,6 +270,9 @@ class QOIReport < OpenStudio::Measure::ReportingMeasure
     output_names
   end
 
+  # TODO: describe what max_daily_peak_by_month does.
+  #
+  # @return [TODO] TODO
   def max_daily_peak_by_month
     output_names = []
     months.each do |month, _month_val|
@@ -223,6 +281,9 @@ class QOIReport < OpenStudio::Measure::ReportingMeasure
     output_names
   end
 
+  # TODO: describe what mean_daily_peak_by_month does.
+  #
+  # @return [TODO] TODO
   def mean_daily_peak_by_month
     output_names = []
     months.each do |month, _month_val|
@@ -231,6 +292,9 @@ class QOIReport < OpenStudio::Measure::ReportingMeasure
     output_names
   end
 
+  # TODO: describe what mean_daily_peak_grid_window_by_month does.
+  #
+  # @return [TODO] TODO
   def mean_daily_peak_grid_window_by_month
     output_names = []
     months.each do |month, _month_val|
@@ -239,6 +303,9 @@ class QOIReport < OpenStudio::Measure::ReportingMeasure
     output_names
   end
 
+  # TODO: describe what mean_daily_peak_grid_peak_by_month does.
+  #
+  # @return [TODO] TODO
   def mean_daily_peak_grid_peak_by_month
     output_names = []
     months.each do |month, _month_val|
@@ -247,6 +314,9 @@ class QOIReport < OpenStudio::Measure::ReportingMeasure
     output_names
   end
 
+  # TODO: describe what med_daily_peak_timing_by_month does.
+  #
+  # @return [TODO] TODO
   def med_daily_peak_timing_by_month
     output_names = []
     months.each do |month, _month_val|
@@ -255,6 +325,9 @@ class QOIReport < OpenStudio::Measure::ReportingMeasure
     output_names
   end
 
+  # TODO: describe what total_electricity_by_month does.
+  #
+  # @return [TODO] TODO
   def total_electricity_by_month
     output_names = []
     months.each do |month, _month_val|
@@ -263,6 +336,9 @@ class QOIReport < OpenStudio::Measure::ReportingMeasure
     output_names
   end
 
+  # TODO: describe what outputs does.
+  #
+  # @return [TODO] TODO
   def outputs
     output_names = []
     output_names += average_daily_base_magnitude_by_season
@@ -381,11 +457,13 @@ class QOIReport < OpenStudio::Measure::ReportingMeasure
     seasons.each do |season, temperature_range|
       # Average daily base magnitude (by season) (3)
       report_sim_output(runner, "average_minimum_daily_use_#{season}_kw",
-                        average_daily_use(timeseries, temperature_range, 'min'), '', '')
+                        average_daily_use(timeseries, temperature_range, 'min'), '', '',
+                        significant_digits: SIGNIFICANT_DIGITS)
 
       # Average daily peak magnitude (by season) (3)
       report_sim_output(runner, "average_maximum_daily_use_#{season}_kw",
-                        average_daily_use(timeseries, temperature_range, 'max'), '', '')
+                        average_daily_use(timeseries, temperature_range, 'max'), '', '',
+                        significant_digits: SIGNIFICANT_DIGITS)
 
       # Average daily peak timing (by season) (3)
       report_sim_output(runner, "average_maximum_daily_timing_#{season}_hour",
@@ -393,7 +471,8 @@ class QOIReport < OpenStudio::Measure::ReportingMeasure
 
       # Top 10 daily seasonal peak magnitude (2)
       report_sim_output(runner, "average_of_top_ten_highest_peaks_use_#{season}_kw",
-                        average_daily_use(timeseries, temperature_range, 'max', 10), '', '')
+                        average_daily_use(timeseries, temperature_range, 'max', 10), '', '',
+                        significant_digits: SIGNIFICANT_DIGITS)
 
       # Top 10 seasonal timing of peak (2)
       report_sim_output(runner, "average_of_top_ten_highest_peaks_timing_#{season}_hour",
@@ -403,27 +482,31 @@ class QOIReport < OpenStudio::Measure::ReportingMeasure
     months.each do |month, month_val|
       # Daily peak minimum by month (12)
       report_sim_output(runner, "minimum_daily_peak_#{month}_kw",
-                        daily_peak_stats_by_month(timeseries, month_val, 'min'), '', '')
+                        daily_peak_stats_by_month(timeseries, month_val, 'min'), '', '',
+                        significant_digits: DAILY_PEAK_SIGNIFICANT_DIGITS)
 
       # Daily peak first quartile (25%) by month (12)
       report_sim_output(runner, "q1_daily_peak_#{month}_kw", daily_peak_stats_by_month(timeseries, month_val, 'q1'),
-                        '', '')
+                        '', '', significant_digits: DAILY_PEAK_SIGNIFICANT_DIGITS)
 
       # Daily peak median by month (12)
       report_sim_output(runner, "median_daily_peak_#{month}_kw",
-                        daily_peak_stats_by_month(timeseries, month_val, 'med'), '', '')
+                        daily_peak_stats_by_month(timeseries, month_val, 'med'), '', '',
+                        significant_digits: DAILY_PEAK_SIGNIFICANT_DIGITS)
 
       # Daily peak third quartile (75%) by month (12)
       report_sim_output(runner, "q3_daily_peak_#{month}_kw", daily_peak_stats_by_month(timeseries, month_val, 'q3'),
-                        '', '')
+                        '', '', significant_digits: DAILY_PEAK_SIGNIFICANT_DIGITS)
 
       # Daily peak maximum by month (12)
       report_sim_output(runner, "maximum_daily_peak_#{month}_kw",
-                        daily_peak_stats_by_month(timeseries, month_val, 'max'), '', '')
+                        daily_peak_stats_by_month(timeseries, month_val, 'max'), '', '',
+                        significant_digits: DAILY_PEAK_SIGNIFICANT_DIGITS)
 
       # Daily peak average by month (12)
       report_sim_output(runner, "mean_daily_peak_#{month}_kw",
-                        daily_peak_stats_by_month(timeseries, month_val, 'mean'), '', '')
+                        daily_peak_stats_by_month(timeseries, month_val, 'mean'), '', '',
+                        significant_digits: DAILY_PEAK_SIGNIFICANT_DIGITS)
 
       if grid_region_intialized
         # Daily peak average during grid peak window by month (12)
@@ -431,14 +514,16 @@ class QOIReport < OpenStudio::Measure::ReportingMeasure
                           "mean_daily_peak_grid_window_#{month}_kw",
                           daily_peak_stats_on_grid_peak_by_month(model, 4, timeseries, month_val, 'mean'),
                           '',
-                          '')
+                          '',
+                          significant_digits: SIGNIFICANT_DIGITS)
 
         # Daily peak average on grid peak by month (12)
         report_sim_output(runner,
                           "mean_daily_peak_grid_peak_#{month}_kw",
                           daily_peak_stats_on_grid_peak_by_month(model, 1, timeseries, month_val, 'mean'),
                           '',
-                          '')
+                          '',
+                          significant_digits: SIGNIFICANT_DIGITS)
       end
 
       # Daily peak timing median by month (12)
@@ -447,7 +532,8 @@ class QOIReport < OpenStudio::Measure::ReportingMeasure
 
       # Energy by month (12)
       report_sim_output(runner, "total_electricity_use_#{month}_kwh", monthly_energy(timeseries, month_val, 'total'),
-                        '', '')
+                        '', '',
+                        significant_digits: SIGNIFICANT_DIGITS)
     end
 
     sql_file.close
@@ -455,6 +541,13 @@ class QOIReport < OpenStudio::Measure::ReportingMeasure
     true
   end
 
+  # TODO: describe what average_daily_use does.
+  #
+  # @param timeseries [TODO] TODO
+  # @param temperature_range [TODO] TODO
+  # @param min_or_max [TODO] TODO
+  # @param top [TODO] TODO
+  # @return [TODO] TODO
   def average_daily_use(timeseries, temperature_range, min_or_max, top = 'all')
     daily_vals = []
     timeseries['total_site_electricity_kw'].each_slice(24).with_index do |kws, i|
@@ -481,6 +574,13 @@ class QOIReport < OpenStudio::Measure::ReportingMeasure
     daily_vals.inject { |sum, el| sum + el }.to_f / daily_vals.size
   end
 
+  # TODO: describe what average_daily_timing does.
+  #
+  # @param timeseries [TODO] TODO
+  # @param temperature_range [TODO] TODO
+  # @param min_or_max [TODO] TODO
+  # @param top [TODO] TODO
+  # @return [TODO] TODO
   def average_daily_timing(timeseries, temperature_range, min_or_max, top = 'all')
     daily_vals = { 'hour' => [], 'use' => [] }
     timeseries['total_site_electricity_kw'].each_slice(24).with_index do |kws, i|
@@ -513,6 +613,11 @@ class QOIReport < OpenStudio::Measure::ReportingMeasure
     daily_vals.inject { |sum, el| sum + el }.to_f / daily_vals.size
   end
 
+  # TODO: describe what day_of_year_to_date does.
+  #
+  # @param day_of_year [TODO] TODO
+  # @param year [TODO] TODO
+  # @return [TODO] TODO
   def day_of_year_to_date(day_of_year, year)
     date = Date.new(year, 1, 1) + day_of_year - 1
     month = date.month
@@ -520,6 +625,11 @@ class QOIReport < OpenStudio::Measure::ReportingMeasure
     [month, day]
   end
 
+  # TODO: describe what calculate_percentile does.
+  #
+  # @param array [TODO] TODO
+  # @param percentile [TODO] TODO
+  # @return [TODO] TODO
   def calculate_percentile(array, percentile)
     sorted_array = array.sort
     n = sorted_array.length
@@ -534,6 +644,13 @@ class QOIReport < OpenStudio::Measure::ReportingMeasure
     ((1 - fractional_part) * lower_value) + (fractional_part * upper_value)
   end
 
+  # TODO: describe what daily_peak_stats_by_month does.
+  #
+  # @param timeseries [TODO] TODO
+  # @param month_val [TODO] TODO
+  # @param stats_option [TODO] TODO
+  # @param year [TODO] TODO
+  # @return [TODO] TODO
   def daily_peak_stats_by_month(timeseries, month_val, stats_option = 'max', year = 2018)
     daily_peak_by_month = []
     timeseries['total_site_electricity_kw'].each_slice(24).with_index do |kws, doy|
@@ -560,6 +677,13 @@ class QOIReport < OpenStudio::Measure::ReportingMeasure
     stats_by_month
   end
 
+  # TODO: describe what daily_peak_timing_stats_by_month does.
+  #
+  # @param timeseries [TODO] TODO
+  # @param month_val [TODO] TODO
+  # @param stats_option [TODO] TODO
+  # @param year [TODO] TODO
+  # @return [TODO] TODO
   def daily_peak_timing_stats_by_month(timeseries, month_val, stats_option = 'med', year = 2018)
     daily_peak_timing_by_month = []
     timeseries['total_site_electricity_kw'].each_slice(24).with_index do |kws, doy|
@@ -577,6 +701,12 @@ class QOIReport < OpenStudio::Measure::ReportingMeasure
     stats_by_month
   end
 
+  # TODO: describe what grid_peak_schedule does.
+  #
+  # @param model [OpenStudio::Model::Model] OpenStudio model
+  # @param peak_len [TODO] TODO
+  # @param timeseries [TODO] TODO
+  # @return [TODO] TODO
   def grid_peak_schedule(model, peak_len, timeseries)
     grid_region = model.getBuilding.additionalProperties.getFeatureAsString('grid_region')
     raise 'Unable to find grid region in model building additional properties' unless grid_region.is_initialized
@@ -591,6 +721,15 @@ class QOIReport < OpenStudio::Measure::ReportingMeasure
     return grid_peak_schedule
   end
 
+  # TODO: describe what daily_peak_stats_on_grid_peak_by_month does.
+  #
+  # @param model [OpenStudio::Model::Model] OpenStudio model
+  # @param peak_len [TODO] TODO
+  # @param timeseries [TODO] TODO
+  # @param month_val [TODO] TODO
+  # @param stats_option [TODO] TODO
+  # @param year [TODO] TODO
+  # @return [TODO] TODO
   def daily_peak_stats_on_grid_peak_by_month(model, peak_len, timeseries, month_val, stats_option = 'mean', year = 2018)
     grid_peaks = grid_peak_schedule(model, peak_len, timeseries)
     return nil if grid_peaks.nil?
@@ -611,6 +750,13 @@ class QOIReport < OpenStudio::Measure::ReportingMeasure
     stats_by_month
   end
 
+  # TODO: describe what monthly_energy does.
+  #
+  # @param timeseries [TODO] TODO
+  # @param month_val [TODO] TODO
+  # @param stats_option [TODO] TODO
+  # @param year [TODO] TODO
+  # @return [TODO] TODO
   def monthly_energy(timeseries, month_val, stats_option = 'total', year = 2018)
     daily_energy_by_month = []
     timeseries['total_site_electricity_kw'].each_slice(24).with_index do |kws, doy|
@@ -628,7 +774,18 @@ class QOIReport < OpenStudio::Measure::ReportingMeasure
     energy_by_month
   end
 
-  def report_sim_output(runner, name, total_val, os_units, desired_units, percent_of_val = 1.0)
+  # TODO: describe what report_sim_output does.
+  #
+  # @param runner [OpenStudio::Measure::OSRunner] OpenStudio measure runner
+  # @param name [TODO] TODO
+  # @param total_val [TODO] TODO
+  # @param os_units [TODO] TODO
+  # @param desired_units [TODO] TODO
+  # @param percent_of_val [TODO] TODO
+  # @param significant_digits [Integer, nil] significant digits to round to; nil does not round
+  # @return [TODO] TODO
+  def report_sim_output(runner, name, total_val, os_units, desired_units, percent_of_val = 1.0,
+                        significant_digits: nil)
     if total_val.nil?
       runner.registerInfo("Registering (blank) for #{name}.")
       return
@@ -639,6 +796,7 @@ class QOIReport < OpenStudio::Measure::ReportingMeasure
                    else
                      OpenStudio.convert(total_val, os_units, desired_units).get
                    end
+    val_in_units = round_to_significant_digits(val_in_units, significant_digits) if significant_digits
     runner.registerValue(name, val_in_units)
     runner.registerInfo("Registering #{val_in_units.round(2)} for #{name}.")
   end
