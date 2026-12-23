@@ -1,4 +1,4 @@
-\begin{center}
+\begingroup
 \small
 \begin{longtable}{|p{3in}|p{3in}|}
 \caption{Building Input Characteristics} \\ \hline
@@ -54,7 +54,7 @@ in.weather\_file\_TMY3                                                          
 in.climate\_zone\_building\_america                                              & DOE Building America climate zone                                                                                                                                    \\ \hline
 in.climate\_zone\_ashrae\_2006                                                   & ASHRAE Standard 169--2006                                                                                                                                                 \\ \hline
 in.iso\_region                                                                   & Electric system independent system operator/regional transmission organization (ISO/RTO) region                                                                                                                                       \\ \hline
-in.reeds\_balancing\_area                                                        & Balancing area ID for the NREL Regional Energy Deployment System (ReEDS) modeling tool                                                                                                                   \\ \hline
+in.reeds\_balancing\_area                                                        & Balancing area ID for the NLR Regional Energy Deployment System (ReEDS) modeling tool                                                                                                                   \\ \hline
 in.resstock\_county\_id                                                          & State abbreviation and county name                                                                                                                                   \\ \hline
 in.nhgis\_puma\_gisjoin                                                          & Census PUMA identifier in \href{https://www.nhgis.org/geographic-crosswalks\#details}{NHGIS format}                                                                  \\ \hline
 in.ejscreen\_census\_tract\_percentile\_for\_people\_of\_color                   & Percentile for \% people of color in building's census tract. See \href{https://www.epa.gov/ejscreen}{U.S. Environmental Protection Agency (EPA) Environmental Justice Screening and Mapping Tool (EJSCREEN) documentation} for details                       \\ \hline
@@ -69,4 +69,4 @@ in.include\_refrigeration\_technology\_level                                    
 in.year\_bin\_of\_last\_refrigeration\_replacement                               & Year bin of last refrigeration system replacement. Based on building year\_built, size\_bin, and year\_of\_simulation using DOE survival curves. Larger buildings are assumed to replace more frequently. \\ \hline
 in.refrigeration\_technology\_level                                              & Assigned refrigeration technology level (old, new, or advanced). Based on include\_refrigeration\_technology\_level, year\_bin\_of\_last\_refrigeration\_replacement, and size\_bin. Derived from DOE shipment data and ORNL performance curves. \\ \hline
 \end{longtable}
-\end{center}
+\endgroup

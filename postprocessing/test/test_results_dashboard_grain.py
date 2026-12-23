@@ -11,6 +11,7 @@ of the measure profiles, and the schema-drift guards around the gas column.
 
 import numpy as np
 import pandas as pd
+import pytest
 
 from comstockpostproc.results_dashboard import (ami_shapes, annual, distributions as dist, measures,
                                                 timeseries as ts)
@@ -106,6 +107,118 @@ def test_savings_distribution_counts_a_straddling_model_in_each_dimension_catego
     assert by_cz == {"5A": 2, "6A": 1}                                      # model 1 in BOTH zones
 
 
+def test_weighted_quantile_puts_equal_values_heaviest_first():
+    # Equal values with different weights: the buildings with no gas, or one model's rows in
+    # two divisions. Their order moves a quantile that falls beside them, and a sort by value
+    # alone leaves that order to numpy. The zeros here hold 10 of the 18, so the median is
+    # zero; with the lightest zero first it is 1.23.
+    v = np.array([0.0, 0.0, 0.0, 2.0, 2.0, 5.0, 9.0])
+    w = np.array([1.0, 6.0, 3.0, 4.0, 0.5, 2.0, 1.5])
+    qs = [0.05, 0.25, 0.5, 0.75, 0.95]
+    want = dist.weighted_quantile(v, w, qs)
+    rng = np.random.default_rng(7)
+    for _ in range(50):
+        p = rng.permutation(v.size)
+        assert dist.weighted_quantile(v[p], w[p], qs) == want
+    heaviest_first = np.array([6.0, 3.0, 1.0, 4.0, 0.5, 2.0, 1.5])
+    cdf = (np.cumsum(heaviest_first) - 0.5 * heaviest_first) / 18.0
+    assert want == pytest.approx(list(np.interp(qs, cdf, np.sort(v))))
+    assert want[:4] == [0.0, 0.0, 0.0, 2.0]
+
+
+def _two_state_models():
+    # model 1 is apportioned to two states with different tariffs; model 2 to one
+    return pd.DataFrame({
+        "bldg_id": [1, 1, 2],
+        "weight": [3.0, 1.0, 4.0],
+        "pct_site|fuel|site energy": [5.0, 5.0, 15.0],    # model-level: the same on every row
+        "pct_bill|fuel|total": [10.0, 30.0, 20.0],        # per state: differs between rows
+        "T|pct_bill": [10.0, 30.0, 20.0],
+        "D|climate_zone": ["5A", "5A", "6A"],
+    })
+
+
+def test_savings_distribution_weights_every_row_by_its_buildings():
+    rows = pd.DataFrame(measures.savings_distribution_rows(_two_state_models(), "3", "Measure"))
+    pooled = rows[rows.group == "fuel"].set_index("category")
+    site, bill = pooled.loc["site energy"], pooled.loc["total"]
+    assert site["mean"] == pytest.approx((3 * 5 + 1 * 5 + 4 * 15) / 8)   # model 1 with its whole weight
+    assert bill["mean"] == pytest.approx((3 * 10 + 1 * 30 + 4 * 20) / 8)  # each state's bill, its share
+    assert bill["p50"] == pytest.approx(
+        dist.weighted_quantile(np.array([10.0, 20.0, 30.0]), np.array([3.0, 4.0, 1.0]), [0.5])[0])
+    assert bill["n_models"] == 2 and bill["n_buildings"] == pytest.approx(8.0)
+    cz = rows[(rows.group == "climate_zone") & (rows.kind == "pct_bill")].set_index("category")
+    assert cz.loc["5A", "mean"] == pytest.approx((3 * 10 + 1 * 30) / 4)
+    assert cz.loc["5A", "n_buildings"] == pytest.approx(4.0) and cz.loc["6A", "n_models"] == 1
+
+
+def test_savings_distribution_reports_what_the_box_leaves_out():
+    # model 1 saves nothing in one state and 20% in the other; model 2's saving is
+    # undefined; model 3 saves 10%
+    frame = pd.DataFrame({
+        "bldg_id": [1, 1, 2, 3],
+        "weight": [3.0, 1.0, 4.0, 2.0],
+        "pct_bill|fuel|total": [0.0, 20.0, np.inf, 10.0],
+    })
+    (row,) = measures.savings_distribution_rows(frame, "3", "Measure")
+    assert (row["n_models"], row["n_zero"], row["n_undefined"]) == (2, 0, 1)
+    assert row["total_models"] == 3 and row["total_buildings"] == pytest.approx(10.0)
+    assert row["n_buildings"] == pytest.approx(3.0)                        # model 1's second row, model 3
+    assert row["zero_share_pct"] == pytest.approx(30.0)                    # model 1's first row
+    assert row["undefined_share_pct"] == pytest.approx(40.0)               # model 2
+
+
+def test_savings_distribution_does_not_depend_on_row_order():
+    rng = np.random.default_rng(1)
+    n = 400
+    ids = rng.integers(0, 150, n)
+    frame = pd.DataFrame({
+        "bldg_id": ids,
+        "weight": rng.uniform(0.1, 5.0, n),
+        "pct_site|fuel|site energy": (ids % 17).astype(float) - 3.0,   # model-level; zeros, negatives
+        "pct_bill|fuel|total": rng.normal(10.0, 8.0, n),                # differs between a model's rows
+        "usd_bill|fuel|total": rng.normal(0.5, 0.4, n),
+        "T|pct_bill": rng.normal(10.0, 8.0, n),
+        "D|building_type": np.where(ids % 2, "Office", "Retail"),
+    })
+    first = measures.savings_distribution_rows(frame, "1", "m")
+    assert len(first) == 5
+    for seed in range(3):
+        shuffled = frame.sample(frac=1.0, random_state=seed)
+        assert measures.savings_distribution_rows(shuffled, "1", "m") == first
+
+
+def test_savings_distribution_pooled_shortcut_matches_the_general_path():
+    # Pooled, a column that is the same on all of a model's rows takes a shortcut; a
+    # dimension with one category sends the same values through the general path.
+    rng = np.random.default_rng(2)
+    ids = rng.integers(0, 80, 300)
+    site = (ids % 13).astype(float) * 1.5 - 4.0
+    frame = pd.DataFrame({"bldg_id": ids, "weight": rng.uniform(0.2, 3.0, 300),
+                          "pct_site|fuel|site energy": site, "T|pct_site": site,
+                          "D|building_type": "Office"})
+    rows = measures.savings_distribution_rows(frame, "1", "m")
+    pooled = next(r for r in rows if r["group"] == "fuel")
+    one_type = next(r for r in rows if r["group"] == "building_type")
+    stats = [k for k in pooled if k not in ("group", "category")]
+    assert {k: pooled[k] for k in stats} == {k: one_type[k] for k in stats}
+
+
+def test_savings_distribution_without_weights_counts_each_model_once():
+    frame = _two_state_models().drop(columns="weight")
+    rows = pd.DataFrame(measures.savings_distribution_rows(frame, "3", "Measure"))
+    bill = rows[(rows.group == "fuel") & (rows.category == "total")].iloc[0]
+    assert bill["mean"] == pytest.approx((0.5 * 10 + 0.5 * 30 + 1 * 20) / 2)  # its rows share one vote
+    assert bill["n_buildings"] == pytest.approx(2.0)
+
+
+def test_measure_distribution_query_carries_the_weight():
+    have = {"weight", measures.SITE_PCT, measures.BILL_PCT_TOTAL}
+    sql = measures.build_dist_sql("run_md", "3", have)
+    assert "    bldg_id,\n    weight,\n" in sql
+    assert "weight" not in measures.build_dist_sql("run_md", "3", have - {"weight"})
+
+
 def test_roll_up_keeps_an_all_null_metric_null():
     fine = pd.DataFrame({
         "building_type": ["Hospital", "Hospital", "Office"],
@@ -131,3 +244,40 @@ def test_ami_membership_probe_joins_at_the_timeseries_grain():
     assert '" AS s' not in crawled and "t.s = m.state" not in crawled
     assert "ON t.b = m.bldg_id\n" in crawled
 
+
+def test_distributions_have_every_building_type_together():
+    """With no building type selected, the histogram is of every type together
+    (it used to be of the first type in the list). Its quartiles are in the
+    quantile table under the same name, so the two agree on a median."""
+    rng = np.random.default_rng(7)
+    types, n = ["Hospital", "SmallOffice", "Warehouse"], 240
+    shared = {"weight": rng.uniform(1, 5, n), "site_energy": rng.gamma(4, 5, n),
+              "electricity": rng.gamma(3, 4, n), "natural_gas": rng.gamma(2, 3, n)}
+    run = pd.DataFrame({"bldg_id": range(n), "building_type": rng.choice(types, n),
+                        "census_division": "Mountain", "vintage": "1990s",
+                        "sqft": rng.uniform(2e3, 9e4, n), **shared})
+    run.loc[0, "building_type"] = None           # a model with no building type is in no row
+    cbecs = pd.DataFrame({dist.BLDG_TYPE_COL: rng.choice(types, n), dist.CEN_DIV_COL: "Mountain",
+                          dist.VINTAGE_COL: "1990s", dist.SQFT_COL: rng.uniform(2e3, 9e4, n),
+                          "weight": shared["weight"],
+                          **{col: shared[m] for m, col in dist.EUI_METRICS.items()}})
+    quantiles, hists = dist.build_distributions({"run": run}, cbecs)
+
+    by_type = quantiles[(quantiles["dimension"] == "building_type") & (quantiles["btype"] == "All")]
+    every = by_type[by_type["category"] == dist.ALL_TYPES]
+    assert len(every) == 2 * len(dist.EUI_METRICS) * len(dist.BASES)      # each dataset, fuel, weighting
+    assert set(every["dataset"]) == {"run", "CBECS 2018"}
+    keys = ["dataset", "metric", "basis"]
+    parts = by_type[by_type["category"] != dist.ALL_TYPES].groupby(keys)
+    whole = every.set_index(keys)
+    # the same buildings as the building types added up, and a median among theirs
+    assert np.allclose(whole["weighted_total"], parts["weighted_total"].sum().reindex(whole.index))
+    assert (whole["n_models"] == parts["n_models"].sum().reindex(whole.index)).all()
+    assert (whole["p50"] >= parts["p50"].min().reindex(whole.index)).all()
+    assert (whole["p50"] <= parts["p50"].max().reindex(whole.index)).all()
+    assert whole.loc[("run", "site_energy", "count"), "n_models"] == n - 1
+
+    assert list(hists["building_type"].drop_duplicates()) == [*sorted(types), dist.ALL_TYPES]
+    together = hists[hists["building_type"] == dist.ALL_TYPES].groupby(keys)["weighted_share"]
+    assert (together.size() == dist.N_BINS).all() and np.allclose(together.sum(), 1.0)
+    assert len(together) == 2 * len(dist.EUI_METRICS) * len(dist.BASES)

@@ -105,6 +105,77 @@ class AddConsoleGSHP < OpenStudio::Measure::ModelMeasure
     is_unitary_system
   end
 
+  # Availability managers of a baseline air loop, recorded as settings so they outlive the loop's removal and can be
+  # given to the console unit's loop that replaces it. Night cycle zone lists are kept as zone names.
+  def availability_manager_settings(air_loop_hvac, runner)
+    settings = []
+    air_loop_hvac.availabilityManagers.each do |avm|
+      if avm.to_AvailabilityManagerNightCycle.is_initialized
+        nc = avm.to_AvailabilityManagerNightCycle.get
+        settings << { 'type' => 'NightCycle', 'applicability_schedule' => nc.applicabilitySchedule,
+                      'control_type' => nc.controlType, 'thermostat_tolerance' => nc.thermostatTolerance,
+                      'cycling_run_time_control_type' => nc.cyclingRunTimeControlType, 'cycling_run_time' => nc.cyclingRunTime,
+                      'cooling_zones' => nc.coolingControlThermalZones.map { |z| z.name.get },
+                      'heating_zones' => nc.heatingControlThermalZones.map { |z| z.name.get },
+                      'heating_fans_only_zones' => nc.heatingZoneFansOnlyThermalZones.map { |z| z.name.get } }
+      elsif avm.to_AvailabilityManagerOptimumStart.is_initialized
+        os = avm.to_AvailabilityManagerOptimumStart.get
+        settings << { 'type' => 'OptimumStart', 'applicability_schedule' => os.applicabilitySchedule,
+                      'control_type' => os.controlType, 'maximum_start_time' => os.maximumValueforOptimumStartTime,
+                      'control_algorithm' => os.controlAlgorithm, 'constant_gradient_cooling' => os.constantTemperatureGradientduringCooling,
+                      'constant_gradient_heating' => os.constantTemperatureGradientduringHeating,
+                      'initial_gradient_cooling' => os.initialTemperatureGradientduringCooling,
+                      'initial_gradient_heating' => os.initialTemperatureGradientduringHeating,
+                      'constant_start_time' => os.constantStartTime, 'number_of_previous_days' => os.numberofPreviousDays }
+      else
+        runner.registerWarning("Availability manager #{avm.name} (#{avm.iddObjectType.valueName}) on #{air_loop_hvac.name} is not carried over to the console GSHP loop.")
+      end
+    end
+    settings
+  end
+
+  # Give a console unit's loop the availability managers of the loop it replaces. The night cycle keeps its control
+  # type, tolerance, cycling run time and applicability schedule, with zone lists cut to this loop's zone; types that
+  # cycle only zone terminal fans cycle the console unit instead, the zone's only fan and heat source.
+  def add_availability_managers(model, air_loop_hvac, thermal_zone, settings)
+    zone_name = thermal_zone.name.get
+    settings.each do |s|
+      case s['type']
+      when 'NightCycle'
+        control_type = { 'CycleOnAnyZoneFansOnly' => 'CycleOnAny', 'CycleOnAnyHeatingZoneFansOnly' => 'CycleOnAnyHeatingZone' }.fetch(s['control_type'], s['control_type'])
+        nc = OpenStudio::Model::AvailabilityManagerNightCycle.new(model)
+        nc.setApplicabilitySchedule(s['applicability_schedule'])
+        nc.setControlType(control_type)
+        nc.setThermostatTolerance(s['thermostat_tolerance'])
+        nc.setCyclingRunTimeControlType(s['cycling_run_time_control_type'])
+        nc.setCyclingRunTime(s['cycling_run_time'])
+        case control_type
+        when 'CycleOnControlZone'
+          nc.setControlThermalZones([thermal_zone])
+        when 'CycleOnAnyCoolingOrHeatingZone', 'CycleOnAnyCoolingZone', 'CycleOnAnyHeatingZone'
+          nc.setCoolingControlThermalZones([thermal_zone]) if s['cooling_zones'].include?(zone_name)
+          heating = s['heating_zones'].include?(zone_name) || s['heating_fans_only_zones'].include?(zone_name)
+          nc.setHeatingControlThermalZones([thermal_zone]) if heating
+        end
+        air_loop_hvac.addAvailabilityManager(nc)
+      when 'OptimumStart'
+        os = OpenStudio::Model::AvailabilityManagerOptimumStart.new(model)
+        os.setApplicabilitySchedule(s['applicability_schedule'])
+        os.setControlType(s['control_type'])
+        os.setControlZone(thermal_zone) if s['control_type'] == 'ControlZone'
+        os.setMaximumValueforOptimumStartTime(s['maximum_start_time'])
+        os.setControlAlgorithm(s['control_algorithm'])
+        os.setConstantTemperatureGradientduringCooling(s['constant_gradient_cooling'])
+        os.setConstantTemperatureGradientduringHeating(s['constant_gradient_heating'])
+        os.setInitialTemperatureGradientduringCooling(s['initial_gradient_cooling'])
+        os.setInitialTemperatureGradientduringHeating(s['initial_gradient_heating'])
+        os.setConstantStartTime(s['constant_start_time'])
+        os.setNumberofPreviousDays(s['number_of_previous_days'])
+        air_loop_hvac.addAvailabilityManager(os)
+      end
+    end
+  end
+
   # Define the arguments that the user will input
   def arguments(_model)
     args = OpenStudio::Measure::OSArgumentVector.new
@@ -282,6 +353,10 @@ class AddConsoleGSHP < OpenStudio::Measure::ModelMeasure
         selected_air_loops << air_loop_hvac
         thermal_zone = air_loop_hvac.thermalZones[0]
         thermal_zone.equipment.each do |equip|
+          # zone exhaust fans (kitchen hoods, restrooms) are not part of the replaced system; keep them and their
+          # schedules so exhaust and makeup air stay as in the baseline
+          next if equip.to_FanZoneExhaust.is_initialized
+
           equip_to_delete << equip
         end
         runner.registerInfo('Model has residential HVAC system, measure will be applied.')
@@ -377,6 +452,12 @@ class AddConsoleGSHP < OpenStudio::Measure::ModelMeasure
     condenser_loop_sizing = condenser_loop.sizingPlant
     condenser_loop_sizing.setLoopType('Condenser')
     condenser_loop_sizing.setDesignLoopExitTemperature(cond_loop_setpoint_c)
+    # EnergyPlus sizes the heat pump water flow as heating capacity / (delta T rho cp), with heating sized to cooling;
+    # 5.9 K gives the Trane rated flow (9 gpm at 45.9 kBtu/h cooling, 20% propylene glycol), about 3 gpm/ton
+    condenser_loop_sizing.setLoopDesignTemperatureDifference(5.9)
+    # the heat pumps pull this loop below 0 C in cold climates; use the ground loop's 20% propylene glycol
+    condenser_loop.setFluidType('PropyleneGlycol')
+    condenser_loop.setGlycolConcentration(20)
 
     # Create a scheduled setpoint manager
     # TODO determine if a schedule that follows the monthly ground temperature
@@ -398,6 +479,12 @@ class AddConsoleGSHP < OpenStudio::Measure::ModelMeasure
     condenser_pump.setName('Condenser loop circulation pump')
     condenser_pump.setPumpControlType('Intermittent')
     condenser_pump.setRatedPumpHead(44_834.7) # 15 ft for primary pump for a primary-secondary system based on Appendix G; does this need to change?
+    # openstudio-standards 'VSD DP Reset' curve (18.5% power at 50% flow; 90.1 6.5.4.5.2 allows at most 30% for water-loop
+    # heat pumps); the default linear curve gave 50%
+    condenser_pump.setCoefficient1ofthePartLoadPerformanceCurve(0.0)
+    condenser_pump.setCoefficient2ofthePartLoadPerformanceCurve(0.0205)
+    condenser_pump.setCoefficient3ofthePartLoadPerformanceCurve(0.4101)
+    condenser_pump.setCoefficient4ofthePartLoadPerformanceCurve(0.5753)
     condenser_pump.addToNode(condenser_loop.supplyInletNode)
 
     # Create new loop connecting heat pump and ground heat exchanger.
@@ -425,13 +512,29 @@ class AddConsoleGSHP < OpenStudio::Measure::ModelMeasure
     fluid_fluid_heat_exchanger.setHeatExchangeModelType('Ideal')
     fluid_fluid_heat_exchanger.setControlType('UncontrolledOn')
     fluid_fluid_heat_exchanger.setHeatTransferMeteringEndUseType('LoopToLoop')
+    # An inlet below the operation minimum temperature limit switches the ideal HX off and the condenser loop runs away
+    # cold. OpenStudio's 0 C default tripped it, and so did -6 C (above 20% propylene glycol's -7 C freeze point) on a
+    # momentary inlet dip during a sizing run. -40 C keeps the HX on; it does not model freeze protection.
+    fluid_fluid_heat_exchanger.setOperationMinimumTemperatureLimit(-40.0) # C
     ground_loop.addDemandBranchForComponent(fluid_fluid_heat_exchanger)
     condenser_loop.addSupplyBranchForComponent(fluid_fluid_heat_exchanger)
 
-    # Create and add a pump to the loop
-    ground_pump = OpenStudio::Model::PumpConstantSpeed.new(model)
+    # Create and add a pump to the loop: variable speed, as the measure documentation specifies for the ground loop.
+    # It runs continuously at no less than 30% of design flow (set after sizing). EnergyPlus requests ground-side flow
+    # through the UncontrolledOn heat exchanger only while it sees condenser-side flow, and a minimum-temperature trip
+    # clears both; a ground pump that stops (the earlier constant speed pump, 'Intermittent' by default) then never
+    # restarts and the condenser loop runs away cold. The documented control to a 5-10 F differential across the heat
+    # exchanger has no EnergyPlus pump equivalent: flow is the heat exchanger's design flow while any heat pump runs,
+    # and the minimum otherwise.
+    ground_pump = OpenStudio::Model::PumpVariableSpeed.new(model)
     ground_pump.setName('Ground loop circulation pump')
+    ground_pump.setPumpControlType('Continuous')
     ground_pump.setRatedPumpHead(44_834.7) # 15 ft for primary pump for a primary-secondary system based on Appendix G; does this need to change?
+    # openstudio-standards 'VSD DP Reset' curve, as on the condenser pump
+    ground_pump.setCoefficient1ofthePartLoadPerformanceCurve(0.0)
+    ground_pump.setCoefficient2ofthePartLoadPerformanceCurve(0.0205)
+    ground_pump.setCoefficient3ofthePartLoadPerformanceCurve(0.4101)
+    ground_pump.setCoefficient4ofthePartLoadPerformanceCurve(0.5753)
     ground_pump.addToNode(ground_loop.supplyInletNode)
 
     # Create a scheduled setpoint manager
@@ -459,6 +562,18 @@ class AddConsoleGSHP < OpenStudio::Measure::ModelMeasure
     # Add temp source to the supply side of the ground loop
     ground_loop.addSupplyBranchForComponent(ground_temp_source)
 
+    # Record each residential loop's operation before it is removed, for the console unit that replaces it: its
+    # availability schedule (the typical occupancy-based HVAC schedule) and its availability managers (night cycle)
+    zone_baseline_operation = {}
+    selected_air_loops.each do |air_loop_hvac|
+      air_loop_hvac.thermalZones.each do |thermal_zone|
+        zone_baseline_operation[thermal_zone.name.get] = {
+          'availability_schedule' => air_loop_hvac.availabilitySchedule,
+          'availability_managers' => availability_manager_settings(air_loop_hvac, runner)
+        }
+      end
+    end
+
     # Loop through air loops, plant loops, and thermal zones and remove old equipment
     selected_air_loops.each(&:remove)
 
@@ -471,10 +586,43 @@ class AddConsoleGSHP < OpenStudio::Measure::ModelMeasure
       OpenStudio.logFree(OpenStudio::Info, 'openstudio.Model.Model',
                          "Adding water-to-air heat pump for #{thermal_zone.name}.")
 
+      # The zone's exhaust fans (restrooms, kitchen hoods) stay, with their make-up air treated as balanced, i.e. supplied
+      # outside the HVAC system, as in the baseline: PTAC, PTHP and residential units have no outdoor air system, so
+      # EnergyPlus never makes up the exhaust there. On the console unit's air loop EnergyPlus would otherwise hold
+      # outdoor air at no less than the zone exhaust (Controller:OutdoorAir), a load the baseline does not carry and the
+      # unit is not sized for: restrooms have no design outdoor air, and a 95 cfm restroom exhaust left a 780 W unit
+      # running flat out while the zone stayed warm (10k_4). The unit then brings in only the zone's design ventilation.
+      thermal_zone.equipment.each do |equip|
+        next unless equip.to_FanZoneExhaust.is_initialized
+
+        equip.to_FanZoneExhaust.get.setBalancedExhaustFractionSchedule(model.alwaysOnDiscreteSchedule)
+      end
+
       # create new air loop for unitary system
       air_loop_hvac = OpenStudio::Model::AirLoopHVAC.new(model)
       air_loop_hvac.setName("#{thermal_zone.name} Air Loop")
-      air_loop_hvac.sizingSystem
+      # size the unit on the zone's design outdoor air (measure documentation: capacities and flows from the zone loads
+      # including ventilation), not on OpenStudio's 100% outdoor air default for a new loop
+      sizing_system = air_loop_hvac.sizingSystem
+      sizing_system.setAllOutdoorAirinCooling(false)
+      sizing_system.setAllOutdoorAirinHeating(false)
+
+      # Operate as the baseline system did. A residential loop's availability schedule and night cycle manager carry
+      # over; zones on PTACs, PTHPs, baseboards or unit heaters were available at all hours and stay so. Occupied hours
+      # come from the residential loop's occupancy-based availability schedule, else from the zone's occupancy, as the
+      # typical models schedule zone equipment that ventilates.
+      baseline_operation = zone_baseline_operation[thermal_zone.name.get]
+      occupancy_schedule = nil
+      unless baseline_operation.nil?
+        air_loop_hvac.setAvailabilitySchedule(baseline_operation['availability_schedule'])
+        add_availability_managers(model, air_loop_hvac, thermal_zone, baseline_operation['availability_managers'])
+        occupancy_schedule = baseline_operation['availability_schedule'] if baseline_operation['availability_schedule'].to_ScheduleRuleset.is_initialized
+      end
+      if occupancy_schedule.nil?
+        occupancy_schedule = OpenstudioStandards::ThermalZone.thermal_zone_get_occupancy_schedule(thermal_zone,
+                                                                                                  sch_name: "#{thermal_zone.name} Occ Sch",
+                                                                                                  occupied_percentage_threshold: std.zone_hvac_unoccupied_threshold)
+      end
 
       # zone sizing
       # adjusted zone design temperatures for ptac
@@ -491,14 +639,13 @@ class AddConsoleGSHP < OpenStudio::Measure::ModelMeasure
       sizing_zone.setZoneCoolingDesignSupplyAirHumidityRatio(0.008)
       sizing_zone.setZoneHeatingDesignSupplyAirHumidityRatio(0.008)
 
-      # set always on schedule; this will be used in other object definitions
-      always_on = model.alwaysOnDiscreteSchedule
-
       # using 10 ton units for packaged unit performance data
       # using 1 ton units for console
-      # add new single speed cooling coil
+      # add new single speed cooling and heating coils with the catalog performance tables and rating conditions;
+      # they go on before the sizing run so EnergyPlus sizes the coils with them instead of OpenStudio's default curves
       new_cooling_coil = OpenStudio::Model::CoilCoolingWaterToAirHeatPumpEquationFit.new(model)
       new_cooling_coil.setName("#{thermal_zone.name} Heat Pump Cooling Coil")
+      add_lookup_performance_data(model, new_cooling_coil, 'console_gshp', 'Trane_3_ton_GWSC036H', runner)
       # new_cooling_coil.setRatedCoolingCoefficientofPerformance(3.4)
       # new_cooling_coil.setTotalCoolingCapacityCoefficient1(-4.30266987344639)
       # new_cooling_coil.setTotalCoolingCapacityCoefficient2(7.18536990534372)
@@ -518,9 +665,9 @@ class AddConsoleGSHP < OpenStudio::Measure::ModelMeasure
       # new_cooling_coil.setCoolingPowerConsumptionCoefficient5(-0.168727936032429)
       condenser_loop.addDemandBranchForComponent(new_cooling_coil)
 
-      # add new single speed heating coil
       new_heating_coil = OpenStudio::Model::CoilHeatingWaterToAirHeatPumpEquationFit.new(model)
       new_heating_coil.setName("#{thermal_zone.name} Heat Pump Heating Coil")
+      add_lookup_performance_data(model, new_heating_coil, 'console_gshp', 'Trane_3_ton_GWSC036H', runner)
       # new_heating_coil.setRatedHeatingCoefficientofPerformance(4.2)
       # new_heating_coil.setHeatingCapacityCoefficient1(0.237847462869254)
       # new_heating_coil.setHeatingCapacityCoefficient2(-3.35823796081626)
@@ -536,14 +683,24 @@ class AddConsoleGSHP < OpenStudio::Measure::ModelMeasure
 
       # Create a new water-to-air ground source heat pump system
       unitary_system = OpenStudio::Model::AirLoopHVACUnitarySystem.new(model)
-      unitary_system.setControlType('Setpoint')
+      # load control, as the baseline residential units and the packaged GSHP units use: EnergyPlus allows a cycling
+      # fan (needed outside occupied hours) only with load control
+      unitary_system.setControlType('Load')
       unitary_system.setCoolingCoil(new_cooling_coil)
       unitary_system.setHeatingCoil(new_heating_coil)
+      # supplemental electric heat, as the measure documentation specifies where the heating load exceeds the cooling
+      # load the heat pump is sized to (heating-only storage zones, for example); load control runs it only when the
+      # heat pump alone cannot meet the zone load
+      supplemental_heating_coil = OpenStudio::Model::CoilHeatingElectric.new(model, model.alwaysOnDiscreteSchedule)
+      supplemental_heating_coil.setName("#{thermal_zone.name} Supplemental Heating Coil")
+      supplemental_heating_coil.setEfficiency(1.0)
+      unitary_system.setSupplementalHeatingCoil(supplemental_heating_coil)
       unitary_system.setControllingZoneorThermostatLocation(thermal_zone)
       # add supply fan
       # check for existing fan data
+      # Fan:OnOff, as the measure documentation specifies, so the unit can cycle its fan outside occupied hours
       if zone_fan_data.key?(thermal_zone.name.to_s) # [thermal_zone.name.to_s].exists?
-        fan = OpenStudio::Model::FanConstantVolume.new(model)
+        fan = OpenStudio::Model::FanOnOff.new(model)
         fan.setName("#{thermal_zone.name} Fan")
         fan.setMotorEfficiency(zone_fan_data[thermal_zone.name.to_s]['fan_motor_eff']) # Setting assuming similar size to previous fan, but new and subject to current standards
         fan_eff = 0.55 # since console unit fans would be considered small, set efficiency based on small fan
@@ -552,7 +709,7 @@ class AddConsoleGSHP < OpenStudio::Measure::ModelMeasure
         # Set pressure rise based on previous fan, assuming similar pressure drops to before
         fan.setPressureRise(zone_fan_data[thermal_zone.name.to_s]['pressure_rise'])
       else # case where there was not a fan present previously
-        fan = OpenStudio::Model::FanConstantVolume.new(model)
+        fan = OpenStudio::Model::FanOnOff.new(model)
         fan.setName("#{thermal_zone.name} Fan")
         # autosize other attributes for now, and then set fan and motor efficiencies based on sizing
 
@@ -568,9 +725,14 @@ class AddConsoleGSHP < OpenStudio::Measure::ModelMeasure
         unitary_system.autosizeSupplyAirFlowRateDuringHeatingOperation
         unitary_system.autosizeSupplyAirFlowRateWhenNoCoolingorHeatingisRequired
       end
-      unitary_system.setSupplyAirFanOperatingModeSchedule(model.alwaysOnDiscreteSchedule)
-      unitary_system.setMaximumOutdoorDryBulbTemperatureforSupplementalHeaterOperation(OpenStudio.convert(40.0, 'F',
-                                                                                                          'C').get)
+      # the fan runs continuously during occupied hours to ventilate (measure documentation) and cycles with the load
+      # otherwise, as the baseline units' fans did
+      unitary_system.setSupplyAirFanOperatingModeSchedule(occupancy_schedule)
+      # Supplemental heater available below 21 C outdoors (the EnergyPlus default) rather than an air-source style 40 F
+      # lockout: a ground-source unit's capacity does not fall with outdoor temperature, so a 40 F lockout would leave
+      # heating-dominated zones short in mild weather, and load control already keeps the heater off whenever the heat
+      # pump alone can meet the load (the ASHRAE 90.1 heat pump auxiliary heat control requirement)
+      unitary_system.setMaximumOutdoorDryBulbTemperatureforSupplementalHeaterOperation(21.0)
       unitary_system.setName("#{thermal_zone.name} Unitary HP")
       unitary_system.setMaximumSupplyAirTemperature(40.0)
       unitary_system.addToNode(air_loop_hvac.supplyOutletNode)
@@ -580,18 +742,14 @@ class AddConsoleGSHP < OpenStudio::Measure::ModelMeasure
       diffuser.setName("#{air_loop_hvac.name} Diffuser")
       air_loop_hvac.multiAddBranchForZone(thermal_zone, diffuser.to_HVACComponent.get)
 
-      # make outdoor air fraction for constant 15%
-      pct_oa = OpenStudio::Model::ScheduleConstant.new(model)
-      pct_oa.setName('Outdoor Air Fraction 15%')
-      pct_oa.setValue(0.15)
-
-      # add the OA system
+      # add the OA system: the console unit supplies the zone's ventilation (measure documentation) at its design
+      # outdoor air rate during occupied hours, and none while it cycles outside them; no minimum outdoor air fraction
+      # is added on top of the design rate
       oa_controller = OpenStudio::Model::ControllerOutdoorAir.new(model)
       oa_controller.setName("#{air_loop_hvac.name} OA System Controller")
-      oa_controller.setMinimumOutdoorAirSchedule(always_on)
+      oa_controller.setMinimumOutdoorAirSchedule(occupancy_schedule)
       oa_controller.autosizeMinimumOutdoorAirFlowRate
       oa_controller.resetEconomizerMinimumLimitDryBulbTemperature
-      oa_controller.setMinimumFractionofOutdoorAirSchedule(pct_oa)
       oa_system = OpenStudio::Model::AirLoopHVACOutdoorAirSystem.new(model, oa_controller)
       oa_system.setName("#{air_loop_hvac.name} OA System")
       oa_system.addToNode(air_loop_hvac.supplyInletNode)
@@ -671,97 +829,32 @@ class AddConsoleGSHP < OpenStudio::Measure::ModelMeasure
     # apply sizing values
     model.applySizingValues
 
-    # scale coil performance data and assign lookup tables
+    # hold the ground pump at no less than 30% of its design flow, now hard-sized: OpenStudio cannot autosize a
+    # variable speed pump's minimum flow, and the zero it writes would let the ground flow stop
+    if ground_pump.ratedFlowRate.is_initialized
+      ground_pump.setMinimumFlowRate(0.3 * ground_pump.ratedFlowRate.get)
+    else
+      runner.registerWarning("#{ground_pump.name} design flow was not sized; its minimum flow stays at zero.")
+    end
+
+    # finish the heat pump systems after sizing
     model.getAirLoopHVACUnitarySystems.each do |unitary_sys|
-      # puts "*************************************"
-      # puts "*************************************"
-      # puts "Assigning performance curve data for unitary system (#{unitary_sys.name})"
-      # get cooling coil
-      # get heating coil
-      # get fan
-      heating_air_flow = 0
-      heating_water_flow = 0
-      cooling_air_flow = 0
-      cooling_water_flow = 0
+      # applySizingValues writes EnergyPlus's "Design Size Maximum Supply Air Temperature" over the 40 C set above; that
+      # design size is the new loop's Sizing:System central heating supply air temperature (OpenStudio default 16.7 C),
+      # which capped the heat pumps' supply air at 16.7 C. Set it back, as the packaged GSHP measure does.
+      unitary_sys.setMaximumSupplyAirTemperature(40.0)
 
-      # heating coil
-      if unitary_sys.heatingCoil.is_initialized
-        if unitary_sys.heatingCoil.get.to_CoilHeatingWaterToAirHeatPumpEquationFit.is_initialized
-          coil = unitary_sys.heatingCoil.get.to_CoilHeatingWaterToAirHeatPumpEquationFit.get
-          # capacity
-          if coil.ratedHeatingCapacity.is_initialized
-            coil.ratedHeatingCapacity.get
-          else
-            runner.registerError("Unable to retrieve reference capacity for coil (#{coil.name})")
-            return false
-          end
-          # air flow
-          if coil.ratedAirFlowRate.is_initialized
-            heating_air_flow = coil.ratedAirFlowRate.get
-          else
-            runner.registerError("Unable to retrieve reference air flow for coil (#{coil.name})")
-            return false
-          end
-          # water flow
-          if coil.ratedWaterFlowRate.is_initialized
-            heating_water_flow = coil.ratedWaterFlowRate.get
-          else
-            runner.registerError("Unable to retrieve reference water flow for coil (#{coil.name})")
-            return false
-          end
-          # add performance data
-          add_lookup_performance_data(model, coil, 'console_gshp', 'Trane_3_ton_GWSC036H', heating_air_flow,
-                                      heating_water_flow, runner)
-        else
-          runner.registerError("Expecting heating coil of type CoilHeatingWaterToAirHeatPumpEquationFits for (#{unitary_sys.name})")
-          return false
-        end
-      else
-        runner.registerError("Could not find heating coil for unitary system (#{unitary_sys.name})")
-        return false
-      end
-
-      # cooling coil
-      if unitary_sys.coolingCoil.is_initialized
-        if unitary_sys.coolingCoil.get.to_CoilCoolingWaterToAirHeatPumpEquationFit.is_initialized
-          coil = unitary_sys.coolingCoil.get.to_CoilCoolingWaterToAirHeatPumpEquationFit.get
-          # capacity
-          if coil.ratedTotalCoolingCapacity.is_initialized
-            coil.ratedTotalCoolingCapacity.get
-          else
-            runner.registerError("Unable to retrieve reference capacity for coil (#{coil.name})")
-            return false
-          end
-          # air flow
-          if coil.ratedAirFlowRate.is_initialized
-            cooling_air_flow = coil.ratedAirFlowRate.get
-          else
-            runner.registerError("Unable to retrieve reference air flow for coil (#{coil.name})")
-            return false
-          end
-          # water flow
-          if coil.ratedWaterFlowRate.is_initialized
-            cooling_water_flow = coil.ratedWaterFlowRate.get
-          else
-            runner.registerError("Unable to retrieve reference water flow for coil (#{coil.name})")
-            return false
-          end
-          # add performance data
-          add_lookup_performance_data(model, coil, 'console_gshp', 'Trane_3_ton_GWSC036H', cooling_air_flow,
-                                      cooling_water_flow, runner)
-        else
-          runner.registerError("Expecting cooling coil of type CoilCoolingWaterToAirHeatPumpEquationFits for (#{unitary_sys.name})")
-          return false
-        end
-      else
-        runner.registerError("Could not find cooling coil for unitary system (#{unitary_sys.name})")
+      # the catalog performance tables were assigned at coil creation, before the sizing run
+      unless unitary_sys.heatingCoil.is_initialized && unitary_sys.heatingCoil.get.to_CoilHeatingWaterToAirHeatPumpEquationFit.is_initialized &&
+             unitary_sys.coolingCoil.is_initialized && unitary_sys.coolingCoil.get.to_CoilCoolingWaterToAirHeatPumpEquationFit.is_initialized
+        runner.registerError("Expecting water-to-air heat pump heating and cooling coils for unitary system (#{unitary_sys.name})")
         return false
       end
 
       # fan
       if unitary_sys.supplyFan.is_initialized
-        if unitary_sys.supplyFan.get.to_FanConstantVolume.is_initialized
-          fan = unitary_sys.supplyFan.get.to_FanConstantVolume.get
+        if unitary_sys.supplyFan.get.to_FanOnOff.is_initialized
+          fan = unitary_sys.supplyFan.get.to_FanOnOff.get
           # air flow
           if fan.maximumFlowRate.is_initialized
             fan.maximumFlowRate.get
@@ -782,7 +875,7 @@ class AddConsoleGSHP < OpenStudio::Measure::ModelMeasure
             return false
           end
         else
-          runner.registerError("Expecting fan of type FanConstantVolume for (#{unitary_sys.name})")
+          runner.registerError("Expecting fan of type FanOnOff for (#{unitary_sys.name})")
           return false
         end
       else
@@ -861,33 +954,48 @@ class AddConsoleGSHP < OpenStudio::Measure::ModelMeasure
       borefield_defaults['soil']['undisturbed_temp'] = undisturbed_ground_temp.to_f.round(2)
     end
 
+    # design the borefield at 0.2 L/s per borehole, or at the heat pumps' flow where that carries more: at 0.2 L/s small
+    # fields starved the condenser loop through the heat exchanger, at the full flow large fields went laminar
+    ghx_design_flow = condenser_loop.maximumLoopFlowRate
+    ghx_design_flow = condenser_loop.autosizedMaximumLoopFlowRate if ghx_design_flow.empty?
+    ghx_design_flow = ghx_design_flow.is_initialized ? ghx_design_flow.get : 0.0
+
     borefield_defaults['loads'] = {}
     borefield_defaults['loads']['ground_loads'] = ground_loads
     ghe_in_path = "#{ghedesigner_run_dir}/ghedesigner_input.json"
-    File.write(ghe_in_path, JSON.pretty_generate(borefield_defaults))
-    runner.registerInfo('GHEDesigner input JSON file created.')
+    2.times do
+      File.write(ghe_in_path, JSON.pretty_generate(borefield_defaults))
+      runner.registerInfo('GHEDesigner input JSON file created.')
 
-    # Make system call to run GHEDesigner
-    start_time = Time.new
-    # TODO: remove conda activate andrew
-    require 'open3'
-    require 'etc'
-    # command = "C:/Users/#{Etc.getlogin}/Anaconda3/Scripts/activate.bat && conda activate #{envname} && ghedesigner #{ghe_in_path} #{ghedesigner_run_dir}"
-    # command = "conda activate base && ghedesigner '#{ghe_in_path}' '#{ghedesigner_run_dir}'"
-    command = "ghedesigner #{ghe_in_path} #{ghedesigner_run_dir}"
-    _, _, status = Open3.capture3(command, chdir: ghedesigner_run_dir)
-    if status.success?
-      runner.registerInfo("Successfully ran ghedesigner: #{command}")
-    else
-      # runner.registerError("Error running ghedesigner: #{command}")
-      # runner.registerError("stdout: #{stdout_str}")
-      # runner.registerError("stderr: #{stderr_str}")
-      # return false
-      runner.registerAsNotApplicable("Error running ghedesigner: #{command}. Measure will be logged as not applicable.")
-      return true
+      # Make system call to run GHEDesigner
+      start_time = Time.new
+      # TODO: remove conda activate andrew
+      require 'open3'
+      require 'etc'
+      # command = "C:/Users/#{Etc.getlogin}/Anaconda3/Scripts/activate.bat && conda activate #{envname} && ghedesigner #{ghe_in_path} #{ghedesigner_run_dir}"
+      # command = "conda activate base && ghedesigner '#{ghe_in_path}' '#{ghedesigner_run_dir}'"
+      command = "ghedesigner #{ghe_in_path} #{ghedesigner_run_dir}"
+      _, _, status = Open3.capture3(command, chdir: ghedesigner_run_dir)
+      if status.success?
+        runner.registerInfo("Successfully ran ghedesigner: #{command}")
+      else
+        # runner.registerError("Error running ghedesigner: #{command}")
+        # runner.registerError("stdout: #{stdout_str}")
+        # runner.registerError("stderr: #{stderr_str}")
+        # return false
+        runner.registerAsNotApplicable("Error running ghedesigner: #{command}. Measure will be logged as not applicable.")
+        return true
+      end
+      end_time = Time.new
+      runner.registerInfo("Running GHEDesigner took #{end_time - start_time} seconds")
+
+      number_of_boreholes = JSON.parse(File.read("#{ghedesigner_run_dir}/SimulationSummary.json"))['ghe_system']['number_of_boreholes']
+      break if borefield_defaults['design']['flow_type'] == 'SYSTEM' ||
+               number_of_boreholes * borefield_defaults['design']['flow_rate'] / 1000.0 >= ghx_design_flow
+
+      borefield_defaults['design']['flow_rate'] = (ghx_design_flow * 1000.0).round(4) # L/s
+      borefield_defaults['design']['flow_type'] = 'SYSTEM'
     end
-    end_time = Time.new
-    runner.registerInfo("Running GHEDesigner took #{end_time - start_time} seconds")
 
     # Get some information from borefield inputs
     pipe_thermal_conductivity_w_per_m_k = borefield_defaults['pipe']['conductivity']
@@ -943,6 +1051,9 @@ class AddConsoleGSHP < OpenStudio::Measure::ModelMeasure
     ghx.setGroundThermalConductivity(soil_thermal_conductivity_w_per_m_k) # W/m-K
     ghx.setGroundThermalHeatCapacity(soil_volumetric_heat_capacity_j_per_m3_k) # J/m3-K
     ghx.setGroundTemperature(soil_undisturbed_ground_temp_c) # C
+    # setGroundTemperature only fills a legacy field; EnergyPlus reads the undisturbed ground temperature model
+    kusuda = ghx.undisturbedGroundTemperatureModel.to_SiteGroundTemperatureUndisturbedKusudaAchenbach
+    kusuda.get.setAverageSoilSurfaceTemperature(soil_undisturbed_ground_temp_c) if kusuda.is_initialized
     ghx.setGroutThermalConductivity(grout_thermal_conductivity_w_per_m_k) # W/m-K
     ghx.setPipeThermalConductivity(pipe_thermal_conductivity_w_per_m_k) # W/m-K
     ghx.setPipeOutDiameter(pipe_outer_diameter_m) # m
@@ -954,13 +1065,18 @@ class AddConsoleGSHP < OpenStudio::Measure::ModelMeasure
     # G function
     ghx.removeAllGFunctions # Rempve the default gfunction inputs
     gfunc_data = CSV.read("#{ghedesigner_run_dir}/Gfunction.csv", headers: true)
+    # GHEDesigner names the g-function column after the borehole length (H:118.85); the fixed 'H:79.59' key read nil, so every g value was 0
+    g_col = gfunc_data.headers.find { |h| h.to_s.start_with?('H:') && !h.to_s.end_with?('_bhw') } || gfunc_data.headers[1]
     gfunc_data.each do |r|
-      ghx.addGFunction(r['ln(t/ts)'].to_f, r['H:79.59'].to_f) # addGFunction(double gFunctionLN, double gFunctionGValue)
+      ghx.addGFunction(r['ln(t/ts)'].to_f, r[g_col].to_f) # addGFunction(double gFunctionLN, double gFunctionGValue)
     end
 
     # Replace temperature source with ground heat exchanger
     ground_loop.addSupplyBranchForComponent(ghx)
     ground_loop.removeSupplyBranchWithComponent(ground_temp_source)
+    # adding the vertical ground heat exchanger resets the loop fluid to Water; restore the 20% propylene glycol
+    ground_loop.setFluidType('PropyleneGlycol')
+    ground_loop.setGlycolConcentration(20)
     runner.registerInfo("Replaced temporary ground temperature source with vertical ground heat exchanger #{ghx}.")
 
     runner.registerFinalCondition('Replaced existing HVAC system with console water-to-air ground source heat pumps.')

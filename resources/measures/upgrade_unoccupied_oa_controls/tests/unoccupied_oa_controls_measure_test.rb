@@ -260,6 +260,9 @@ class UnoccupiedOAControlsTest < Minitest::Test
 
     no_constant_loop_sched = true
     model.getAirLoopHVACs.sort.each do |air_loop_hvac|
+      # the measure leaves data center loops running around the clock
+      next if air_loop_hvac.thermalZones.any? { |zone| OpenstudioStandards::HVAC.thermal_zone_data_center?(zone) }
+
       avail_sched = air_loop_hvac.availabilitySchedule # got an error checking this for initialization
       if avail_sched.to_ScheduleConstant.is_initialized
         no_constant_loop_sched = false
