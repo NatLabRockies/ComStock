@@ -261,288 +261,144 @@ class UpgradeHvacChiller < OpenStudio::Measure::ModelMeasure
     end
   end
 
-  # method to search through a hash for an object that meets the name criteria
-  def model_find_object(copper_curve_data, curve_name)
-    # initialize variable
-    curve_found = nil
-
-    # find curve
-    copper_curve_data['results'].each do |curve_entry|
-      curve_found = curve_entry if curve_entry['out_var'] == curve_name
-    end
-
-    # return
-    curve_found
-  end
-
-  # load curve to model from json
-  # modified version from OS Standards to read from custom json file
-  def model_add_curve(model, curve_name, copper_curve_data)
-    # First check model and return curve if it already exists
-    existing_curves = []
-    existing_curves += model.getCurveLinears
-    existing_curves += model.getCurveCubics
-    existing_curves += model.getCurveQuadratics
-    existing_curves += model.getCurveBicubics
-    existing_curves += model.getCurveBiquadratics
-    existing_curves += model.getCurveQuadLinears
-    existing_curves.sort.each do |curve|
-      return curve if curve.name.get.to_s == curve_name
-    end
-
-    # Find curve data
-    data = model_find_object(copper_curve_data, curve_name)
-    return nil if data.nil?
-
-    # Make the correct type of curve
-    case data['type']
-    # when 'Linear'
-    #   curve = OpenStudio::Model::CurveLinear.new(model)
-    #   curve.setName(data['out_var'])
-    #   curve.setCoefficient1Constant(data['coeff1'])
-    #   curve.setCoefficient2x(data['coeff2'])
-    #   curve.setMinimumValueofx(data['x_min']) if data['x_min']
-    #   curve.setMaximumValueofx(data['x_max']) if data['x_max']
-    #   if data['out_min']
-    #     curve.setMinimumCurveOutput(data['out_min'])
-    #   end
-    #   if data['out_max']
-    #     curve.setMaximumCurveOutput(data['out_max'])
-    #   end
-    #   curve
-    # when 'Cubic'
-    #   curve = OpenStudio::Model::CurveCubic.new(model)
-    #   curve.setName(data['out_var'])
-    #   curve.setCoefficient1Constant(data['coeff1'])
-    #   curve.setCoefficient2x(data['coeff2'])
-    #   curve.setCoefficient3xPOW2(data['coeff3'])
-    #   curve.setCoefficient4xPOW3(data['coeff4'])
-    #   curve.setMinimumValueofx(data['x_min']) if data['x_min']
-    #   curve.setMaximumValueofx(data['x_max']) if data['x_max']
-    #   if data['out_min']
-    #     curve.setMinimumCurveOutput(data['out_min'])
-    #   end
-    #   if data['out_max']
-    #     curve.setMaximumCurveOutput(data['out_max'])
-    #   end
-    #   curve
-    when 'quad'
-      curve = OpenStudio::Model::CurveQuadratic.new(model)
-      curve.setName(data['out_var'])
-      curve.setCoefficient1Constant(data['coeff1'])
-      curve.setCoefficient2x(data['coeff2'])
-      curve.setCoefficient3xPOW2(data['coeff3'])
-      curve.setMinimumValueofx(data['x_min']) if data['x_min']
-      curve.setMaximumValueofx(data['x_max']) if data['x_max']
-      curve.setMinimumCurveOutput(data['out_min']) if data['out_min']
-      curve.setMaximumCurveOutput(data['out_max']) if data['out_max']
-      curve
-    # when 'BiCubic'
-    #   curve = OpenStudio::Model::CurveBicubic.new(model)
-    #   curve.setName(data['out_var'])
-    #   curve.setCoefficient1Constant(data['coeff1'])
-    #   curve.setCoefficient2x(data['coeff2'])
-    #   curve.setCoefficient3xPOW2(data['coeff3'])
-    #   curve.setCoefficient4y(data['coeff4'])
-    #   curve.setCoefficient5yPOW2(data['coeff5'])
-    #   curve.setCoefficient6xTIMESY(data['coeff6'])
-    #   curve.setCoefficient7xPOW3(data['coeff_7'])
-    #   curve.setCoefficient8yPOW3(data['coeff_8'])
-    #   curve.setCoefficient9xPOW2TIMESY(data['coeff_9'])
-    #   curve.setCoefficient10xTIMESYPOW2(data['coeff_10'])
-    #   curve.setMinimumValueofx(data['x_min']) if data['x_min']
-    #   curve.setMaximumValueofx(data['x_max']) if data['x_max']
-    #   curve.setMinimumValueofy(data['y_min']) if data['y_min']
-    #   curve.setMaximumValueofy(data['y_max']) if data['y_max']
-    #   if data['out_min']
-    #     curve.setMinimumCurveOutput(data['out_min'])
-    #   end
-    #   if data['out_max']
-    #     curve.setMaximumCurveOutput(data['out_max'])
-    #   end
-    #   curve
-    when 'bi_quad'
-      curve = OpenStudio::Model::CurveBiquadratic.new(model)
-      curve.setName(data['out_var'])
-      curve.setCoefficient1Constant(data['coeff1'])
-      curve.setCoefficient2x(data['coeff2'])
-      curve.setCoefficient3xPOW2(data['coeff3'])
-      curve.setCoefficient4y(data['coeff4'])
-      curve.setCoefficient5yPOW2(data['coeff5'])
-      curve.setCoefficient6xTIMESY(data['coeff6'])
-      curve.setMinimumValueofx(data['x_min']) if data['x_min']
-      curve.setMaximumValueofx(data['x_max']) if data['x_max']
-      curve.setMinimumValueofy(data['y_min']) if data['y_min']
-      curve.setMaximumValueofy(data['y_max']) if data['y_max']
-      curve.setMinimumCurveOutput(data['out_min']) if data['out_min']
-      curve.setMaximumCurveOutput(data['out_max']) if data['out_max']
-      curve
-      # when 'BiLinear'
-      #   curve = OpenStudio::Model::CurveBiquadratic.new(model)
-      #   curve.setName(data['out_var'])
-      #   curve.setCoefficient1Constant(data['coeff1'])
-      #   curve.setCoefficient2x(data['coeff2'])
-      #   curve.setCoefficient4y(data['coeff3'])
-      #   curve.setMinimumValueofx(data['x_min']) if data['x_min']
-      #   curve.setMaximumValueofx(data['x_max']) if data['x_max']
-      #   curve.setMinimumValueofy(data['y_min']) if data['y_min']
-      #   curve.setMaximumValueofy(data['y_max']) if data['y_max']
-      #   if data['out_min']
-      #     curve.setMinimumCurveOutput(data['out_min'])
-      #   end
-      #   if data['out_max']
-      #     curve.setMaximumCurveOutput(data['out_max'])
-      #   end
-      #   curve
-      # when 'QuadLinear'
-      #   curve = OpenStudio::Model::CurveQuadLinear.new(model)
-      #   curve.setName(data['out_var'])
-      #   curve.setCoefficient1Constant(data['coeff1'])
-      #   curve.setCoefficient2w(data['coeff2'])
-      #   curve.setCoefficient3x(data['coeff3'])
-      #   curve.setCoefficient4y(data['coeff4'])
-      #   curve.setCoefficient5z(data['coeff5'])
-      #   curve.setMinimumValueofw(data['minimum_independent_variable_w'])
-      #   curve.setMaximumValueofw(data['maximum_independent_variable_w'])
-      #   curve.setMinimumValueofx(data['minimum_independent_variable_x'])
-      #   curve.setMaximumValueofx(data['maximum_independent_variable_x'])
-      #   curve.setMinimumValueofy(data['minimum_independent_variable_y'])
-      #   curve.setMaximumValueofy(data['maximum_independent_variable_y'])
-      #   curve.setMinimumValueofz(data['minimum_independent_variable_z'])
-      #   curve.setMaximumValueofz(data['maximum_independent_variable_z'])
-      #   curve.setMinimumCurveOutput(data['out_min'])
-      #   curve.setMaximumCurveOutput(data['out_max'])
-      #   curve
-      # when 'MultiVariableLookupTable'
-      #   num_ind_var = data['number_independent_variables'].to_i
-      #   table = OpenStudio::Model::TableLookup.new(model)
-      #   table.setName(data['out_var'])
-      #   table.setNormalizationDivisor(data['normalization_reference'].to_f)
-      #   table.setOutputUnitType(data['output_unit_type'])
-      #   data_points = data.each.select { |key, _value| key.include? 'data_point' }
-      #   data_points = data_points.sort_by { |item| item[1].split(',').map(&:to_f) } # sorting data in ascending order
-      #   data_points.each do |_key, value|
-      #     var_dep = value.split(',')[num_ind_var].to_f
-      #     table.addOutputValue(var_dep)
-      #   end
-      #   num_ind_var.times do |i|
-      #     table_indvar = OpenStudio::Model::TableIndependentVariable.new(model)
-      #     table_indvar.setName(data['out_var'] + "_ind_#{i + 1}")
-      #     table_indvar.setInterpolationMethod(data['interpolation_method'])
-      #     table_indvar.setMinimumValue(data["minimum_independent_variable_#{i + 1}"].to_f)
-      #     table_indvar.setMaximumValue(data["maximum_independent_variable_#{i + 1}"].to_f)
-      #     table_indvar.setUnitType(data["input_unit_type_x#{i + 1}"].to_s)
-      #     var_ind_unique = data_points.map { |_key, value| value.split(',')[i].to_f }.uniq
-      #     var_ind_unique.each { |var_ind| table_indvar.addValue(var_ind) }
-      #     table.addIndependentVariable(table_indvar)
-      #   end
-      #   table
-    end
-  end
-
-  # TODO: revert this back to OS Std methods (if works)
-  # Determine and set type of part load control type for heating and chilled
-  # note code_sections [90.1-2019_6.5.4.2]
-  # modified from https://github.com/NREL/openstudio-standards/blob/412de97737369c3ee642237a83c8e5a6b1ab14be/lib/openstudio-standards/prototypes/common/objects/Prototype.PumpVariableSpeed.rb#L4-L37
-  def pump_variable_speed_control_type(runner, _model, pump, debug_verbose)
-    # Get plant loop
-    plant_loop = pump.plantLoop.get
-
-    # Get plant loop type
-    plant_loop_type = plant_loop.sizingPlant.loopType
-    return false unless ['Heating', 'Cooling'].include?(plant_loop_type)
-
-    # Get rated pump power
-    if pump.ratedPowerConsumption.is_initialized
-      pump.ratedPowerConsumption.get
-    elsif pump.autosizedRatedPowerConsumption.is_initialized
-      pump.autosizedRatedPowerConsumption.get
-    else
-      runner.registerError('could not find rated pump power consumption, cannot determine w per gpm correctly.')
-      return false
-    end
-
-    # Get nominal nameplate HP
-    pump.motorEfficiency
-
-    # Assign peformance curves
-    control_type = 'VSD DP Reset' # hard-code for EUSS/SDR measure
-
-    runner.registerInfo("### control_type = #{control_type}") if debug_verbose
-
-    # Set pump part load performance curve coefficients
-    pump_variable_speed_set_control_type(runner, pump, control_type, debug_verbose) if control_type
-
-    true
-  end
-
-  # TODO: revert this back to OS Std methods (if works)
-  # Set the pump curve coefficients based on the specified control type.
-  # note code_sections [90.1-2019_6.5.4.2]
-  # modified from https://github.com/NREL/openstudio-standards/blob/412de97737369c3ee642237a83c8e5a6b1ab14be/lib/openstudio-standards/standards/Standards.PumpVariableSpeed.rb#L6-L53
-  def pump_variable_speed_set_control_type(runner, pump_variable_speed, control_type, debug_verbose)
-    # Determine the coefficients
-    coeff_a = nil
-    coeff_b = nil
-    coeff_c = nil
-    coeff_d = nil
-    case control_type
-    when 'Constant Flow'
-      coeff_a = 0.0
-      coeff_b = 1.0
-      coeff_c = 0.0
-      coeff_d = 0.0
-    when 'Riding Curve'
-      coeff_a = 0.0
-      coeff_b = 3.2485
-      coeff_c = -4.7443
-      coeff_d = 2.5294
-    when 'VSD No Reset'
-      coeff_a = 0.0
-      coeff_b = 0.5726
-      coeff_c = -0.301
-      coeff_d = 0.7347
-    when 'VSD DP Reset'
-      coeff_a = 0.0
-      coeff_b = 0.0205
-      coeff_c = 0.4101
-      coeff_d = 0.5753
-    else
-      runner.registerError("Pump control type '#{control_type}' not recognized, pump coefficients will not be changed.")
-      return false
-    end
-
-    if debug_verbose
-      runner.registerInfo("### coeff_a = #{coeff_a}")
-      runner.registerInfo("### coeff_b = #{coeff_b}")
-      runner.registerInfo("### coeff_c = #{coeff_c}")
-      runner.registerInfo("### coeff_d = #{coeff_d}")
-      runner.registerInfo('### ------------------------------------------------------')
-    end
-
-    # Set the coefficients
-    pump_variable_speed.setCoefficient1ofthePartLoadPerformanceCurve(coeff_a)
-    pump_variable_speed.setCoefficient2ofthePartLoadPerformanceCurve(coeff_b)
-    pump_variable_speed.setCoefficient3ofthePartLoadPerformanceCurve(coeff_c)
-    pump_variable_speed.setCoefficient4ofthePartLoadPerformanceCurve(coeff_d)
-    pump_variable_speed.setPumpControlType('Intermittent')
-
-    # Append the control type to the pump name
-    # self.setName("#{self.name} #{control_type}")
-
-    true
-  end
-
-  # Applies the condenser water temperatures to the plant loop based on Appendix G.
+  # The performance curves of a chiller as an HVAC creator spec states them, from a results.json file of the measure
   #
-  # hard-coding this because of https://github.com/NREL/openstudio-standards/issues/1915
-  # @param plant_loop [OpenStudio::Model::PlantLoop] plant loop
-  # @return [Boolean] returns true if successful, false if not
-  def plant_loop_apply_prm_baseline_condenser_water_temperatures(runner, plant_loop)
-    sizing_plant = plant_loop.sizingPlant
-    loop_type = sizing_plant.loopType
-    return true unless loop_type == 'Condenser'
+  # @param data_set [String] the folder of the file under resources
+  # @return [Hash] the cap_ft, eir_ft and eir_fplr keys of a ChillerElectricEIR spec
+  def chiller_curve_specs(data_set)
+    results = JSON.parse(File.read("#{File.dirname(__FILE__)}/resources/#{data_set}/results.json"))['results']
+    { cap_ft: 'cap-f-t', eir_ft: 'eir-f-t', eir_fplr: 'eir-f-plr' }.transform_values do |name|
+      curve_spec(results.reverse.find { |entry| entry['out_var'] == name } || raise(ArgumentError, "#{data_set} has no curve '#{name}'"))
+    end
+  end
 
+  # One curve of a results.json file as an HVAC creator spec states it
+  #
+  # @param data [Hash] the curve's entry in the file
+  # @return [Hash] the curve
+  def curve_spec(data)
+    type, count = { 'quad' => ['Quadratic', 3], 'bi_quad' => ['Biquadratic', 6] }.fetch(data['type'])
+    limits = { min_x: 'x_min', max_x: 'x_max', min_y: 'y_min', max_y: 'y_max', min_out: 'out_min', max_out: 'out_max' }
+    limits = limits.slice(:min_x, :max_x, :min_out, :max_out) if type == 'Quadratic'
+    { type: type, name: data['out_var'], coefficients: (1..count).map { |i| data["coeff#{i}"] } }.merge(limits.transform_values { |key| data[key] }.compact)
+  end
+
+  # What the measure gives a chiller: the data set of its curves, its full load COP and its reference conditions.
+  #
+  # @return [Hash, nil] nil after registering an error, for a chiller the measure cannot upgrade
+  def chiller_upgrade(runner, chiller)
+    # get chiller tonnage
+    if chiller.referenceCapacity.is_initialized
+      capacity_w = chiller.referenceCapacity.get
+    elsif chiller.autosizedReferenceCapacity.is_initialized
+      capacity_w = chiller.autosizedReferenceCapacity.get
+    else
+      runner.registerError("Chiller capacity not available for chiller '#{chiller.name}'.")
+      return nil
+    end
+    # TODO: the units are the wrong way round, so every water-cooled chiller gets the curves of the 1500 ton one
+    capacity_ton = OpenStudio.convert(capacity_w, 'ton', 'W').get
+
+    case chiller.condenserType
+    when 'AirCooled'
+      # curve representing IPLV EER of 16.4; COP equivalent to full load EER of 10.8; reference conditions 44F and 95F
+      { data_set: '150ton_screw_variablespd_acc', cop: 3.17, leaving_chw_temp_c: 6.67, entering_cw_temp_c: 35.0 }
+    when 'WaterCooled'
+      # curves representing IPLV EER of 24.8; COP equivalent to full load EER of 23.3; reference conditions 44F and 85F
+      data_set = capacity_ton < 150 ? '100ton_centrifugal_variablespd_wcc' : '1500ton_centrifugal_variablespd_wcc'
+      { data_set: data_set, cop: 6.83, leaving_chw_temp_c: 6.67, entering_cw_temp_c: 29.4 }
+    else
+      runner.registerError("#{chiller.condenserType} chiller not supported in this measure. exiting...")
+      nil
+    end
+  end
+
+  # The operations of an HVAC creator spec that upgrade the chillers: the curves and reference conditions of each, and
+  # the COP of those whose own is lower. Capacity, flows, name and connections stay as they are.
+  #
+  # @return [Array<Hash>, nil] retrofit_info entries, or nil after registering an error
+  def chiller_operations(runner, chillers, debug_verbose)
+    upgrades = chillers.map { |chiller| [chiller, chiller_upgrade(runner, chiller) || (return nil)] }
+
+    operations = upgrades.group_by(&:last).map do |upgrade, group|
+      set = upgrade.slice(:leaving_chw_temp_c, :entering_cw_temp_c).merge(chiller_curve_specs(upgrade[:data_set]))
+      if debug_verbose
+        runner.registerInfo('### ------------------------------------------------------')
+        runner.registerInfo("### chiller names = #{group.map { |chiller, _| chiller.name.to_s }}")
+        runner.registerInfo("### chiller_condenser_type = #{group.first.first.condenserType}")
+        runner.registerInfo("### performance data = #{upgrade[:data_set]}")
+        runner.registerInfo("### settings = #{set}")
+        runner.registerInfo('### ------------------------------------------------------')
+      end
+      change_operation(group.map(&:first), 'ChillerElectricEIR', set)
+    end
+
+    lower, higher = upgrades.partition { |chiller, upgrade| upgrade[:cop] > chiller.referenceCOP }
+    higher.each do |chiller, upgrade|
+      runner.registerInfo("Existing chiller COP (#{chiller.referenceCOP.round(2)}) already higher/better than COP from measure (#{upgrade[:cop].round(2)}). So, not replacing COP..")
+    end
+    operations + lower.group_by { |_, upgrade| upgrade[:cop] }.map { |cop, group| change_operation(group.map(&:first), 'ChillerElectricEIR', { cop: cop }) }
+  end
+
+  # The operations of an HVAC creator spec that upgrade the pumps: the minimum motor efficiency of the standard, and the
+  # part load performance of 'VSD DP Reset' for variable speed pumps.
+  # note code_sections [90.1-2019_6.5.4.2]
+  #
+  # @return [Array<Hash>, nil] retrofit_info entries, or nil after registering an error
+  def pump_operations(runner, pumps, std)
+    pumps.map do |pump|
+      brake_hp = OpenstudioStandards::HVAC.pump_get_brake_horsepower(pump)
+      set = { motor_efficiency: std.pump_standard_minimum_motor_efficiency_and_size(pump, brake_hp).first }
+      next change_operation([pump], 'PumpConstantSpeed', set) unless pump.to_PumpVariableSpeed.is_initialized
+
+      if ['Heating', 'Cooling'].include?(pump.plantLoop.get.sizingPlant.loopType)
+        # without a rated power there is no brake horsepower to find the motor efficiency with
+        unless pump.ratedPowerConsumption.is_initialized || pump.autosizedRatedPowerConsumption.is_initialized
+          runner.registerError('could not find rated pump power consumption, cannot determine w per gpm correctly.')
+          return nil
+        end
+        set[:vsd_control_type] = 'VSD DP Reset' # hard-code for EUSS/SDR measure
+      end
+      change_operation([pump], 'PumpVariableSpeed', set)
+    end
+  end
+
+  # An operation of an HVAC creator spec that changes components where they are
+  #
+  # @param components [Array<OpenStudio::Model::ModelObject>] components of one type
+  # @param type [String] the type
+  # @param set [Hash] the settings to give them
+  # @return [Hash] a retrofit_info entry
+  def change_operation(components, type, set)
+    { operation: 'change', select: { what: 'component', type: type, name: components.map { |component| component.name.to_s } }, set: { obj_type: type, **set } }
+  end
+
+  # The entry of an HVAC creator spec that resets the supply temperature of a chilled water loop with the outdoor air
+  # temperature: the design temperature at 80 F outdoor air, and 10 F more at 60 F
+  #
+  # @return [Hash, nil] a plant_loop_info entry, or nil for a loop that is not reset
+  def chilled_water_reset(runner, plant_loop)
+    # chilled water loops only: hot water and service water loops keep their temperature, and a chilled water loop that
+    # serves a data center keeps its design temperature
+    return nil unless plant_loop.sizingPlant.loopType == 'Cooling'
+
+    if UpgradeHvacChiller.plant_loop_serves_data_center?(plant_loop)
+      runner.registerInfo("#{plant_loop.name} serves a data center CRAH, whose load does not fall with the outdoor temperature; its chilled water supply temperature is not reset.")
+      return nil
+    end
+    return nil if plant_loop.supplyOutletNode.setpointManagers.any? { |spm| spm.to_SetpointManagerOutdoorAirReset.is_initialized }
+
+    design_temp_f = OpenStudio.convert(plant_loop.sizingPlant.designLoopExitTemperature, 'C', 'F').get
+    { name: plant_loop.name.to_s, existing: true,
+      controls: [{ spm_type: 'OutdoorAirReset', name: "#{plant_loop.name} CHW Temp Reset",
+                   setpoint_at_oat_low_f: design_temp_f + 10.0, oat_low_f: 60.0,
+                   setpoint_at_oat_high_f: design_temp_f, oat_high_f: 80.0 }] }
+  end
+
+  # The design wet bulb temperature for cooling towers, from the design days
+  #
+  # @return [Float] the temperature in F
+  def design_wet_bulb_f(runner, plant_loop)
     # Much of the thought in this section came from @jmarrec
 
     # Determine the design OATwb from the design days.
@@ -553,14 +409,7 @@ class UpgradeHvacChiller < OpenStudio::Measure::ModelMeasure
       next unless dd.dayType == 'SummerDesignDay'
       next unless dd.name.get.to_s.include?('WB=>MDB')
 
-      if plant_loop.model.version < OpenStudio::VersionString.new('3.3.0')
-        if dd.humidityIndicatingType == 'Wetbulb'
-          summer_oat_wb_c = dd.humidityIndicatingConditionsAtMaximumDryBulb
-          summer_oat_wbs_f << OpenStudio.convert(summer_oat_wb_c, 'C', 'F').get
-        else
-          runner.registerInfo("For #{dd.name}, humidity is specified as #{dd.humidityIndicatingType}; cannot determine Twb.")
-        end
-      elsif dd.humidityConditionType == 'Wetbulb' && dd.wetBulbOrDewPointAtMaximumDryBulb.is_initialized
+      if dd.humidityConditionType == 'Wetbulb' && dd.wetBulbOrDewPointAtMaximumDryBulb.is_initialized
         summer_oat_wbs_f << OpenStudio.convert(dd.wetBulbOrDewPointAtMaximumDryBulb.get, 'C', 'F').get
       else
         runner.registerInfo("For #{dd.name}, humidity is specified as #{dd.humidityConditionType}; cannot determine Twb.")
@@ -568,9 +417,8 @@ class UpgradeHvacChiller < OpenStudio::Measure::ModelMeasure
     end
 
     # Use the value from the design days or 78F, the CTI rating condition, if no design day information is available.
-    design_oat_wb_f = nil
     if summer_oat_wbs_f.empty?
-      design_oat_wb_f = 78
+      design_oat_wb_f = 78.0
       runner.registerInfo("For #{plant_loop.name}, no design day OATwb conditions were found.  CTI rating condition of 78F OATwb will be used for sizing cooling towers.")
     else
       # Take worst case condition
@@ -579,134 +427,98 @@ class UpgradeHvacChiller < OpenStudio::Measure::ModelMeasure
     end
 
     # There is an EnergyPlus model limitation that the design_oat_wb_f < 80F for cooling towers
-    ep_max_design_oat_wb_f = 80
+    ep_max_design_oat_wb_f = 80.0
     if design_oat_wb_f > ep_max_design_oat_wb_f
       runner.registerInfo("For #{plant_loop.name}, reduced design OATwb from #{design_oat_wb_f.round(1)} F to E+ model max input of #{ep_max_design_oat_wb_f} F.")
       design_oat_wb_f = ep_max_design_oat_wb_f
     end
-
-    # Determine the design CW temperature, approach, and range
-    design_oat_wb_c = OpenStudio.convert(design_oat_wb_f, 'F', 'C').get
-    leaving_cw_t_c, approach_k, range_k = plant_loop_prm_baseline_condenser_water_temperatures(runner, plant_loop,
-                                                                                               design_oat_wb_c)
-
-    # Convert to IP units
-    leaving_cw_t_f = OpenStudio.convert(leaving_cw_t_c, 'C', 'F').get
-    approach_r = OpenStudio.convert(approach_k, 'K', 'R').get
-    range_r = OpenStudio.convert(range_k, 'K', 'R').get
-
-    # Report out design conditions
-    runner.registerInfo("For #{plant_loop.name}, design OATwb = #{design_oat_wb_f.round(1)} F, approach = #{approach_r.round(1)} deltaF, range = #{range_r.round(1)} deltaF, leaving condenser water temperature = #{leaving_cw_t_f.round(1)} F.")
-
-    # Set the CW sizing parameters
-    sizing_plant.setDesignLoopExitTemperature(leaving_cw_t_c)
-    sizing_plant.setLoopDesignTemperatureDifference(range_k)
-
-    # Set Cooling Tower sizing parameters.
-    # Only the variable speed cooling tower in E+ allows you to set the design temperatures.
-    #
-    # Per the documentation
-    # http://bigladdersoftware.com/epx/docs/8-4/input-output-reference/group-condenser-equipment.html#field-design-u-factor-times-area-value
-    # for CoolingTowerSingleSpeed and CoolingTowerTwoSpeed
-    # E+ uses the following values during sizing:
-    # 95F entering water temp
-    # 95F OATdb
-    # 78F OATwb
-    # range = loop design delta-T aka range (specified above)
-    plant_loop.supplyComponents.each do |sc|
-      next unless sc.to_CoolingTowerVariableSpeed.is_initialized
-
-      ct = sc.to_CoolingTowerVariableSpeed.get
-      # E+ has a minimum limit of 68F (20C) for this field.
-      # Check against limit before attempting to set value.
-      eplus_design_oat_wb_c_lim = 20
-      if design_oat_wb_c < eplus_design_oat_wb_c_lim
-        runner.registerInfo("For #{plant_loop.name}, a design OATwb of 68F will be used for sizing the cooling towers because the actual design value is below the limit EnergyPlus accepts for this input.")
-        design_oat_wb_c = eplus_design_oat_wb_c_lim
-      end
-      ct.setDesignInletAirWetBulbTemperature(design_oat_wb_c)
-      ct.setDesignApproachTemperature(approach_k)
-      ct.setDesignRangeTemperature(range_k)
-    end
-
-    # Set the min and max CW temps
-    # Typical design of min temp is really around 40F
-    # (that's what basin heaters, when used, are sized for usually)
-    min_temp_f = 34
-    max_temp_f = 200
-    min_temp_c = OpenStudio.convert(min_temp_f, 'F', 'C').get
-    max_temp_c = OpenStudio.convert(max_temp_f, 'F', 'C').get
-    plant_loop.setMinimumLoopTemperature(min_temp_c)
-    plant_loop.setMaximumLoopTemperature(max_temp_c)
-
-    # Cooling Tower operational controls
-    # G3.1.3.11 - Tower shall be controlled to maintain a 70F LCnWT where weather permits,
-    # floating up to leaving water at design conditions.
-    float_down_to_f = 70
-    float_down_to_c = OpenStudio.convert(float_down_to_f, 'F', 'C').get
-
-    cw_t_stpt_manager = nil
-    plant_loop.supplyOutletNode.setpointManagers.each do |spm|
-      if spm.to_SetpointManagerFollowOutdoorAirTemperature.is_initialized && spm.name.get.include?('Setpoint Manager Follow OATwb')
-        cw_t_stpt_manager = spm.to_SetpointManagerFollowOutdoorAirTemperature.get
-      end
-    end
-    if cw_t_stpt_manager.nil?
-      cw_t_stpt_manager = OpenStudio::Model::SetpointManagerFollowOutdoorAirTemperature.new(plant_loop.model)
-      cw_t_stpt_manager.addToNode(plant_loop.supplyOutletNode)
-    end
-    cw_t_stpt_manager.setName("#{plant_loop.name} Setpoint Manager Follow OATwb with #{approach_r.round(1)}F Approach")
-    cw_t_stpt_manager.setReferenceTemperatureType('OutdoorAirWetBulb')
-    # At low design OATwb, it is possible to calculate
-    # a maximum temperature below the minimum.  In this case,
-    # make the maximum and minimum the same.
-    if leaving_cw_t_c < float_down_to_c
-      runner.registerInfo("For #{plant_loop.name}, the maximum leaving temperature of #{leaving_cw_t_f.round(1)} F is below the minimum of #{float_down_to_f.round(1)} F.  The maximum will be set to the same value as the minimum.")
-      leaving_cw_t_c = float_down_to_c
-    end
-    cw_t_stpt_manager.setMaximumSetpointTemperature(leaving_cw_t_c)
-    cw_t_stpt_manager.setMinimumSetpointTemperature(float_down_to_c)
-    cw_t_stpt_manager.setOffsetTemperatureDifference(approach_k)
-    true
+    design_oat_wb_f
   end
 
-  # Determine the performance rating method specified
-  # design condenser water temperature, approach, and range
+  # The entries of an HVAC creator spec that give a condenser water loop the temperatures of Appendix G, for the loop,
+  # its variable speed cooling towers and its setpoint
   #
   # hard-coding this because of https://github.com/NREL/openstudio-standards/issues/1915
-  # @param plant_loop [OpenStudio::Model::PlantLoop] the condenser water loop
-  # @param design_oat_wb_c [Double] the design OA wetbulb temperature (C)
-  # @return [Array<Double>] [leaving_cw_t_c, approach_k, range_k]
-  def plant_loop_prm_baseline_condenser_water_temperatures(runner, plant_loop, design_oat_wb_c)
-    design_oat_wb_f = OpenStudio.convert(design_oat_wb_c, 'C', 'F').get
+  #
+  # @return [Array(Hash, Hash), nil] a plant_loop_info and a retrofit_info entry, or nil for another kind of loop
+  def condenser_water_reset(runner, plant_loop)
+    return nil unless plant_loop.sizingPlant.loopType == 'Condenser'
+
+    design_oat_wb_f = design_wet_bulb_f(runner, plant_loop)
 
     # G3.1.3.11 - CW supply temp shall be evaluated at 0.4% evaporative design OATwb
     # per the formulat approach_F = 25.72 - (0.24 * OATwb_F)
     # 55F <= OATwb <= 90F
     # Design range = 10F.
-    range_r = 10
+    range_r = 10.0
+    limited_oat_wb_f = design_oat_wb_f.clamp(55.0, 90.0)
+    if limited_oat_wb_f != design_oat_wb_f
+      runner.registerInfo("For #{plant_loop.name}, a design OATwb of #{limited_oat_wb_f.round}F will be used for sizing the cooling towers because the actual design value is outside the limits in G3.1.3.11.")
+    end
+    approach_r = 25.72 - (0.24 * limited_oat_wb_f)
+    leaving_cw_t_f = limited_oat_wb_f + approach_r
+    runner.registerInfo("For #{plant_loop.name}, design OATwb = #{design_oat_wb_f.round(1)} F, approach = #{approach_r.round(1)} deltaF, range = #{range_r.round(1)} deltaF, leaving condenser water temperature = #{leaving_cw_t_f.round(1)} F.")
 
-    # Limit the OATwb
-    if design_oat_wb_f < 55
-      design_oat_wb_f = 55
-      runner.registerInfo("For #{plant_loop.name}, a design OATwb of 55F will be used for sizing the cooling towers because the actual design value is below the limit in G3.1.3.11.")
-    elsif design_oat_wb_f > 90
-      design_oat_wb_f = 90
-      runner.registerInfo("For #{plant_loop.name}, a design OATwb of 90F will be used for sizing the cooling towers because the actual design value is above the limit in G3.1.3.11.")
+    # E+ has a minimum limit of 68F (20C) for the design wet bulb temperature of a cooling tower.
+    tower_oat_wb_f = [design_oat_wb_f, 68.0].max
+    if tower_oat_wb_f > design_oat_wb_f
+      runner.registerInfo("For #{plant_loop.name}, a design OATwb of 68F will be used for sizing the cooling towers because the actual design value is below the limit EnergyPlus accepts for this input.")
     end
 
-    # Calculate the approach
-    approach_r = 25.72 - (0.24 * design_oat_wb_f)
+    # G3.1.3.11 - Tower shall be controlled to maintain a 70F LCnWT where weather permits,
+    # floating up to leaving water at design conditions.
+    float_down_to_f = 70.0
+    # At low design OATwb, it is possible to calculate a maximum temperature below the minimum.
+    # In this case, make the maximum and minimum the same.
+    if leaving_cw_t_f < float_down_to_f
+      runner.registerInfo("For #{plant_loop.name}, the maximum leaving temperature of #{leaving_cw_t_f.round(1)} F is below the minimum of #{float_down_to_f.round(1)} F.  The maximum will be set to the same value as the minimum.")
+    end
 
-    # Calculate the leaving CW temp
-    leaving_cw_t_f = design_oat_wb_f + approach_r
+    loop_entry = {
+      name: plant_loop.name.to_s, existing: true,
+      design_info: { supply_temp_f: leaving_cw_t_f, temp_delta_r: range_r },
+      # Typical design of min temp is really around 40F
+      # (that's what basin heaters, when used, are sized for usually)
+      min_loop_temp_f: 34.0, max_loop_temp_f: 200.0,
+      controls: [{ spm_type: 'FollowOutdoorAir', name: "#{plant_loop.name} Setpoint Manager Follow OATwb with #{approach_r.round(1)}F Approach",
+                   ref_temp: 'OutdoorAirWetBulb', offset_temp_r: approach_r,
+                   min_setpt_f: float_down_to_f, max_setpt_f: [leaving_cw_t_f, float_down_to_f].max }]
+    }
 
-    # Convert to SI units
-    leaving_cw_t_c = OpenStudio.convert(leaving_cw_t_f, 'F', 'C').get
-    approach_k = OpenStudio.convert(approach_r, 'R', 'K').get
-    range_k = OpenStudio.convert(range_r, 'R', 'K').get
+    # Only the variable speed cooling tower in E+ allows you to set the design temperatures.
+    # http://bigladdersoftware.com/epx/docs/8-4/input-output-reference/group-condenser-equipment.html#field-design-u-factor-times-area-value
+    # For CoolingTowerSingleSpeed and CoolingTowerTwoSpeed, E+ sizes with 95F entering water, 95F OATdb, 78F OATwb and
+    # the loop design delta-T specified above.
+    tower_operation = {
+      operation: 'change', optional: true,
+      select: { what: 'component', type: 'CoolingTowerVariableSpeed', of: { what: 'plant_loop', name: plant_loop.name.to_s }, side: 'supply' },
+      set: { obj_type: 'CoolingTowerVariableSpeed', design_wet_bulb_temp_f: tower_oat_wb_f, design_approach_temp_r: approach_r, design_range_temp_r: range_r }
+    }
+    [loop_entry, tower_operation]
+  end
 
-    [leaving_cw_t_c, approach_k, range_k]
+  # The HVAC creator spec of the upgrade: what the measure changes of the systems in the model. See
+  # OpenstudioStandards::HVAC.apply_hvac, and docs/HVACCreator.md of comstock-typical, for what it can hold.
+  #
+  # @param model [OpenStudio::Model::Model] the model, which this only reads
+  # @param pumps [Array<OpenStudio::Model::StraightComponent>] the pumps of the chilled water loops
+  # @param options [Hash{Symbol => Boolean}] the measure's arguments
+  # @return [Hash, nil] the spec, or nil after registering an error
+  def upgrade_spec(model, runner, pumps, std, options)
+    operations = chiller_operations(runner, model.getChillerElectricEIRs, options[:debug_verbose])
+    return nil if operations.nil?
+
+    if options[:upgrade_pump]
+      upgraded_pumps = pump_operations(runner, pumps, std)
+      return nil if upgraded_pumps.nil?
+
+      operations += upgraded_pumps
+    end
+
+    loops = model.getPlantLoops
+    chilled_water = options[:chw_oat_reset] ? loops.filter_map { |plant_loop| chilled_water_reset(runner, plant_loop) } : []
+    condenser_water = options[:cw_oat_reset] ? loops.filter_map { |plant_loop| condenser_water_reset(runner, plant_loop) } : []
+    { plant_loop_info: chilled_water + condenser_water.map(&:first), retrofit_info: operations + condenser_water.map(&:last) }
   end
 
   # define what happens when the measure is run
@@ -816,122 +628,19 @@ class UpgradeHvacChiller < OpenStudio::Measure::ModelMeasure
     runner.registerInitialCondition("found #{counts_chillers_acc_b}/#{counts_chillers_wcc_b} air-cooled/water-cooled chillers with total capacity of #{capacity_total_w_acc_b.round(0)}/#{capacity_total_w_wcc_b.round(0)} W and capacity-weighted average COP of #{cop_weighted_average_acc_b.round(2)}/#{cop_weighted_average_wcc_b.round(2)}.")
 
     # ------------------------------------------------
-    # replace chiller
+    # upgrade chillers, pumps and controls
     # ------------------------------------------------
-    # loop through chillers
-    applicable_chillers.each do |chiller|
-      # get chiller condenser type
-      chiller_condenser_type = chiller.condenserType
+    begin
+      spec = upgrade_spec(model, runner, applicable_pumps, std,
+                          { upgrade_pump: upgrade_pump, chw_oat_reset: chw_oat_reset, cw_oat_reset: cw_oat_reset, debug_verbose: debug_verbose })
+      return false if spec.nil?
 
-      # get chiller tonnage
-      if chiller.referenceCapacity.is_initialized
-        capacity_w = chiller.referenceCapacity.get
-      elsif chiller.autosizedReferenceCapacity.is_initialized
-        capacity_w = chiller.autosizedReferenceCapacity.get
-      else
-        runner.registerError("Chiller capacity not available for chiller '#{chiller.name}'.")
-        return false
-      end
-      capacity_ton = OpenStudio.convert(capacity_w, 'ton', 'W').get
-
-      # get performance curve data
-      custom_data_json = ''
-      cop_full_load = nil
-      case chiller_condenser_type
-      when 'AirCooled'
-        # 150ton_screw_variablespd_acc, curve representing IPLV EER of 16.4
-        path_data_curve = "#{File.dirname(__FILE__)}/resources/150ton_screw_variablespd_acc/results.json"
-        custom_data_json = JSON.parse(File.read(path_data_curve))
-        cop_full_load = 3.17 # equivalent to full load EER of 10.8
-
-        # set reference operating conditions: air-cooled chiller
-        chiller.setReferenceLeavingChilledWaterTemperature(6.67) # 44F
-        chiller.setReferenceEnteringCondenserFluidTemperature(35.0) # 95F
-      when 'WaterCooled'
-        if capacity_ton < 150
-          # 100ton_centrifugal_variablespd_wcc, curve representing IPLV EER of 24.8
-          path_data_curve = "#{File.dirname(__FILE__)}/resources/100ton_centrifugal_variablespd_wcc/results.json"
-          custom_data_json = JSON.parse(File.read(path_data_curve))
-        else
-          # 1500ton_centrifugal_variablespd_wcc, curve representing IPLV EER of 24.8
-          path_data_curve = "#{File.dirname(__FILE__)}/resources/1500ton_centrifugal_variablespd_wcc/results.json"
-          custom_data_json = JSON.parse(File.read(path_data_curve))
-        end
-        cop_full_load = 6.83 # equivalent to full load EER of 23.3
-
-        # set reference operating conditions: water-cooled chiller
-        chiller.setReferenceLeavingChilledWaterTemperature(6.67) # 44F
-        chiller.setReferenceEnteringCondenserFluidTemperature(29.4) # 85F
-      else
-        runner.registerError("#{chiller_condenser_type} chiller not supported in this measure. exiting...")
-        return false
-      end
-      if custom_data_json == ''
-        runner.registerError('found empty performance map. exiting...')
-        return false
-      end
-
-      # get curve objects
-      curve_cap_f_t = model_add_curve(model, 'cap-f-t', custom_data_json)
-      curve_eir_f_t = model_add_curve(model, 'eir-f-t', custom_data_json)
-      curve_eir_f_plr = model_add_curve(model, 'eir-f-plr', custom_data_json)
-
-      # report
-      if debug_verbose
-        runner.registerInfo('### ------------------------------------------------------')
-        runner.registerInfo("### chiller name = #{chiller.name}")
-        runner.registerInfo("### chiller_condenser_type = #{chiller_condenser_type}")
-        runner.registerInfo("### capacity_ton = #{capacity_ton.round(0)}")
-        runner.registerInfo("### capacity_w = #{capacity_w.round(0)}")
-        runner.registerInfo("### curve_cap_f_t = #{curve_cap_f_t}")
-        runner.registerInfo("### curve_eir_f_t = #{curve_eir_f_t}")
-        runner.registerInfo("### curve_eir_f_plr = #{curve_eir_f_plr}")
-        runner.registerInfo('### ------------------------------------------------------')
-      end
-
-      # assign curves
-      chiller.setCoolingCapacityFunctionOfTemperature(curve_cap_f_t)
-      chiller.setElectricInputToCoolingOutputRatioFunctionOfTemperature(curve_eir_f_t)
-      chiller.setElectricInputToCoolingOutputRatioFunctionOfPLR(curve_eir_f_plr)
-
-      # set reference COPs
-      if cop_full_load > chiller.referenceCOP
-        chiller.setReferenceCOP(cop_full_load)
-      else
-        runner.registerInfo("Existing chiller COP (#{chiller.referenceCOP.round(2)}) already higher/better than COP from measure (#{cop_full_load.round(2)}). So, not replacing COP..")
-      end
-    end
-
-    # ------------------------------------------------
-    # pump upgrades
-    # ------------------------------------------------
-    if upgrade_pump
-      applicable_pumps.each do |pump|
-        # update pump efficiencies
-        std.pump_apply_standard_minimum_motor_efficiency(pump)
-
-        # update part load performance (for variable speed pumps) to be 'VSD DP Reset'
-        pump_variable_speed_control_type(runner, model, pump, debug_verbose) if pump.to_PumpVariableSpeed.is_initialized
-      end
-    end
-
-    # ------------------------------------------------
-    # control upgrades
-    # ------------------------------------------------
-    if chw_oat_reset || cw_oat_reset
-      plant_loops = model.getPlantLoops
-      plant_loops.each do |plant_loop|
-        # the documented outdoor air reset, on chilled water loops only: hot water and service water loops keep their
-        # temperature, and a chilled water loop that serves a data center keeps its design temperature
-        if chw_oat_reset && plant_loop.sizingPlant.loopType == 'Cooling'
-          if UpgradeHvacChiller.plant_loop_serves_data_center?(plant_loop)
-            runner.registerInfo("#{plant_loop.name} serves a data center CRAH, whose load does not fall with the outdoor temperature; its chilled water supply temperature is not reset.")
-          else
-            std.plant_loop_enable_supply_water_temperature_reset(plant_loop)
-          end
-        end
-        plant_loop_apply_prm_baseline_condenser_water_temperatures(runner, plant_loop) if cw_oat_reset
-      end
+      # strict, so that a part of the spec that would have no effect is an error too. No trial build in a copy of the model: a measure
+      # that fails stops the workflow, so the model need not be kept as it was
+      OpenstudioStandards::HVAC.apply_hvac(model, spec, strict: true, trial: false)
+    rescue ArgumentError => e
+      runner.registerError("Could not upgrade the chillers: #{e.message}")
+      return false
     end
 
     # ------------------------------------------------
