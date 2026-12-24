@@ -1371,7 +1371,8 @@ class AddHeatPumpRtu < OpenStudio::Measure::ModelMeasure
     # ---------------------------------------------------------
     # due to an EnergyPlus night cycling bug with multispeed coils; remove this section when the fix is in place
     oa_ratio_allowance = 0.55
-    selected_air_loops.each do |air_loop_hvac|
+    # loop over a sorted copy: deleting from the list being looped over skips the next unit
+    selected_air_loops.sort.each do |air_loop_hvac|
       thermal_zone = air_loop_hvac.thermalZones[0]
 
       # unit OA fraction
