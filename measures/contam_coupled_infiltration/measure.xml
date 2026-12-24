@@ -3,13 +3,13 @@
   <schema_version>3.1</schema_version>
   <name>contam_coupled_infiltration</name>
   <uid>ede2ed82-f0cf-4781-9746-4300c8a4b519</uid>
-  <version_id>0cfe2b65-31aa-4a08-bb93-f15139d2e094</version_id>
-  <version_modified>2026-12-12T00:42:10Z</version_modified>
+  <version_id>5bfd1474-fe49-46a6-8662-9110621c9b1c</version_id>
+  <version_modified>2026-12-24T22:44:55Z</version_modified>
   <xml_checksum>073AC746</xml_checksum>
   <class_name>ContamCoupledInfiltration</class_name>
   <display_name>CONTAM Coupled Infiltration</display_name>
   <description>Replaces the model infiltration with infiltration and interzone airflow computed by a CONTAM multizone model coupled to EnergyPlus every timestep, or surveys the model for the CONTAM infiltration campaign.</description>
-  <modeler_description>Calls osm2contam (python -m osm2contam comstock-prepare) on the model as built. coupled: removes every SpaceInfiltration object, adds one zero-flow SpaceInfiltrationDesignFlowRate per thermal zone and one zero-flow ZoneMixing per directed zone pair, named as osm2contam's coupling.json states, sets the timestep, and adds a PythonPluginInstance whose plugin drives ContamX through contamxpy and actuates those objects. attributes: computes the zone attributes and the building strata axes and registers them, changing nothing. The Python interpreter is OSM2CONTAM_PYTHON if set, else python (Windows) or python3.</modeler_description>
+  <modeler_description>Calls osm2contam (python -m osm2contam comstock-prepare) on the model as built. coupled: removes every SpaceInfiltration object except those that apply on design days only (infiltration_role sizing_heating or sizing_cooling), and the ZoneMixing objects osm2contam translated as openings, adds one zero-flow SpaceInfiltrationDesignFlowRate per thermal zone and one zero-flow ZoneMixing per directed zone pair, named as osm2contam's coupling.json states, sets the timestep, and adds a PythonPluginInstance whose plugin drives ContamX through contamxpy and actuates those objects. attributes: computes the zone attributes and the building strata axes and registers them, changing nothing. The Python interpreter is OSM2CONTAM_PYTHON if set, else python (Windows) or python3.</modeler_description>
   <arguments>
     <argument>
       <name>mode</name>
@@ -135,7 +135,7 @@
       <filename>measure.rb</filename>
       <filetype>rb</filetype>
       <usage_type>script</usage_type>
-      <checksum>073278D6</checksum>
+      <checksum>A3B72742</checksum>
     </file>
   </files>
 </measure>

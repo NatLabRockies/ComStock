@@ -21,6 +21,10 @@ require 'date'
 # Design: osm2contam docs/comstock-integration-plan.md, section 2.2.
 class ContamCoupledInfiltration < OpenStudio::Measure::ModelMeasure
   MODES = ['off', 'attributes', 'coupled'].freeze
+  # What an infiltration object is for, in its additional properties: written by
+  # set_nist_infiltration_correlations and ComStock-Typical, read by osm2contam too.
+  ROLE_FEATURE = 'infiltration_role'.freeze
+  SIZING_ROLES = ['sizing_heating', 'sizing_cooling'].freeze
 
   def name
     return 'CONTAM Coupled Infiltration'
@@ -32,7 +36,7 @@ class ContamCoupledInfiltration < OpenStudio::Measure::ModelMeasure
 
   def modeler_description
     return 'Calls osm2contam (python -m osm2contam comstock-prepare) on the model as built. ' \
-           'coupled: removes every SpaceInfiltration object and the ZoneMixing objects osm2contam translated as openings, adds one zero-flow SpaceInfiltrationDesignFlowRate per thermal zone ' \
+           'coupled: removes every SpaceInfiltration object except those that apply on design days only (infiltration_role sizing_heating or sizing_cooling), and the ZoneMixing objects osm2contam translated as openings, adds one zero-flow SpaceInfiltrationDesignFlowRate per thermal zone ' \
            'and one zero-flow ZoneMixing per directed zone pair, named as osm2contam\'s coupling.json states, sets the timestep, ' \
            'and adds a PythonPluginInstance whose plugin drives ContamX through contamxpy and actuates those objects. ' \
            'attributes: computes the zone attributes and the building strata axes and registers them, changing nothing. ' \
@@ -207,14 +211,28 @@ class ContamCoupledInfiltration < OpenStudio::Measure::ModelMeasure
     coupling = summary['coupling']
     spec = JSON.parse(File.read(coupling['spec']))
 
+    # CONTAM replaces the annual run's infiltration. Objects for HVAC sizing are off all
+    # through the run period and stay, so that a later sizing run still sees them.
     removed = 0
-    [model.getSpaceInfiltrationDesignFlowRates, model.getSpaceInfiltrationEffectiveLeakageAreas].each do |objects|
-      objects.each { |o| o.remove; removed += 1 }
+    kept = 0
+    untagged = 0
+    model.getSpaceInfiltrationDesignFlowRates.each do |o|
+      role = infiltration_role(o)
+      if SIZING_ROLES.include?(role)
+        kept += 1
+        next
+      end
+      untagged += 1 if role.nil?
+      o.remove
+      removed += 1
     end
+    model.getSpaceInfiltrationEffectiveLeakageAreas.each { |o| o.remove; removed += 1 }
     if model.respond_to?(:getSpaceInfiltrationFlowCoefficients)
       model.getSpaceInfiltrationFlowCoefficients.each { |o| o.remove; removed += 1 }
     end
+    runner.registerWarning("Removed #{untagged} infiltration objects that do not say what they are for (no #{ROLE_FEATURE}), as models from before that property carry.") if untagged > 0
     runner.registerValue('nist_objects_removed', removed)
+    runner.registerValue('sizing_objects_kept', kept)
 
     # The model's own ZoneMixing (transfer air: kitchen make-up drawn from the dining
     # room) is an opening in the CONTAM project, and CONTAM's flow through it arrives
@@ -295,10 +313,16 @@ class ContamCoupledInfiltration < OpenStudio::Measure::ModelMeasure
     runner.registerValue('air_systems_driven', coupling['air_systems'])
     runner.registerValue('expected_coupled_steps', coupling['expected_steps'])
     runner.registerFinalCondition(
-      "Coupled to CONTAM: removed #{removed} infiltration and #{found.size} transfer-air mixing objects, added #{spec['infiltration'].size} actuated infiltration " \
+      "Coupled to CONTAM: removed #{removed} infiltration (kept #{kept} for sizing) and #{found.size} transfer-air mixing objects, added #{spec['infiltration'].size} actuated infiltration " \
       "and #{spec['mixing'].size} mixing objects, timestep #{tph}/h, #{coupling['expected_steps']} coupled steps expected."
     )
     return true
+  end
+
+  def infiltration_role(infiltration)
+    return nil unless infiltration.hasAdditionalProperties
+    role = infiltration.additionalProperties.getFeatureAsString(ROLE_FEATURE)
+    return role.is_initialized ? role.get : nil
   end
 
   def named(runner, object, name)
