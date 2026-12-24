@@ -89,7 +89,7 @@ If the building type is not available, pick the one with the most similar geomet
 
 
 ### Infiltration for HVAC sizing
-Infiltration on design days only; the annual run keeps the NIST infiltration whichever is chosen. nist_design_day: the NIST schedules as they fall on design days, usually HVAC on. nist_hvac_off: the NIST HVAC-off correlation. leakage_area: the airtightness at the stack and wind pressure of the design conditions. flow_per_area: the airtightness at the PNNL prototype building conditions. air_changes: a stated air change rate.
+Infiltration on design days only; the annual run keeps the NIST infiltration whichever is chosen. nist_design_day: the NIST schedules as they fall on design days, usually HVAC on. nist_hvac_off: the NIST HVAC-off correlation. leakage_area: the air that enters through the sampled airtightness at the stack and wind pressures of the design conditions, with as much leaving elsewhere. flow_per_area: the airtightness at the PNNL prototype building conditions. air_changes: a stated air change rate.
 **Name:** sizing_method,
 **Type:** Choice,
 **Units:** ,

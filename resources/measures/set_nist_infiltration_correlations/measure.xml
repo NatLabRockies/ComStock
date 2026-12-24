@@ -3,8 +3,8 @@
   <schema_version>3.1</schema_version>
   <name>set_nist_infiltration_correlations</name>
   <uid>b74a4a45-8553-4e94-860f-35b217a04879</uid>
-  <version_id>fecfc372-0706-4e06-a183-769e505fdba6</version_id>
-  <version_modified>2026-12-24T22:44:54Z</version_modified>
+  <version_id>7ec26e02-4064-4187-ab41-6650e7937fa0</version_id>
+  <version_modified>2026-12-24T23:21:20Z</version_modified>
   <xml_checksum>A54BB41C</xml_checksum>
   <class_name>SetNISTInfiltrationCorrelations</class_name>
   <display_name>Set NIST Infiltration Correlations</display_name>
@@ -231,7 +231,7 @@
     <argument>
       <name>sizing_method</name>
       <display_name>Infiltration for HVAC sizing</display_name>
-      <description>Infiltration on design days only; the annual run keeps the NIST infiltration whichever is chosen. nist_design_day: the NIST schedules as they fall on design days, usually HVAC on. nist_hvac_off: the NIST HVAC-off correlation. leakage_area: the airtightness at the stack and wind pressure of the design conditions. flow_per_area: the airtightness at the PNNL prototype building conditions. air_changes: a stated air change rate.</description>
+      <description>Infiltration on design days only; the annual run keeps the NIST infiltration whichever is chosen. nist_design_day: the NIST schedules as they fall on design days, usually HVAC on. nist_hvac_off: the NIST HVAC-off correlation. leakage_area: the air that enters through the sampled airtightness at the stack and wind pressures of the design conditions, with as much leaving elsewhere. flow_per_area: the airtightness at the PNNL prototype building conditions. air_changes: a stated air change rate.</description>
       <type>Choice</type>
       <required>false</required>
       <model_dependent>false</model_dependent>
@@ -340,7 +340,7 @@
       <filename>README.md</filename>
       <filetype>md</filetype>
       <usage_type>readme</usage_type>
-      <checksum>E58B0337</checksum>
+      <checksum>AD895076</checksum>
     </file>
     <file>
       <filename>README.md.erb</filename>
@@ -369,7 +369,7 @@
       <filename>measure.rb</filename>
       <filetype>rb</filetype>
       <usage_type>script</usage_type>
-      <checksum>3B844C68</checksum>
+      <checksum>45EAD24A</checksum>
     </file>
     <file>
       <filename>Data-NISTInfiltrationCorrelations.csv</filename>
