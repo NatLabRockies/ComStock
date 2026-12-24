@@ -422,6 +422,117 @@ The list of the test runs, and:
 
 The results of the test runs and of the pilot runs are not in this README. They are in `docs/KESTREL-TEST-RUNS-SUMMARY.md` of the `crop-surrogate` repository.
 
+### Combined test run on Kestrel
+One yml, `ymls/crop-kestrel-combined-25056.yml`, is several test runs in one submission. A buildstockbatch run has one sample file and one upgrade list, so `make_combined_sample.py` puts the models of each test into one sample file, and each model runs with each upgrade. A second yml, `ymls/crop-kestrel-combined-check-260.yml`, checks the upgrades on a small sample before the run. The settings are those of the pilot runs, but for the two differences below.
+
+The models are in two groups. The group `types` has the 9 other building types of the CROP tool: `medium_office`, `primary_school`, `secondary_school`, `retail`, `strip_mall`, `small_hotel`, `warehouse`, `quick_service_restaurant`, and `full_service_restaurant`. The group `repeat` has `small_office` models of the custom pilot run.
+
+| Part | Models | Source | Purpose |
+|---|---|---|---|
+| `types` | 16,338: 3 for each of the 5,446 segments of the 9 building types | A new custom sample of these building types | For each building type and each upgrade: failed models, the drawn values in the model, and the minutes of a simulation. Rows for a surrogate test at 1, 2, and 3 models for each segment |
+| `repeat` | 2,850: 3 for each of the 950 segments | The custom pilot sample, with no change | The 48 new upgrades on pilot models. For `up01` to `up10`: the same model in a second run |
+| `types_copy`, `repeat_copy` | 450 (50 for each building type) and 300 | The same rows with another Building number | The same model two times in one run |
+| `types_hardsize`, `repeat_hardsize` | 450 (50 for each building type) and 600 | The same rows with `baseline_hvac_sizing` = `hardsize` | The sizing mode of the ComStock runs against `autosize` of the CROP samples (decision 11 of the hand-off of Stage 3) |
+| `types_paired`, `repeat_paired` | 1,271 copies of 90 models (10 for each building type) and 2,797 copies of 200 models | One column of the row has another value | The effect of one input on one model (Section 5.5 of the CROP plan) |
+
+#### Sample file of the other building types
+From this folder:
+
+```
+$ python make_bucket_file.py sample_input_20260919-1409_8634.csv --building-type medium_office --building-type primary_school --building-type secondary_school --building-type retail --building-type strip_mall --building-type small_hotel --building-type warehouse --building-type quick_service_restaurant --building-type full_service_restaurant --per-segment 3 --output output-buildstocks/crop_combined_bucket_9_types_3x5446.csv
+$ python tsv_sampling.py v34crop1 2018 16338 42 autosize -r -p output-buildstocks/crop_combined_bucket_9_types_3x5446.csv
+$ python join_geospatial.py buildstock_<time>_v34crop1_2018_<user>_16338_autosize.csv
+$ python draw_range_values.py draw output-buildstocks/final/buildstock_<time>_v34crop1_2018_<user>_16338_autosize.csv --seed 20261223
+```
+
+These are the steps of the pilot sample, with 3 models for each segment of the 9 building types: 5,446 segments, 16,338 rows. The sampler needs about 40 minutes. It has no seed, so keep its output.
+
+#### Sample file of the combined run
+From this folder:
+
+```
+$ python make_combined_sample.py --types-sample output-buildstocks/final/buildstock_<time>_v34crop1_2018_<user>_16338_autosize_crop_n5_seed20261223.csv --pilot-sample output-buildstocks/final/crop_pilot_small_office_22800_custom.csv --output output-buildstocks/final/crop_combined_25056.csv
+```
+
+- **Count first:** with `--count-only` in place of `--output`, the script prints the model count of each part and writes no file. The count is in the name of the sample file, of the yml, and of the output directory.
+- **Selection:** `types` has each model of the types sample, and `repeat` has each eighth model of the pilot sample, which is 3 of the 24 models of each segment. The models of the 6 other parts are models of `types` and of `repeat`. Each selection has models of each HVAC system type in proportion to its row count, as `subset_sample.py` takes them.
+- **Building numbers:** a repeat model keeps its number of the pilot. Each other part has a block of numbers:
+
+    | Part | Building number |
+    |---|---|
+    | `types` | 100000 + the number in the types sample |
+    | `repeat_copy` | 200000 + the pilot number |
+    | `repeat_paired` | 300001, 300002, and so on |
+    | `repeat_hardsize` | 400000 + the pilot number |
+    | `types_copy` | 500000 + the number in the types sample |
+    | `types_hardsize` | 600000 + the number in the types sample |
+    | `types_paired` | 700001, 700002, and so on |
+
+- **Paired models:** each of 8 columns goes one step down and one step up: `building_area` (times and divided by 1.3), `window_wall_ratio` (0.1), `number_stories` and `aspect_ratio` (1), and the start time and the duration of the weekday and of the weekend (2 h). The new value is the value nearest to that target that the source sample has for the same building type, so it has a lookup row. A step with no such value, or with more than 24 h for a day, is left out.
+- **Files:** `crop_combined_25056.parts.csv` has one row for each model: its part, its building type, its source file, its source Building number, and the Building number of its base model in this run (`base_building`). For a hardsize model and a paired model it has the column and the two values, and for a paired model the direction. `crop_combined_25056.record.json` has the counts, the steps that are left out, and the sha256 of each file.
+- **Size:** `--building-types`, `--per-type`, `--types-copies`, `--types-hardsize`, `--types-paired`, `--repeat`, `--repeat-copies`, `--repeat-hardsize`, and `--repeat-paired` change the parts. A new count needs a new name, and new values of `n_buildings_represented` and `n_jobs` in the yml.
+- **Check:** before it writes the file, the script checks each column and each value against `options_lookup.tsv`, as buildstockbatch does. No part needs a new lookup row.
+
+The sample file of the check run has 24 models of each of the 9 building types, which is enough for each HVAC system type of each building type, and 24 pilot models. Some of them are hardsize models:
+
+```
+$ python make_combined_sample.py --types-sample <as above> --pilot-sample <as above> --per-type 24 --types-copies 0 --types-hardsize 2 --types-paired 0 --repeat 24 --repeat-copies 0 --repeat-hardsize 2 --repeat-paired 0 --output output-buildstocks/final/crop_combined_check_260.csv
+```
+
+Copy `crop_combined_25056.csv` and `crop_combined_check_260.csv` to `/kfs2/projects/crop/samples` on Kestrel, and compare the `sha256sum` of each file there with `output_sha256` of its record file. Do not commit the sample files.
+
+#### Upgrades of the combined run
+The two ymls have 58 upgrades: the 65 upgrades of the 2025 Release 3 data without 27, 35, and 38 to 42.
+
+- **Not in the list:** 27 (Ideal Thermal Air Loads) is a load study and no upgrade of a building. 35 and 38 to 42 are not ready (answer of the ComStock team of 2026-12-07).
+- **`up01` to `up10`:** the upgrades of the pilot, with their names and their order. Thus these results files compare with the pilot runs.
+- **`up11` to `up58`:** the other upgrades, with the name and the order of the release. A comment in the yml gives the release number of each upgrade.
+- **Photovoltaics:** the Stage 1 surrogate tests have 56 of the 58 upgrades. They do not have 46 and 47 (photovoltaics, and photovoltaics with a battery), because these do not change the site energy use. The run has them for their generation results.
+- **Options:** the repository has no yml of the release, so each option is from `resources/options_lookup.tsv`. For 5 upgrades the lookup file has more than one option, and the yml has the plain one: Advanced RTU, VFD Pumps, Chiller Replacement, the lighting load shed for the daily peak, and Lighting Controls. Compare them with the yml of the release if it is at hand.
+- **Not a decision:** the list is a test of the upgrades on the image of CROP. It is not the upgrade list of the CROP tool.
+
+#### Differences from the pilot ymls
+- **No timeseries export.** The ymls have no `timeseries_csv_export`, so a run has only annual results. To get the export, add the 3 lines of a pilot yml, and check the disk space for it.
+- **The upgrade list** (above).
+
+The clone, the image, the lookup file, and the reporting measures are those of the pilot runs.
+
+#### Check run before the combined run
+`crop-kestrel-combined-check-260.yml` has the upgrades and the settings of the combined run, with 260 models: 15,340 simulations in 12 jobs, and about 2 hours. 48 of the 58 upgrades, the 9 other building types, and `hardsize` have not run on the image of CROP. If one upgrade hangs, or needs much more time than the estimate, each job of the combined run can reach its time limit and lose its simulations. Look at each `results_up<NN>.csv.gz` of the check run before the combined run:
+
+- **Rows:** 260 rows, and some rows with `Success` for each upgrade.
+- **`Fail`:** no upgrade with `Fail` in each model that it applies to. Such an upgrade is a problem of the image or of the option, and not of the model: correct it or remove it from the two ymls.
+- **Minutes:** the mean minutes of a simulation for each building type, against the 8.5 minutes of the estimate below. The longest simulation, against `max_minutes_per_sim`. If the mean is above 2 times the estimate, increase `minutes_per_sim` of the combined run.
+- **Hardsize:** the hardsize models have `Success` in the baseline.
+- **Size:** `du -sh` of the output directory, for the disk space of the combined run.
+
+#### Before the combined run
+1. The clone on Kestrel has the commit with the two ymls. Record it: `git -C /kfs2/projects/crop/repos/ComStock log -1 --oneline`.
+2. `buildstock_kestrel --validateonly` for each yml. It checks each of the 58 upgrades against the lookup file and the measures, and each value of the sample file.
+3. Run the check yml and look at its results (above).
+4. Check the disk space. The combined run is about 96 times the check run in simulations, so the size of the check run gives the need. Until that measurement, an estimate: with no timeseries, a simulation folder is about half of that of the pilot ("Disk space" above), and the run has 1,478,304 simulations. The other building types have more zones than `small_office`, so their folders are larger.
+5. Compare the node-hours of the run (below) with the node-hours that the allocation `crop` has left.
+6. Submit the yml. The temporary keys in `aws_credentials.sh` can end before the postprocessing job. Then send the results later with `buildstock_kestrel --uploadonly`.
+
+#### Job settings of the combined run
+- **269 jobs.** 1,478,304 simulations in 269 jobs are 5,496 for each job. For a comparison, `ymls/national.yml` has 215 jobs.
+- **`minutes_per_sim: 36`.** The time limit of a job is 53 rounds: 1,908 minutes (32 hours). It is below the 2 days of the standard queue.
+- **Estimate of the need:** 8.5 minutes for a simulation in the mean, so about 7.5 hours for a job and about 2,000 node-hours for the run. Each job uses one node, so the time of the run depends on the number of jobs that Kestrel runs together: about 1.7 days with 50 nodes at a time, and about 3.4 days with 25.
+- **Limit of the estimate:** only the `small_office` part has a measurement (the pilot: 3.5 minutes in the mean, and 13 for a variable speed HP RTU). The estimate takes 2.5 times that for the other building types. With 1.5 to 4 times, the run needs about 1,300 to 3,100 node-hours. No time exists for the other building types, for 48 of the upgrades, and for `hardsize`. The check run gives the first numbers.
+- **Postprocessing: 600 minutes and 2 nodes.** The job combines the annual results of 1,478,304 simulations. If it fails or reaches its limit, `buildstock_kestrel --postprocessonly <yml>` runs it again with no new simulation.
+- **A job that reaches its limit** loses its simulations. The public source of buildstockbatch has `buildstock_kestrel --rerun_failed <yml>`, which runs such jobs again. Increase `minutes_per_sim` first.
+
+#### What to record for the combined run
+The list of the pilot, and:
+
+- **Each part:** the count of each `completed_status` for each upgrade and each building type. The parts file gives the part and the building type of a Building number.
+- **`types`:** the minutes of a simulation for each building type and each upgrade. The drawn floor area and WWR against the results columns, with `check_drawn_values.py`.
+- **`repeat`:** the site energy of `up00` to `up10` against the custom pilot run, by Building number.
+- **`types_copy`, `repeat_copy`:** the site energy of each upgrade against the base model (`base_building` of the parts file).
+- **`types_hardsize`, `repeat_hardsize`:** the site energy of the baseline and the savings of each upgrade against the base model. The count of each `completed_status` and the minutes of a simulation against those of the base models.
+- **`types_paired`, `repeat_paired`:** the site energy of each paired model against its base model, for the baseline and for each upgrade.
+- **New upgrades:** an upgrade with `Fail` in each model that it applies to is a problem of the image or of the option, and not of the model.
+
 ### Tests
 The tests of the CROP scripts need only `pytest`, not buildstockbatch or AWS access. From the repository root:
 

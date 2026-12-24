@@ -1,6 +1,7 @@
 # ComStock™, Copyright (c) 2025 Alliance for Sustainable Energy, LLC. All rights reserved.
 # See top level LICENSE.txt file for license terms.
-"""Tests of the ymls of the CROP runs on Kestrel (ymls/crop-kestrel-*.yml): the test runs and the pilot.
+"""Tests of the ymls of the CROP runs on Kestrel (ymls/crop-kestrel-*.yml): the test runs, the pilot, and the
+combined test run with its check run.
 
 buildstockbatch checks a yml on Kestrel (buildstock_kestrel --validateonly). These tests check, on
 a local computer, what links a yml to this repository and to the other ymls: the image and the
@@ -25,7 +26,12 @@ PILOT_UPGRADES_YML = 'crop-kestrel-pilot-upgrades-100.yml'
 PILOT_STOCK_YML = 'crop-kestrel-pilot-stock-22800.yml'
 PILOT_CUSTOM_YML = 'crop-kestrel-pilot-custom-22800.yml'
 PILOT_YMLS = [PILOT_UPGRADES_YML, PILOT_STOCK_YML, PILOT_CUSTOM_YML]
-YMLS = TEST_YMLS + PILOT_YMLS
+# The combined test run: the models of sampling/make_combined_sample.py with the upgrades of the 2025 Release 3 data.
+COMBINED_YML = 'crop-kestrel-combined-25056.yml'
+# The check before the combined run: its upgrades on a small sample.
+COMBINED_CHECK_YML = 'crop-kestrel-combined-check-260.yml'
+COMBINED_YMLS = [COMBINED_CHECK_YML, COMBINED_YML]
+YMLS = TEST_YMLS + PILOT_YMLS + COMBINED_YMLS
 TEST_SAMPLE = REPO_DIR / 'samples' / 'crop-custom-sample-test.csv'
 TEST_BUCKET_FILE = REPO_DIR / 'sampling' / 'sample_input_20260919-1409_8634.csv'
 # A node of Kestrel has 104 cores. buildstockbatch gives a job the time of
@@ -33,6 +39,12 @@ TEST_BUCKET_FILE = REPO_DIR / 'sampling' / 'sample_input_20260919-1409_8634.csv'
 CORES_OF_A_NODE = 104
 # Mean minutes of a simulation in the two smoke runs of 2026-12-18 (baseline and 3 upgrades).
 SMOKE_MINUTES_PER_SIM = 3.0
+# Estimate of the mean minutes of a simulation in the combined run. It is no measurement: the pilot gives the
+# small_office models (3.5 minutes with 10 upgrades), and the other building types count 2.5 times.
+COMBINED_MINUTES_PER_SIM = 8.5
+# The time limit of a job in the standard queue of Kestrel. comstock_hpc_training.md asks for the short or the
+# standard queue.
+STANDARD_QUEUE_MINUTES = 2 * 24 * 60
 # The two rules of buildstockbatch for an output directory: its schema and hpc.py (Kestrel).
 OUTPUT_DIR_RULE = r'^(.*\/)?[a-z][a-z0-9_]*\/?$'
 KESTREL_OUTPUT_RULE = r'/(kfs\d/)?(scratch|projects)'
@@ -233,3 +245,72 @@ def test_pilot_jobs_have_the_size_of_the_hpc_document_and_enough_time(name):
     # A job that reaches its time limit loses its simulations, so the limit is far above the need.
     assert time_limit >= 3 * expected
     assert int(value(name, 'max_minutes_per_sim')) < time_limit
+
+
+@pytest.mark.parametrize('name, word', [(COMBINED_YML, 'combined'), (COMBINED_CHECK_YML, 'combined_check')])
+def test_combined_runs_have_the_model_count_of_their_names(name, word):
+    models = int(value(name, 'n_buildings_represented'))
+    assert name == f'crop-kestrel-{word.replace("_", "-")}-{models}.yml'
+    assert value(name, 'sample_file').endswith(f'/crop_{word}_{models}.csv')
+    assert value(name, 'output_directory').endswith(f'/crop_{word}_{models}')
+
+
+def test_combined_run_starts_with_the_upgrades_of_the_pilot():
+    # Then up01 to up10 of the combined run compare with the pilot runs.
+    pilot, combined = upgrade_lines(PILOT_CUSTOM_YML), upgrade_lines(COMBINED_YML)
+    assert combined[:len(pilot)] == pilot
+    names = values(COMBINED_YML, 'upgrade_name')
+    # The 65 upgrades of the 2025 Release 3 data without 27 (a load study) and without 35 and 38 to 42 (not ready).
+    assert len(names) == len(set(names)) == 58
+    # An upgrade with two options of one parameter would apply that measure two times.
+    lines = upgrade_lines(COMBINED_YML)
+    starts = [index for index, line in enumerate(lines) if 'upgrade_name:' in line] + [len(lines)]
+    for start, end in zip(starts, starts[1:]):
+        parameters = [line.split('option:')[1].strip().partition('|')[0] for line in lines[start:end] if '- option:' in line]
+        assert parameters and len(parameters) == len(set(parameters)), lines[start]
+
+
+def test_the_check_of_the_combined_run_differs_only_in_the_sample_and_the_job_settings():
+    check, combined = lines_of(COMBINED_CHECK_YML), lines_of(COMBINED_YML)
+    assert len(check) == len(combined)
+    different = [(a, b) for a, b in zip(check, combined) if a != b]
+    assert sorted(re.match(r'\s*(\w+):', a).group(1) for a, _ in different) == [
+        'n_buildings_represented', 'n_jobs', 'output_directory', 'sample_file']
+    assert upgrade_lines(COMBINED_CHECK_YML) == upgrade_lines(COMBINED_YML)
+    # The check is small: below 2 % of the simulations of the combined run.
+    assert 50 * int(value(COMBINED_CHECK_YML, 'n_buildings_represented')) < int(
+        value(COMBINED_YML, 'n_buildings_represented'))
+
+
+@pytest.mark.parametrize('name', COMBINED_YMLS)
+def test_combined_runs_have_only_annual_results(name):
+    # The one setting of the workflow that differs from the pilot: no timeseries export.
+    for key in ('timeseries_csv_export', 'reporting_frequency', 'inc_output_variables'):
+        assert values(name, key) == []
+        assert len(values(PILOT_CUSTOM_YML, key)) == 1
+    assert values(name, 'measure_dir_name') == values(PILOT_CUSTOM_YML, 'measure_dir_name')
+
+
+def test_combined_jobs_have_the_size_of_the_hpc_document_and_enough_time():
+    simulations = int(value(COMBINED_YML, 'n_buildings_represented')) * (1 + len(values(COMBINED_YML, 'upgrade_name')))
+    assert simulations == 1478304
+    in_a_job = math.ceil(simulations / int(value(COMBINED_YML, 'n_jobs')))
+    assert 5000 <= in_a_job <= 6000  # comstock_hpc_training.md
+    time_limit = math.ceil(in_a_job / CORES_OF_A_NODE) * float(value(COMBINED_YML, 'minutes_per_sim'))
+    expected = in_a_job * COMBINED_MINUTES_PER_SIM / CORES_OF_A_NODE
+    # The need is an estimate, so the limit is further above it than in the pilot.
+    assert 4 * expected <= time_limit <= STANDARD_QUEUE_MINUTES
+    assert int(value(COMBINED_YML, 'max_minutes_per_sim')) < time_limit
+
+
+def test_jobs_of_the_check_of_the_combined_run_are_short_and_have_enough_time():
+    simulations = int(value(COMBINED_CHECK_YML, 'n_buildings_represented')) * (
+        1 + len(values(COMBINED_CHECK_YML, 'upgrade_name')))
+    assert simulations == 15340
+    in_a_job = math.ceil(simulations / int(value(COMBINED_CHECK_YML, 'n_jobs')))
+    time_limit = math.ceil(in_a_job / CORES_OF_A_NODE) * float(value(COMBINED_CHECK_YML, 'minutes_per_sim'))
+    expected = in_a_job * COMBINED_MINUTES_PER_SIM / CORES_OF_A_NODE
+    assert expected <= 120  # the check gives its answer in about 2 hours
+    assert time_limit >= 4 * expected
+    # One simulation that needs its limit does not stop a job.
+    assert int(value(COMBINED_CHECK_YML, 'max_minutes_per_sim')) < time_limit
