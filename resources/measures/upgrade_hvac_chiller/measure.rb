@@ -296,8 +296,7 @@ class UpgradeHvacChiller < OpenStudio::Measure::ModelMeasure
       runner.registerError("Chiller capacity not available for chiller '#{chiller.name}'.")
       return nil
     end
-    # TODO: the units are the wrong way round, so every water-cooled chiller gets the curves of the 1500 ton one
-    capacity_ton = OpenStudio.convert(capacity_w, 'ton', 'W').get
+    capacity_ton = OpenStudio.convert(capacity_w, 'W', 'ton').get
 
     case chiller.condenserType
     when 'AirCooled'

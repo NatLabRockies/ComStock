@@ -3,8 +3,8 @@
   <schema_version>3.1</schema_version>
   <name>upgrade_hvac_chiller</name>
   <uid>54c1432f-b483-4700-95fd-a11c570a5391</uid>
-  <version_id>1eeca005-9051-48a2-8eff-8f860f076d82</version_id>
-  <version_modified>2026-12-24T22:38:11Z</version_modified>
+  <version_id>4de49725-ffda-4beb-baef-696b9d96f23d</version_id>
+  <version_modified>2026-12-24T22:38:05Z</version_modified>
   <xml_checksum>7B6EEA4F</xml_checksum>
   <class_name>UpgradeHvacChiller</class_name>
   <display_name>upgrade_hvac_chiller</display_name>
@@ -170,7 +170,7 @@
       <filename>measure.rb</filename>
       <filetype>rb</filetype>
       <usage_type>script</usage_type>
-      <checksum>F3AD6381</checksum>
+      <checksum>C639FAF2</checksum>
     </file>
     <file>
       <filename>100ton_centrifugal_variablespd_wcc/results.idf</filename>
@@ -212,7 +212,7 @@
       <filename>upgrade_hvac_chiller_test.rb</filename>
       <filetype>rb</filetype>
       <usage_type>test</usage_type>
-      <checksum>9EEBE858</checksum>
+      <checksum>0D6E18F8</checksum>
     </file>
   </files>
 </measure>

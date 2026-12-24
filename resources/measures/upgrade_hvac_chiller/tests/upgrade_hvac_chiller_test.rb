@@ -749,6 +749,27 @@ class UpgradeHvacChillerTest < Minitest::Test
     end
   end
 
+  # water-cooled chillers under 150 tons get the curves of the 100 ton chiller, larger ones those of the 1500 ton chiller
+  def test_water_cooled_curves_by_size
+    { 100.0 => '100ton_centrifugal_variablespd_wcc', 149.0 => '100ton_centrifugal_variablespd_wcc',
+      151.0 => '1500ton_centrifugal_variablespd_wcc', 1000.0 => '1500ton_centrifugal_variablespd_wcc' }.each do |tons, data_set|
+      model = load_test_model('380_vav_chiller_with_gas_boiler_reheat')
+      chiller = model.getChillerElectricEIRs.first
+      chiller.setReferenceCapacity(tons * 3516.85)
+
+      measure = UpgradeHvacChiller.new
+      runner, arguments = runner_and_arguments(measure, model)
+      measure.run(model, runner, arguments)
+      assert_equal('Success', runner.result.value.valueName)
+      expected = measure.chiller_curve_specs(data_set)
+      { cap_ft: chiller.coolingCapacityFunctionOfTemperature.to_CurveBiquadratic.get,
+        eir_ft: chiller.electricInputToCoolingOutputRatioFunctionOfTemperature.to_CurveBiquadratic.get,
+        eir_fplr: chiller.electricInputToCoolingOutputRatioFunctionOfPLR.to_CurveQuadratic.get }.each do |key, curve|
+        assert_in_delta(expected[key][:coefficients].first, curve.coefficient1Constant, 1e-9, "#{key} at #{tons} tons")
+      end
+    end
+  end
+
   # a chiller without a capacity is an error, and the model is left as it was
   def test_no_capacity_changes_nothing
     model = load_test_model('380_vav_chiller_with_gas_boiler_reheat')
