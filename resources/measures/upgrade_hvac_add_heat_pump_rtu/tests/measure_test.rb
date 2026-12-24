@@ -2023,30 +2023,29 @@ class AddHeatPumpRtuTest < Minitest::Test
     end
   end
 
-  # effectiveness of a heat exchanger at a fraction of its nominal air flow, extrapolated as EnergyPlus does
+  # effectiveness of a heat exchanger at a fraction of its nominal air flow, on the line through the values of its table and
+  # held outside the limits of the table, as EnergyPlus does
   def wheel_effectiveness(heat_exchanger, type, mode, flow_fraction)
     table = heat_exchanger.public_send("#{type}Effectivenessof#{mode}AirFlowCurve").get.to_TableLookup.get
+    limits = table.independentVariables.first
+    flow_fraction = flow_fraction.clamp(limits.minimumValue.get, limits.maximumValue.get)
     at_75, at_100 = table.outputValues.map { |value| value / table.normalizationDivisor }
     heat_exchanger.public_send("#{type}Effectivenessat100#{mode}AirFlow") * (at_100 + ((at_75 - at_100) * (1.0 - flow_fraction) / 0.25))
   end
 
-  # the wheel performs as it did when the measure set these values on a wheel the standards had made, including far above the
-  # nominal air flow, where EnergyPlus puts it when the fan cycles
+  # the wheel has its rated effectiveness at 75% and 100% of the nominal air flow, and keeps the latter far above the nominal
+  # air flow, where EnergyPlus puts the wheel when the fan cycles: at zero effectiveness it would stop
   def test_energy_recovery_wheel_effectiveness
     announce_test('test_energy_recovery_wheel_effectiveness')
-    std = Standard.build('ComStock DOE Ref Pre-1980')
-    # sensible and latent effectiveness at 100% and 75% air flow, heating then cooling
-    { 'ERV' => [0.75, 0.78, 0.61, 0.68, 0.75, 0.78, 0.55, 0.60], 'HRV' => [0.84, 0.86, 0, 0, 0.83, 0.84, 0, 0] }.each do |doas_type, values|
+    # effectiveness at 100% and 75% air flow
+    { 'ERV' => { ['sensible', 'Heating'] => [0.75, 0.78], ['latent', 'Heating'] => [0.61, 0.68], ['sensible', 'Cooling'] => [0.75, 0.78], ['latent', 'Cooling'] => [0.55, 0.60] },
+      'HRV' => { ['sensible', 'Heating'] => [0.84, 0.86], ['latent', 'Heating'] => [0, 0], ['sensible', 'Cooling'] => [0.83, 0.84], ['latent', 'Cooling'] => [0, 0] } }.each do |doas_type, rated|
       model = OpenStudio::Model::Model.new
-      expected = OpenStudio::Model::HeatExchangerAirToAirSensibleAndLatent.new(model)
-      std.air_loop_hvac_apply_energy_recovery_ventilator_efficiency(expected)
-      ['Heating', 'Cooling'].product(['Sensible', 'Latent'], ['100', '75']).zip(values).each do |(mode, type, flow), value|
-        expected.public_send("set#{type}Effectivenessat#{flow}#{mode}AirFlow", value * 0.9)
-      end
       wheel = OpenstudioStandards::HVAC::ComponentFactory.build(AddHeatPumpRtu.new.heat_exchanger_spec('Wheel', doas_type, 0.5), OpenstudioStandards::HVAC::BuildContext.new(model))
-      ['Heating', 'Cooling'].product(['sensible', 'latent'], [0.0, 0.5, 0.75, 1.0, 1.5, 10.0]).each do |mode, type, flow_fraction|
-        assert_in_delta(wheel_effectiveness(expected, type, mode, flow_fraction), wheel_effectiveness(wheel, type, mode, flow_fraction), 1e-6,
-                        "#{doas_type} #{type} #{mode} at #{flow_fraction} of the nominal air flow")
+      rated.each do |(type, mode), (at_100, at_75)|
+        { 0.75 => at_75, 1.0 => at_100, 1.5 => at_100, 10.0 => at_100, 300.0 => at_100 }.each do |flow_fraction, value|
+          assert_in_delta(value * 0.9, wheel_effectiveness(wheel, type, mode, flow_fraction), 1e-6, "#{doas_type} #{type} #{mode} at #{flow_fraction} of the nominal air flow")
+        end
       end
     end
   end

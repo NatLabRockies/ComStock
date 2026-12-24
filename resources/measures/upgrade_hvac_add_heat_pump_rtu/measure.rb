@@ -68,9 +68,6 @@ class AddHeatPumpRtu < OpenStudio::Measure::ModelMeasure
   # rated fan power of the DX coils, W/(m3/s)
   COIL_FAN_POWER_W_PER_M3_PER_S = 773.3
 
-  # effectiveness at 100% air flow that the standards give an energy recovery wheel
-  STANDARDS_WHEEL_EFFECTIVENESS = { sens_eff_heat: 0.7, lat_eff_heat: 0.6, sens_eff_cool: 0.75, lat_eff_cool: 0.6 }.freeze
-
   # terminal types the measure replaces
   TERMINAL_TYPES = ['OS_AirTerminal_SingleDuct_ConstantVolume_NoReheat', 'OS_AirTerminal_SingleDuct_ConstantVolume_Reheat',
                     'OS_AirTerminal_SingleDuct_VAV_HeatAndCool_NoReheat', 'OS_AirTerminal_SingleDuct_VAV_HeatAndCool_Reheat',
@@ -1011,8 +1008,8 @@ class AddHeatPumpRtu < OpenStudio::Measure::ModelMeasure
 
   # HVAC creator spec of an energy recovery wheel
   def heat_exchanger_spec(name, doas_type, oa_flow_m3_per_s)
-    # rated effectiveness at 100% and 75% of the nominal air flow
-    rated =
+    # effectiveness at 100% and 75% of the nominal air flow; assumes 90% of airflow returned to the unit
+    effectiveness =
       case doas_type
       when 'ERV'
         { sens_eff_heat_100: 0.75, sens_eff_heat_75: 0.78, lat_eff_heat_100: 0.61, lat_eff_heat_75: 0.68,
@@ -1021,15 +1018,6 @@ class AddHeatPumpRtu < OpenStudio::Measure::ModelMeasure
         { sens_eff_heat_100: 0.84, sens_eff_heat_75: 0.86, lat_eff_heat_100: 0.0, lat_eff_heat_75: 0.0,
           sens_eff_cool_100: 0.83, sens_eff_cool_75: 0.84, lat_eff_cool_100: 0.0, lat_eff_cool_75: 0.0 }
       end
-
-    # assumes 90% of airflow returned to the unit
-    effectiveness = rated.transform_values { |value| value * 0.9 }
-    # scale the values at 75% air flow so that the wheel performs as this measure has always had it: the values used to be set
-    # on a wheel with the curves of the standards, which stayed divided by the standards' effectiveness at 100% air flow
-    # TODO: using the rated values as they are makes the effectiveness fall faster above the nominal air flow. EnergyPlus divides the
-    # air flow of a wheel by the part load ratio of a cycling fan, so it sees many times the nominal air flow and stops the wheel.
-    # Keep the curves from extrapolating above 100% air flow before changing this
-    STANDARDS_WHEEL_EFFECTIVENESS.each { |type, default| effectiveness[:"#{type}_75"] *= effectiveness[:"#{type}_100"] / default }
 
     # wheel power; fan efficiency ranges from 40-60% (Energy Modeling Guide for Very High Efficiency DOAS Final Report)
     default_fan_efficiency = 0.55
@@ -1046,7 +1034,10 @@ class AddHeatPumpRtu < OpenStudio::Measure::ModelMeasure
       initial_defrost_time_fraction: 0.167,
       defrost_time_increase_rate: 1.44,
       nom_elec_power_w: power,
-      **effectiveness
+      **effectiveness.transform_values { |value| value * 0.9 },
+      # EnergyPlus divides the air flow of a wheel by the part load ratio of a cycling fan, so it sees many times the nominal air
+      # flow. Hold the effectiveness there, because it would otherwise fall to zero, which stops the wheel
+      eff_max_flow_frac: 1.0
     }
     # size the wheel to the outdoor air it handles; autosizing used the supply air flow, about 4x larger
     spec[:nom_flow_m3s] = oa_flow_m3_per_s if oa_flow_m3_per_s > 0

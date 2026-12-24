@@ -3,8 +3,8 @@
   <schema_version>3.1</schema_version>
   <name>add_heat_pump_rtu</name>
   <uid>f4567a68-27f2-4a15-ae91-ba0f35cd08c7</uid>
-  <version_id>17c224fb-3561-4b9b-8b3d-ccc64c08c991</version_id>
-  <version_modified>2026-12-24T22:25:41Z</version_modified>
+  <version_id>e1f9ef64-2459-4d17-8152-af5a49698354</version_id>
+  <version_modified>2026-12-24T20:45:15Z</version_modified>
   <xml_checksum>5E2576E4</xml_checksum>
   <class_name>AddHeatPumpRtu</class_name>
   <display_name>add_heat_pump_rtu</display_name>
@@ -358,7 +358,7 @@
       <filename>measure.rb</filename>
       <filetype>rb</filetype>
       <usage_type>script</usage_type>
-      <checksum>7F70F21D</checksum>
+      <checksum>6D7D431E</checksum>
     </file>
     <file>
       <filename>call_other_measures.rb</filename>
@@ -412,7 +412,7 @@
       <filename>measure_test.rb</filename>
       <filetype>rb</filetype>
       <usage_type>test</usage_type>
-      <checksum>BFF66F0F</checksum>
+      <checksum>BA945EA0</checksum>
     </file>
   </files>
 </measure>
