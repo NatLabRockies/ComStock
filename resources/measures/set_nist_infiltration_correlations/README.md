@@ -88,6 +88,44 @@ If the building type is not available, pick the one with the most similar geomet
 **Choice Display Names** ["SecondarySchool", "PrimarySchool", "SmallOffice", "MediumOffice", "SmallHotel", "LargeHotel", "RetailStandalone", "RetailStripmall", "Hospital", "MidriseApartment", "HighriseApartment", "Lookup From Model"]
 
 
+### Infiltration for HVAC sizing
+Infiltration on design days only; the annual run keeps the NIST infiltration whichever is chosen. nist_design_day: the NIST schedules as they fall on design days, usually HVAC on. nist_hvac_off: the NIST HVAC-off correlation. leakage_area: the airtightness at the stack and wind pressure of the design conditions. flow_per_area: the airtightness at the PNNL prototype building conditions. air_changes: a stated air change rate.
+**Name:** sizing_method,
+**Type:** Choice,
+**Units:** ,
+**Required:** false,
+**Model Dependent:** false
+
+**Choice Display Names** ["nist_design_day", "nist_hvac_off", "leakage_area", "flow_per_area", "air_changes"]
+
+
+### Design wind speed for HVAC sizing infiltration (m/s)
+Wind speed at the weather station, used by the leakage_area method and adjusted to the building height and terrain. 6.7 m/s is 15 mph.
+**Name:** sizing_design_wind_m_s,
+**Type:** Double,
+**Units:** ,
+**Required:** false,
+**Model Dependent:** false
+
+
+### Size cooling with infiltration?
+true: the same method at summer design conditions. false: no infiltration on summer design days. Not used by nist_design_day.
+**Name:** sizing_cooling,
+**Type:** Boolean,
+**Units:** ,
+**Required:** false,
+**Model Dependent:** false
+
+
+### Air changes per hour for HVAC sizing infiltration
+Required by the air_changes method, and only used by it.
+**Name:** sizing_air_changes_per_hour,
+**Type:** Double,
+**Units:** ,
+**Required:** false,
+**Model Dependent:** false
+
+
 
 
 

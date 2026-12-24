@@ -300,6 +300,33 @@ class SetNISTInfiltrationCorrelations < OpenStudio::Measure::ModelMeasure
     building_type.setDescription('If the building type is not available, pick the one with the most similar geometry and exhaust fan flow rates.')
     args << building_type
 
+    # infiltration that HVAC is sized with
+    sizing_method_choices = OpenStudio::StringVector.new
+    ['nist_design_day', 'nist_hvac_off', 'leakage_area', 'flow_per_area', 'air_changes'].each { |choice| sizing_method_choices << choice }
+    sizing_method = OpenStudio::Measure::OSArgument.makeChoiceArgument('sizing_method', sizing_method_choices, false)
+    sizing_method.setDefaultValue('nist_design_day')
+    sizing_method.setDisplayName('Infiltration for HVAC sizing')
+    sizing_method.setDescription('Infiltration on design days only; the annual run keeps the NIST infiltration whichever is chosen. nist_design_day: the NIST schedules as they fall on design days, usually HVAC on. nist_hvac_off: the NIST HVAC-off correlation. leakage_area: the airtightness at the stack and wind pressure of the design conditions. flow_per_area: the airtightness at the PNNL prototype building conditions. air_changes: a stated air change rate.')
+    args << sizing_method
+
+    sizing_design_wind_m_s = OpenStudio::Measure::OSArgument.makeDoubleArgument('sizing_design_wind_m_s', false)
+    sizing_design_wind_m_s.setDefaultValue(6.7)
+    sizing_design_wind_m_s.setDisplayName('Design wind speed for HVAC sizing infiltration (m/s)')
+    sizing_design_wind_m_s.setDescription('Wind speed at the weather station, used by the leakage_area method and adjusted to the building height and terrain. 6.7 m/s is 15 mph.')
+    args << sizing_design_wind_m_s
+
+    sizing_cooling = OpenStudio::Measure::OSArgument.makeBoolArgument('sizing_cooling', false)
+    sizing_cooling.setDefaultValue(true)
+    sizing_cooling.setDisplayName('Size cooling with infiltration?')
+    sizing_cooling.setDescription('true: the same method at summer design conditions. false: no infiltration on summer design days. Not used by nist_design_day.')
+    args << sizing_cooling
+
+    sizing_air_changes_per_hour = OpenStudio::Measure::OSArgument.makeDoubleArgument('sizing_air_changes_per_hour', false)
+    sizing_air_changes_per_hour.setDefaultValue(0.0)
+    sizing_air_changes_per_hour.setDisplayName('Air changes per hour for HVAC sizing infiltration')
+    sizing_air_changes_per_hour.setDescription('Required by the air_changes method, and only used by it.')
+    args << sizing_air_changes_per_hour
+
     return args
   end
 
@@ -320,6 +347,10 @@ class SetNISTInfiltrationCorrelations < OpenStudio::Measure::ModelMeasure
     hvac_schedule = runner.getStringArgumentValue('hvac_schedule', user_arguments)
     climate_zone = runner.getStringArgumentValue('climate_zone', user_arguments)
     building_type = runner.getStringArgumentValue('building_type', user_arguments)
+    sizing_method = runner.getStringArgumentValue('sizing_method', user_arguments)
+    sizing_design_wind_m_s = runner.getDoubleArgumentValue('sizing_design_wind_m_s', user_arguments)
+    sizing_cooling = runner.getBoolArgumentValue('sizing_cooling', user_arguments)
+    sizing_air_changes_per_hour = runner.getDoubleArgumentValue('sizing_air_changes_per_hour', user_arguments)
 
     # validate airtightness value and pressure
     if airtightness_value < 0.0
@@ -654,6 +685,8 @@ class SetNISTInfiltrationCorrelations < OpenStudio::Measure::ModelMeasure
       hvac_on_infiltration.setVelocitySquaredTermCoefficient(d_on)
       hvac_on_infiltration.setSpace(space)
       hvac_on_infiltration.setSchedule(on_schedule)
+      # what the object is for, so that sizing and CONTAM measures need not go by its name
+      hvac_on_infiltration.additionalProperties.setFeature('infiltration_role', 'nist_hvac_on')
 
       hvac_off_infiltration = OpenStudio::Model::SpaceInfiltrationDesignFlowRate.new(model)
       hvac_off_infiltration.setName("#{space.name.get} HVAC Off Infiltration")
@@ -664,6 +697,38 @@ class SetNISTInfiltrationCorrelations < OpenStudio::Measure::ModelMeasure
       hvac_off_infiltration.setVelocitySquaredTermCoefficient(d_off)
       hvac_off_infiltration.setSpace(space)
       hvac_off_infiltration.setSchedule(off_schedule)
+      hvac_off_infiltration.additionalProperties.setFeature('infiltration_role', 'nist_hvac_off')
+    end
+
+    # infiltration on design days, for the sizing runs that follow
+    if OpenstudioStandards::Infiltration.respond_to?(:model_add_design_infiltration)
+      air_changes_per_hour = sizing_air_changes_per_hour > 0.0 ? sizing_air_changes_per_hour : nil
+      unless OpenstudioStandards::Infiltration.model_add_design_infiltration(model,
+                                                                             method: sizing_method,
+                                                                             design_wind_m_s: sizing_design_wind_m_s,
+                                                                             cooling: sizing_cooling,
+                                                                             air_changes_per_hour: air_changes_per_hour)
+        runner.registerError("Could not set the infiltration for HVAC sizing by the #{sizing_method} method. The openstudio.standards.Infiltration.design_infiltration log messages say why.")
+        return false
+      end
+    elsif sizing_method != 'nist_design_day'
+      runner.registerError("The #{sizing_method} sizing method needs a comstock-typical gem with OpenstudioStandards::Infiltration.model_add_design_infiltration.")
+      return false
+    end
+    ['heating', 'cooling'].each do |season|
+      objects = model.getSpaceInfiltrationDesignFlowRates.select do |infiltration|
+        role = infiltration.additionalProperties.getFeatureAsString('infiltration_role')
+        role.is_initialized && role.get == "sizing_#{season}"
+      end
+      next if objects.empty?
+
+      flow = objects.sum do |infiltration|
+        space = infiltration.space.get
+        multiplier = space.thermalZone.is_initialized ? space.thermalZone.get.multiplier : 1
+        multiplier * infiltration.getDesignFlowRate(space.floorArea, space.exteriorArea, space.exteriorWallArea, space.volume)
+      end
+      runner.registerValue("sizing_infiltration_#{season}", flow, 'm^3/s')
+      runner.registerInfo("#{season.capitalize} is sized with #{flow.round(4)} m^3/s of infiltration by the #{sizing_method} method.")
     end
 
     runner.registerFinalCondition("The modeled finished with #{model.getSpaceInfiltrationDesignFlowRates.size} infiltration objects.")

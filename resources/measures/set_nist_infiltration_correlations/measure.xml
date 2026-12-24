@@ -3,8 +3,8 @@
   <schema_version>3.1</schema_version>
   <name>set_nist_infiltration_correlations</name>
   <uid>b74a4a45-8553-4e94-860f-35b217a04879</uid>
-  <version_id>49e51de4-2e17-425e-8893-7ea006912f88</version_id>
-  <version_modified>2025-07-25T18:56:37Z</version_modified>
+  <version_id>fecfc372-0706-4e06-a183-769e505fdba6</version_id>
+  <version_modified>2026-12-24T22:44:54Z</version_modified>
   <xml_checksum>A54BB41C</xml_checksum>
   <class_name>SetNISTInfiltrationCorrelations</class_name>
   <display_name>Set NIST Infiltration Correlations</display_name>
@@ -228,6 +228,74 @@
         </choice>
       </choices>
     </argument>
+    <argument>
+      <name>sizing_method</name>
+      <display_name>Infiltration for HVAC sizing</display_name>
+      <description>Infiltration on design days only; the annual run keeps the NIST infiltration whichever is chosen. nist_design_day: the NIST schedules as they fall on design days, usually HVAC on. nist_hvac_off: the NIST HVAC-off correlation. leakage_area: the airtightness at the stack and wind pressure of the design conditions. flow_per_area: the airtightness at the PNNL prototype building conditions. air_changes: a stated air change rate.</description>
+      <type>Choice</type>
+      <required>false</required>
+      <model_dependent>false</model_dependent>
+      <default_value>nist_design_day</default_value>
+      <choices>
+        <choice>
+          <value>nist_design_day</value>
+          <display_name>nist_design_day</display_name>
+        </choice>
+        <choice>
+          <value>nist_hvac_off</value>
+          <display_name>nist_hvac_off</display_name>
+        </choice>
+        <choice>
+          <value>leakage_area</value>
+          <display_name>leakage_area</display_name>
+        </choice>
+        <choice>
+          <value>flow_per_area</value>
+          <display_name>flow_per_area</display_name>
+        </choice>
+        <choice>
+          <value>air_changes</value>
+          <display_name>air_changes</display_name>
+        </choice>
+      </choices>
+    </argument>
+    <argument>
+      <name>sizing_design_wind_m_s</name>
+      <display_name>Design wind speed for HVAC sizing infiltration (m/s)</display_name>
+      <description>Wind speed at the weather station, used by the leakage_area method and adjusted to the building height and terrain. 6.7 m/s is 15 mph.</description>
+      <type>Double</type>
+      <required>false</required>
+      <model_dependent>false</model_dependent>
+      <default_value>6.7</default_value>
+    </argument>
+    <argument>
+      <name>sizing_cooling</name>
+      <display_name>Size cooling with infiltration?</display_name>
+      <description>true: the same method at summer design conditions. false: no infiltration on summer design days. Not used by nist_design_day.</description>
+      <type>Boolean</type>
+      <required>false</required>
+      <model_dependent>false</model_dependent>
+      <default_value>true</default_value>
+      <choices>
+        <choice>
+          <value>true</value>
+          <display_name>true</display_name>
+        </choice>
+        <choice>
+          <value>false</value>
+          <display_name>false</display_name>
+        </choice>
+      </choices>
+    </argument>
+    <argument>
+      <name>sizing_air_changes_per_hour</name>
+      <display_name>Air changes per hour for HVAC sizing infiltration</display_name>
+      <description>Required by the air_changes method, and only used by it.</description>
+      <type>Double</type>
+      <required>false</required>
+      <model_dependent>false</model_dependent>
+      <default_value>0</default_value>
+    </argument>
   </arguments>
   <outputs />
   <provenances />
@@ -272,7 +340,7 @@
       <filename>README.md</filename>
       <filetype>md</filetype>
       <usage_type>readme</usage_type>
-      <checksum>971CF238</checksum>
+      <checksum>E58B0337</checksum>
     </file>
     <file>
       <filename>README.md.erb</filename>
@@ -301,7 +369,7 @@
       <filename>measure.rb</filename>
       <filetype>rb</filetype>
       <usage_type>script</usage_type>
-      <checksum>EE95CD3D</checksum>
+      <checksum>3B844C68</checksum>
     </file>
     <file>
       <filename>Data-NISTInfiltrationCorrelations.csv</filename>
@@ -367,7 +435,7 @@
       <filename>nist_infiltration_correlations_test.rb</filename>
       <filetype>rb</filetype>
       <usage_type>test</usage_type>
-      <checksum>303F2B1A</checksum>
+      <checksum>D939578B</checksum>
     </file>
   </files>
 </measure>

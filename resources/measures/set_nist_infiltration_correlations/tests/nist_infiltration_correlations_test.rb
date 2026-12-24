@@ -82,7 +82,7 @@ class SetNISTInfiltrationCorrelationsTest < Minitest::Test
 
     # get arguments and test that they are what we are expecting
     arguments = measure.arguments(model)
-    assert_equal(7, arguments.size)
+    assert_equal(11, arguments.size)
     assert_equal('airtightness_value', arguments[0].name)
     assert_equal('airtightness_pressure', arguments[1].name)
     assert_equal('airtightness_area', arguments[2].name)
@@ -90,6 +90,61 @@ class SetNISTInfiltrationCorrelationsTest < Minitest::Test
     assert_equal('hvac_schedule', arguments[4].name)
     assert_equal('climate_zone', arguments[5].name)
     assert_equal('building_type', arguments[6].name)
+    assert_equal('sizing_method', arguments[7].name)
+    assert_equal('sizing_design_wind_m_s', arguments[8].name)
+    assert_equal('sizing_cooling', arguments[9].name)
+    assert_equal('sizing_air_changes_per_hour', arguments[10].name)
+  end
+
+  def load_model(name)
+    model = OpenStudio::OSVersion::VersionTranslator.new.loadModel("#{File.dirname(__FILE__)}/#{name}.osm")
+    assert(!model.empty?)
+    return model.get
+  end
+
+  def objects_by_role(model)
+    return model.getSpaceInfiltrationDesignFlowRates.group_by { |infiltration| infiltration.additionalProperties.getFeatureAsString('infiltration_role').get }
+  end
+
+  def test_slab_is_part_of_the_six_sided_area
+    puts "\n######\nTEST:#{__method__}\n######\n"
+    model = load_model('bldg0000003')
+    weighted_area = lambda do |surfaces|
+      surfaces.sum { |surface| surface.grossArea * surface.space.get.thermalZone.get.multiplier }
+    end
+    slab = weighted_area.call(model.getSurfaces.select { |surface| surface.isGroundSurface && surface.surfaceType == 'Floor' })
+    above_grade = weighted_area.call(model.getSurfaces.select { |surface| surface.outsideBoundaryCondition == 'Outdoors' && surface.surfaceType != 'Floor' })
+    assert(slab > 0.0)
+    result = run_test(model, { 'airtightness_value' => 10.0, 'airtightness_area' => '6-sided' })
+    assert_equal('Success', result.value.valueName)
+    airtightness_4pa = 10.0 / 3600.0 * ((4.0 / 75.0)**0.65)
+    assert_in_delta((above_grade + slab) / above_grade, model.getSpaceInfiltrationDesignFlowRates[0].flowperExteriorSurfaceArea.get / airtightness_4pa, 0.0001)
+  end
+
+  def test_default_sizing_adds_nothing
+    puts "\n######\nTEST:#{__method__}\n######\n"
+    model = load_model('bldg0000004')
+    assert_equal('Success', run_test(model, {}).value.valueName)
+    assert_equal(['nist_hvac_off', 'nist_hvac_on'], objects_by_role(model).keys.sort)
+  end
+
+  def test_leakage_area_sizing
+    puts "\n######\nTEST:#{__method__}\n######\n"
+    model = load_model('bldg0000004')
+    assert_equal('Success', run_test(model, { 'sizing_method' => 'leakage_area' }).value.valueName)
+    roles = objects_by_role(model)
+    assert_equal(['nist_hvac_off', 'nist_hvac_on', 'sizing_cooling', 'sizing_heating'], roles.keys.sort)
+    assert_equal(1, roles.values.map(&:size).uniq.size)
+    { 'nist_hvac_on' => [0.0, 0.0], 'nist_hvac_off' => [0.0, 0.0], 'sizing_heating' => [0.0, 1.0], 'sizing_cooling' => [1.0, 0.0] }.each do |role, values|
+      schedule = roles[role][0].schedule.get.to_ScheduleRuleset.get
+      assert_equal(values, [schedule.summerDesignDaySchedule.values[0], schedule.winterDesignDaySchedule.values[0]], role)
+    end
+  end
+
+  def test_air_changes_sizing_needs_a_rate
+    puts "\n######\nTEST:#{__method__}\n######\n"
+    model = load_model('bldg0000004')
+    assert_equal('Fail', run_test(model, { 'sizing_method' => 'air_changes' }).value.valueName)
   end
 
   def test_bad_airtightness_value
