@@ -349,13 +349,21 @@ class SetNISTInfiltrationCorrelations < OpenStudio::Measure::ModelMeasure
     model.getSurfaces.each do |surface|
       bc = surface.outsideBoundaryCondition
       type = surface.surfaceType
-      area = surface.grossArea
+      # A multiplied zone stands for several storeys of wall but the building has one slab, so
+      # the ground share of the envelope is only right with the multipliers applied.
+      multiplier = 1
+      if surface.space.is_initialized && surface.space.get.thermalZone.is_initialized
+        multiplier = surface.space.get.thermalZone.get.multiplier
+      end
+      area = surface.grossArea * multiplier
+      # ComStock slabs are 'GroundFCfactorMethod'; isGroundSurface is true for every ground type.
+      ground = surface.isGroundSurface
       exterior_wall_area += area if bc == 'Outdoors' && type == 'Wall'
       exterior_roof_area += area if bc == 'Outdoors' && type == 'RoofCeiling'
       exterior_floor_area += area if bc == 'Outdoors' && type == 'Floor'
-      ground_wall_area += area if bc == 'Ground' && type == 'Wall'
-      ground_roof_area += area if bc == 'Ground' && type == 'RoofCeiling'
-      ground_floor_area += area if bc == 'Ground' && type == 'Floor'
+      ground_wall_area += area if ground && type == 'Wall'
+      ground_roof_area += area if ground && type == 'RoofCeiling'
+      ground_floor_area += area if ground && type == 'Floor'
     end
     four_sided_area = exterior_wall_area + ground_wall_area
     five_sided_area = exterior_wall_area + ground_wall_area + exterior_roof_area + ground_roof_area
