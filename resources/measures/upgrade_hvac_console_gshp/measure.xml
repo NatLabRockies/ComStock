@@ -3,8 +3,8 @@
   <schema_version>3.1</schema_version>
   <name>add_console_gshp</name>
   <uid>e7cff13c-fffa-4c6c-9494-938e27f7f335</uid>
-  <version_id>43f439fe-76ce-42d8-bb7d-56e20f6be51f</version_id>
-  <version_modified>2026-12-25T16:10:56Z</version_modified>
+  <version_id>fa03616c-c3db-4d07-acab-de42c540eee9</version_id>
+  <version_modified>2026-12-25T17:57:25Z</version_modified>
   <xml_checksum>5E2576E4</xml_checksum>
   <class_name>AddConsoleGSHP</class_name>
   <display_name>add_console_gshp</display_name>
@@ -234,7 +234,7 @@
       <filename>console_gthp_test.rb</filename>
       <filetype>rb</filetype>
       <usage_type>test</usage_type>
-      <checksum>C5FFD99B</checksum>
+      <checksum>13835E07</checksum>
     </file>
   </files>
 </measure>

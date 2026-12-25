@@ -1269,7 +1269,7 @@ class ConsoleGTHPTest < Minitest::Test
     model = small_ptac_model
     folder = "#{run_dir(__method__)}_before"
     FileUtils.mkdir_p(folder)
-    StubbedRuns.write("#{folder}/eplusout.sql", [], [])
+    StubbedRuns.write("#{folder}/eplusout.sql", [], {})
     model.setSqlFile(OpenStudio::SqlFile.new(OpenStudio::Path.new("#{folder}/eplusout.sql")))
     result, = apply_with_stubbed_runs(__method__, model)
     assert_equal('Success', result.value.valueName)
