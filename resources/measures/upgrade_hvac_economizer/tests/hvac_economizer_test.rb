@@ -42,6 +42,7 @@ require 'comstock-typical'
 require 'openstudio/measure/ShowRunnerOutput'
 require 'fileutils'
 require 'minitest/autorun'
+require 'minitest/mock'
 require_relative '../measure'
 require 'csv'
 require_relative '../../../../test/helpers/minitest_helper'
@@ -608,6 +609,311 @@ class HVACEconomizerTest < Minitest::Test
       # also check the amount of warnings, info, and error messages
       # use if or case statements to change expected assertion depending on model characteristics
       assert(result.value.valueName == set[:result])
+    end
+  end
+
+  # The tests below work on small models made here, with one zone and one cooling coil for each air loop and every flow
+  # hard sized, so that they need no weather file, no sizing run and no simulation.
+
+  # a model with a climate zone and nothing else
+  def model_in_climate_zone(value, institution: 'ASHRAE')
+    model = OpenStudio::Model::Model.new
+    model.getClimateZones.setClimateZone(institution, value)
+    return model
+  end
+
+  # adds a zone with an air loop of outdoor air system and cooling coil. The coil can also be a unitary system.
+  # Limits on the controller are ones a baseline may have left, so that a test sees which of them the measure clears
+  def add_air_loop(model, name, coil: OpenStudio::Model::CoilCoolingDXSingleSpeed.new(model), min_oa_m3s: 0.5, design_flow_m3s: 2.0, limit_type: 'FixedMinimum')
+    air_loop = OpenStudio::Model::AirLoopHVAC.new(model)
+    air_loop.setName(name)
+    air_loop.setDesignSupplyAirFlowRate(design_flow_m3s) unless design_flow_m3s.nil?
+    zone = OpenStudio::Model::ThermalZone.new(model)
+    zone.setName("#{name} Zone")
+    air_loop.addBranchForZone(zone, OpenStudio::Model::AirTerminalSingleDuctConstantVolumeNoReheat.new(model, model.alwaysOnDiscreteSchedule).to_StraightComponent)
+    unless coil.nil?
+      coil.setName("#{name} Cooling")
+      assert(coil.addToNode(air_loop.supplyOutletNode), "could not add #{coil.iddObjectType.valueName} to an air loop")
+    end
+
+    controller = OpenStudio::Model::ControllerOutdoorAir.new(model)
+    controller.setName("#{name} OA Controller")
+    min_oa_m3s.nil? ? controller.autosizeMinimumOutdoorAirFlowRate : controller.setMinimumOutdoorAirFlowRate(min_oa_m3s)
+    controller.setMaximumOutdoorAirFlowRate(design_flow_m3s) unless design_flow_m3s.nil?
+    controller.setMinimumLimitType(limit_type)
+    schedule = OpenStudio::Model::ScheduleConstant.new(model)
+    schedule.setName("#{name} Min OA Sch")
+    controller.setMinimumOutdoorAirSchedule(schedule)
+    controller.setEconomizerControlType('NoEconomizer')
+    controller.setEconomizerMaximumLimitDryBulbTemperature(12.8)
+    controller.setEconomizerMaximumLimitEnthalpy(50_000.0)
+    controller.setEconomizerMaximumLimitDewpointTemperature(9.0)
+    controller.setEconomizerMinimumLimitDryBulbTemperature(2.0)
+    controller.setLockoutType('LockoutWithCompressor')
+    assert(OpenStudio::Model::AirLoopHVACOutdoorAirSystem.new(model, controller).addToNode(air_loop.supplyInletNode))
+    return air_loop
+  end
+
+  def oa_controller_of(air_loop)
+    return air_loop.airLoopHVACOutdoorAirSystem.get.getControllerOutdoorAir
+  end
+
+  # type and limits of the economizer of an air loop: [type, dry bulb C, enthalpy J/kg, dewpoint C, minimum dry bulb C]
+  def economizer_of(air_loop)
+    controller = oa_controller_of(air_loop)
+    limits = [controller.getEconomizerMaximumLimitDryBulbTemperature, controller.getEconomizerMaximumLimitEnthalpy,
+              controller.getEconomizerMaximumLimitDewpointTemperature, controller.getEconomizerMinimumLimitDryBulbTemperature]
+    return [controller.getEconomizerControlType] + limits.map { |limit| limit.is_initialized ? limit.get.round(3) : nil }
+  end
+
+  # applies the measure to a model in memory
+  def apply_to(model)
+    runner = OpenStudio::Measure::OSRunner.new(OpenStudio::WorkflowJSON.new)
+    HVACEconomizer.new.run(model, runner, OpenStudio::Measure::OSArgumentMap.new)
+    return runner.result
+  end
+
+  # the program that acts on the outdoor air controller of an air loop, found through its actuator and not by name
+  def economizer_program(model, air_loop)
+    controller = oa_controller_of(air_loop)
+    actuators = model.getEnergyManagementSystemActuators.select { |act| act.actuatedComponent.is_initialized && act.actuatedComponent.get.handle == controller.handle }
+    assert_equal(1, actuators.size, "actuators of #{controller.name}")
+    assert_equal(['Outdoor Air Controller', 'Air Mass Flow Rate'], [actuators[0].actuatedComponentType, actuators[0].actuatedComponentControlType])
+    programs = model.getEnergyManagementSystemPrograms.select { |program| program_lines(model, program).any? { |line| line.start_with?("SET #{actuators[0].name.get} = @Max") } }
+    assert_equal(1, programs.size, "programs that drive #{controller.name}")
+    managers = model.getEnergyManagementSystemProgramCallingManagers.select { |manager| manager.programs.any? { |program| program.handle == programs[0].handle } }
+    assert_equal(['InsideHVACSystemIterationLoop'], managers.map(&:callingPoint))
+    return programs[0], actuators[0]
+  end
+
+  # the lines of a program with the names of objects in place of the handles OpenStudio stores
+  def program_lines(model, program)
+    return program.lines.map { |line| line.strip.gsub(/\{\h{8}-[\h-]{27}\}/) { |handle| model.getModelObject(OpenStudio.toUUID(handle)).get.nameString } }
+  end
+
+  # Runs the program of an air loop with the given values of what it reads, and returns the mass flow rate it holds the
+  # outdoor air at, or nil when it leaves the controller alone. What a sensor is called does not matter here, only what it
+  # reads: the values are looked up by output variable and key. A name that no object has is an error.
+  #
+  # The values are a kg/s flow, a W cooling rate, or a fraction. The defaults are an economizer that is open with no cooling load
+  def held_outdoor_air(model, air_loop, coil_name, economizer: 1, cooling_w: 0.0, requested: 0.3, schedule: 1.0, supply: 2.0, return_flow: 2.0, mixed: 2.0, controller_min: 0.6)
+    controller = oa_controller_of(air_loop)
+    loop_name = air_loop.name.get
+    readings = {
+      ['Cooling Coil Total Cooling Rate', coil_name] => cooling_w,
+      ['Air System Outdoor Air Mechanical Ventilation Requested Mass Flow Rate', loop_name] => requested,
+      ['Air System Outdoor Air Economizer Status', loop_name] => economizer,
+      ['Air System Mixed Air Mass Flow Rate', loop_name] => mixed,
+      ['Schedule Value', controller.minimumOutdoorAirSchedule.get.name.get] => schedule,
+      ['System Node Mass Flow Rate', air_loop.supplyOutletNode.name.get] => supply,
+      ['System Node Mass Flow Rate', air_loop.demandOutletNode.name.get] => return_flow
+    }
+    values = {}
+    model.getEnergyManagementSystemSensors.each { |sensor| values[sensor.name.get.downcase] = readings[[sensor.outputVariableOrMeterName, sensor.keyName]] }
+    model.getEnergyManagementSystemInternalVariables.each do |variable|
+      values[variable.name.get.downcase] = controller_min if [variable.internalDataType, variable.internalDataIndexKeyName] == ['Outdoor Air Controller Minimum Mass Flow Rate', controller.name.get]
+    end
+    (model.getEnergyManagementSystemActuators.to_a + model.getEnergyManagementSystemGlobalVariables.to_a).each { |object| values[object.name.get.downcase] = 0.0 }
+
+    program, actuator = economizer_program(model, air_loop)
+    ruby = program_lines(model, program).map do |line|
+      next 'end' if line == 'ENDIF'
+      next 'else' if line == 'ELSE'
+
+      expression = ->(text) { text.sub(/@Max (\S+) (\S+)/, '[\1, \2].max').gsub(/[A-Za-z_]\w*/) { |word| %w[max].include?(word) ? word : (word == 'Null' ? 'nil' : "values.fetch('#{word.downcase}')") } }
+      if line =~ /\ASET (\w+) = (.*)\z/
+        "values['#{Regexp.last_match(1).downcase}'] = #{expression.call(Regexp.last_match(2))}"
+      elsif line =~ /\AIF (.*)\z/
+        "if #{expression.call(Regexp.last_match(1))}"
+      else
+        flunk("a program line this test does not know: #{line}")
+      end
+    end
+    eval(ruby.join("\n"), binding, __FILE__, __LINE__) # rubocop:disable Security/Eval
+    return values[actuator.name.get.downcase]
+  end
+
+  # what the program of an air loop has to do, with a controller minimum of 0.6 kg/s
+  def assert_economizes_only_when_cooling(model, air_loop, coil_name)
+    held = ->(**values) { held_outdoor_air(model, air_loop, coil_name, **values) }
+    assert_in_delta(0.6, held.call, 1e-9, "#{air_loop.name}: economizer open without a cooling load, held at the minimum")
+    assert_nil(held.call(cooling_w: 100.0), "#{air_loop.name}: economizer open with a cooling load, left alone")
+    assert_nil(held.call(economizer: 0), "#{air_loop.name}: economizer closed, left alone")
+    assert_in_delta(0.9, held.call(requested: 0.9), 1e-9, "#{air_loop.name}: ventilation request above the minimum")
+    assert_in_delta(0.0, held.call(schedule: 0.0), 1e-9, "#{air_loop.name}: outdoor air scheduled off")
+    assert_in_delta(0.8, held.call(return_flow: 1.2), 1e-9, "#{air_loop.name}: zone exhaust above the minimum")
+    assert_in_delta(0.8, held.call(return_flow: 1.2, schedule: 0.0), 1e-9, "#{air_loop.name}: zone exhaust with outdoor air scheduled off")
+  end
+
+  # 90.1-2019 table 6.5.1.1.3: differential enthalpy with a 75F limit in the humid climates 0A to 4A, differential dry bulb elsewhere.
+  # The limits a baseline left on the controller must not stay, as they would shut the economizer off early.
+  def test_economizer_type_and_limits
+    enthalpy = ['DifferentialEnthalpy', 23.889, nil, nil, nil] # 75F
+    dry_bulb = ['DifferentialDryBulb', nil, nil, nil, nil]
+    { '1A' => enthalpy, '4A' => enthalpy, 'ASHRAE 169-2013-2A' => enthalpy, '3B' => dry_bulb, '5A' => dry_bulb, '7' => dry_bulb }.each do |climate_zone, expected|
+      model = model_in_climate_zone(climate_zone)
+      air_loop = add_air_loop(model, 'RTU 1')
+      controller = oa_controller_of(air_loop)
+      schedule = controller.minimumOutdoorAirSchedule.get.handle
+      result = apply_to(model)
+      assert_equal('Success', result.value.valueName)
+      assert_equal(expected, economizer_of(air_loop), "climate zone #{climate_zone}")
+      assert_equal('LockoutWithHeating', controller.getLockoutType)
+      # the rest of the controller stays
+      assert_equal([0.5, 2.0, 'FixedMinimum', 'ModulateFlow'],
+                   [controller.minimumOutdoorAirFlowRate.get, controller.maximumOutdoorAirFlowRate.get, controller.getMinimumLimitType, controller.getEconomizerControlActionType])
+      assert_equal(schedule, controller.minimumOutdoorAirSchedule.get.handle)
+    end
+
+    model = model_in_climate_zone('8', institution: 'CEC')
+    air_loop = add_air_loop(model, 'RTU 1')
+    assert_equal('Success', apply_to(model).value.valueName)
+    assert_equal(dry_bulb, economizer_of(air_loop), 'California climate zone 8')
+  end
+
+  # The standard this measure uses gives one of the two differential types. The others are handled in case it changes,
+  # which this imitates. Limits of the types: 90.1-2019 data for climate zone 5A (70F), 28 Btu/lb, 75F and a dewpoint of 55F
+  def test_fixed_economizer_types
+    { 'FixedDryBulb' => ['FixedDryBulb', 21.111, 50_000.0, 9.0, nil],
+      'FixedEnthalpy' => ['FixedEnthalpy', 12.8, 65_128.0, 9.0, nil],
+      'FixedDewPointAndDryBulb' => ['FixedDewPointAndDryBulb', 23.889, 50_000.0, 12.778, nil] }.each do |type, expected|
+      model = model_in_climate_zone('5A')
+      air_loop = add_air_loop(model, 'RTU 1')
+      override = Module.new { define_method(:model_economizer_type) { |*_args| type } }
+      patched = Standard.build('ComStock 90.1-2019').extend(override)
+      result = Standard.stub(:build, patched) { apply_to(model) }
+      assert_equal('Success', result.value.valueName)
+      economizer_of(air_loop).zip(expected).each { |actual, value| value.is_a?(Float) ? assert_in_delta(value, actual, 1.0e-4 * value.abs + 1e-3, type) : assert_equal([value], [actual], type) }
+    end
+  end
+
+  # Air loops the measure is not for, beside two it is for
+  def test_which_air_loops_get_an_economizer
+    model = model_in_climate_zone('3B')
+    changed = [add_air_loop(model, 'RTU 1'), add_air_loop(model, 'RTU 2')]
+    left_alone = {}
+
+    left_alone['has an existing FixedDryBulb economizer'] = existing = add_air_loop(model, 'RTU with economizer')
+    oa_controller_of(existing).setEconomizerControlType('FixedDryBulb')
+    left_alone['is a DOAS system'] = doas = add_air_loop(model, 'DOAS')
+    doas.sizingSystem.setTypeofLoadtoSizeOn('VentilationRequirement')
+    left_alone['is a evaporative cooler'] = direct = add_air_loop(model, 'Direct evap')
+    assert(OpenStudio::Model::EvaporativeCoolerDirectResearchSpecial.new(model, model.alwaysOnDiscreteSchedule).addToNode(direct.supplyOutletNode))
+    indirect = add_air_loop(model, 'Indirect evap')
+    assert(OpenStudio::Model::EvaporativeCoolerIndirectResearchSpecial.new(model).addToNode(indirect.supplyOutletNode))
+    left_alone['is a data center CRAC/CRAH'] = crac = add_air_loop(model, 'Zone 1 CRAC')
+    # a data center by what is in its zone, not by its name
+    server_room = add_air_loop(model, 'Server room unit')
+    space = OpenStudio::Model::Space.fromFloorPrint([[0, 0], [0, 10], [10, 10], [10, 0]].map { |x, y| OpenStudio::Point3d.new(x, y, 0) }, 3, model).get
+    space.setThermalZone(server_room.thermalZones[0])
+    space_type = OpenStudio::Model::SpaceType.new(model)
+    space_type.setStandardsSpaceType('DataCenter')
+    space_type.setElectricEquipmentPowerPerFloorArea(1000.0)
+    space.setSpaceType(space_type)
+    no_outdoor_air = add_air_loop(model, 'Recirculating')
+    no_outdoor_air.airLoopHVACOutdoorAirSystem.get.remove
+
+    before = [existing, doas, direct, indirect, crac, server_room].map { |air_loop| [air_loop, oa_controller_of(air_loop).to_s] }
+    result = apply_to(model)
+    assert_equal('Success', result.value.valueName)
+    assert_equal('Out of 9 air loops, 1 do not have outdoor air, 1 are DOAS systems, and 1 have existing economizers, leaving 2 eligible for an economizer.', result.stepInitialCondition.get)
+    assert_equal('Added 2 to the model.', result.stepFinalCondition.get)
+
+    changed.each { |air_loop| assert_equal('DifferentialDryBulb', economizer_of(air_loop)[0], air_loop.name.get) }
+    before.each { |air_loop, controller| assert_equal(controller, oa_controller_of(air_loop).to_s, "#{air_loop.name} is changed") }
+    messages = result.stepInfo.to_a
+    left_alone.each { |reason, air_loop| assert(messages.any? { |message| message.start_with?("Air loop #{air_loop.name} #{reason}") }, "no message that #{air_loop.name} #{reason}") }
+    assert(messages.any? { |message| message.include?('Recirculating does not have outdoor air') })
+
+    # a program, a manager, an actuator, a variable for each of the two, and no EMS object for the others
+    assert_equal([2, 2, 2, 2, 2, 12], [model.getEnergyManagementSystemPrograms, model.getEnergyManagementSystemProgramCallingManagers, model.getEnergyManagementSystemActuators,
+                                       model.getEnergyManagementSystemGlobalVariables, model.getEnergyManagementSystemInternalVariables, model.getEnergyManagementSystemSensors].map(&:size))
+    assert_equal(changed.map { |air_loop| oa_controller_of(air_loop).handle.to_s }.sort, model.getEnergyManagementSystemActuators.map { |act| act.actuatedComponent.get.handle.to_s }.sort)
+
+    # a second time there is nothing left to do
+    result = apply_to(model)
+    assert_equal('NA', result.value.valueName)
+    assert_equal(2, model.getEnergyManagementSystemPrograms.size)
+  end
+
+  # Each kind of cooling coil, on the air loop or in a unitary system: the program has to read the coil of its own air loop
+  def test_ems_reads_the_cooling_coil_of_each_kind_of_system
+    model = model_in_climate_zone('4A')
+    water_to_air = OpenStudio::Model::CoilCoolingWaterToAirHeatPumpEquationFit.new(model)
+    unitary = OpenStudio::Model::AirLoopHVACUnitarySystem.new(model)
+    unitary.setCoolingCoil(water_to_air)
+    multispeed = OpenStudio::Model::CoilCoolingDXMultiSpeed.new(model)
+    multispeed_unitary = OpenStudio::Model::AirLoopHVACUnitarySystem.new(model)
+    multispeed_unitary.setCoolingCoil(multispeed)
+
+    # name of the system => [what stands on the air loop, the coil when it is inside a unit]
+    assert_ems_reads_coils(model,
+                           'Single speed' => [OpenStudio::Model::CoilCoolingDXSingleSpeed.new(model)], 'Two speed' => [OpenStudio::Model::CoilCoolingDXTwoSpeed.new(model)],
+                           'Variable speed' => [OpenStudio::Model::CoilCoolingDXVariableSpeed.new(model)], 'Water' => [OpenStudio::Model::CoilCoolingWater.new(model)],
+                           'Water to air unitary' => [unitary, water_to_air], 'Multispeed unitary' => [multispeed_unitary, multispeed])
+  end
+
+  # applies the measure to an air loop for each of the systems, and checks that its program follows its own coil
+  def assert_ems_reads_coils(model, systems)
+    systems.each { |name, (_on_loop, inside)| inside&.setName("#{name} Coil") }
+    air_loops = systems.to_h { |name, (on_loop, _inside)| [name, add_air_loop(model, name, coil: on_loop)] }
+    result = apply_to(model)
+    assert_equal('Success', result.value.valueName)
+    assert_equal("Added #{systems.size} to the model.", result.stepFinalCondition.get)
+    systems.each { |name, (_on_loop, inside)| assert_economizes_only_when_cooling(model, air_loops[name], inside ? "#{name} Coil" : "#{name} Cooling") }
+  end
+
+  # The minimum the program holds: the controller's own on a loop with a fixed minimum, its share of the airflow of the moment on a proportional one
+  def test_ems_minimum_outdoor_air
+    model = model_in_climate_zone('4A')
+    fixed = add_air_loop(model, 'Fixed', min_oa_m3s: 0.5, design_flow_m3s: 2.0)
+    proportional = add_air_loop(model, 'Proportional', min_oa_m3s: 0.3, design_flow_m3s: 2.0, limit_type: 'ProportionalMinimum')
+    no_design_flow = add_air_loop(model, 'Proportional without design flow', min_oa_m3s: 0.3, design_flow_m3s: nil, limit_type: 'ProportionalMinimum')
+    no_minimum = add_air_loop(model, 'No minimum', min_oa_m3s: nil)
+    result = apply_to(model)
+    assert_equal('Success', result.value.valueName)
+
+    values = { requested: 0.0, controller_min: 0.6 }
+    assert_in_delta(0.6, held_outdoor_air(model, fixed, 'Fixed Cooling', mixed: 1.0, **values), 1e-9)
+    # 0.3 / 2.0 = 15% of the mixed air
+    assert_in_delta(0.15, held_outdoor_air(model, proportional, 'Proportional Cooling', mixed: 1.0, **values), 1e-6)
+    assert_in_delta(0.36, held_outdoor_air(model, proportional, 'Proportional Cooling', mixed: 2.4, **values), 1e-6)
+    assert_in_delta(0.075, held_outdoor_air(model, proportional, 'Proportional Cooling', mixed: 1.0, schedule: 0.5, **values), 1e-6)
+    assert_in_delta(0.6, held_outdoor_air(model, no_design_flow, 'Proportional without design flow Cooling', mixed: 1.0, **values), 1e-9)
+
+    # the size is read from the controller. A model without it is warned about
+    messages = result.stepInfo.to_a
+    assert_includes(messages, 'Fixed OA Controller: minimum outdoor air flow rate extracted from the model = 0.5 m3/sec')
+    assert_includes(messages, 'Proportional OA Controller: minimum outdoor air flow rate extracted from the model = 0.3 m3/sec')
+    warnings = result.stepWarnings.to_a
+    assert_equal(1, warnings.size)
+    assert_match(/cannot get minimum outdoor air flow rate from No minimum OA Controller/, warnings[0])
+    assert_equal('DifferentialEnthalpy', economizer_of(no_minimum)[0])
+  end
+
+  def test_missing_climate_zone
+    model = OpenStudio::Model::Model.new
+    add_air_loop(model, 'RTU 1')
+    result = apply_to(model)
+    assert_equal('Fail', result.value.valueName)
+    assert(result.stepErrors.any? { |message| message.include?('Unable to determine climate zone') })
+  end
+
+  # A hospital with VAV systems, chilled water coils and zone exhaust fans, with the 12.8C limit on its controllers that
+  # stands for a non-integrated economizer. The model of test_final_oa_rates, without the simulations
+  def test_vav_system_with_chilled_water_coils
+    osm_path = models_for_tests.find { |path| File.basename(path, '.osm') == 'Outpatient_VAV_economizer_test' }
+    model = load_model(osm_path)
+    without = model.getAirLoopHVACs.select { |air_loop| air_loop.airLoopHVACOutdoorAirSystem.is_initialized && economizer_of(air_loop)[0] == 'NoEconomizer' }
+    refute_empty(without)
+    result = apply_to(model)
+    assert_equal('Success', result.value.valueName)
+    assert_equal("Added #{without.size} to the model.", result.stepFinalCondition.get)
+    without.each do |air_loop|
+      assert_includes([['DifferentialEnthalpy', 23.889, nil, nil, nil], ['DifferentialDryBulb', nil, nil, nil, nil]], economizer_of(air_loop))
+      coils = air_loop.supplyComponents.select { |component| component.to_CoilCoolingWater.is_initialized || component.to_CoilCoolingDXTwoSpeed.is_initialized }
+      assert_equal(1, coils.size)
+      assert_economizes_only_when_cooling(model, air_loop, coils[0].name.get)
     end
   end
 end
