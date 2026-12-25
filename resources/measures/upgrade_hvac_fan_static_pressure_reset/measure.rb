@@ -3,6 +3,9 @@
 # see the URL below for information on how to write OpenStudio measures
 # http://nrel.github.io/OpenStudio-user-documentation/reference/measure_writing_guide/
 
+# dependencies
+require 'comstock-typical'
+
 # start the measure
 class FanStaticPressureReset < OpenStudio::Measure::ModelMeasure
   # human readable name
@@ -83,6 +86,26 @@ class FanStaticPressureReset < OpenStudio::Measure::ModelMeasure
     OpenStudio::Measure::OSArgumentVector.new
   end
 
+  # Coefficients of fan curve with "good" static pressure reset
+  SP_RESET_FAN_COEFF = [0.040759894, 0.08804497, -0.07292612, 0.943739823].freeze
+
+  # The HVAC creator spec that gives fans the curve of a static pressure reset. See OpenstudioStandards::HVAC.apply_hvac, and
+  # docs/HVACCreator.md of comstock-typical, for what it can hold.
+  #
+  # The curve of this name in the library (curve_type 'Multi Zone VAV with Static Pressure Setpoint Reset') has the same
+  # coefficients, but also sets the flow below which the fan power stops falling, which this measure leaves as it is.
+  #
+  # @param fans [Array<OpenStudio::Model::FanVariableVolume>] the fans, which this only reads
+  # @return [Hash] the spec
+  def upgrade_spec(fans)
+    # a fan keeps its fifth coefficient, which the measure does not set
+    by_fifth_coefficient = fans.group_by { |fan| fan.fanPowerCoefficient5.is_initialized ? fan.fanPowerCoefficient5.get : 0.0 }
+    { retrofit_info: by_fifth_coefficient.map do |fifth_coefficient, alike|
+      { operation: 'change', select: { what: 'component', type: 'FanVariableVolume', name: alike.map(&:nameString) },
+        set: { obj_type: 'FanVariableVolume', fan_power_coefficients: SP_RESET_FAN_COEFF + [fifth_coefficient] } }
+    end }
+  end
+
   # define what happens when the measure is run
   def run(model, runner, user_arguments)
     super(model, runner, user_arguments) # Do **NOT** remove this line
@@ -90,8 +113,6 @@ class FanStaticPressureReset < OpenStudio::Measure::ModelMeasure
     # Create a hash for air loops
     overall_sel_air_loops = []
 
-    # Coefficients of fan curve with "good" static pressure reset
-    sp_reset_fan_coeff = [0.040759894, 0.08804497, -0.07292612, 0.943739823]
     # allowable tolerance for comparison
     e = [0.01, 0.01, 0.01, 0.01]
 
@@ -118,6 +139,9 @@ class FanStaticPressureReset < OpenStudio::Measure::ModelMeasure
       return true
     end
 
+    # find the fans to change
+    fans = []
+    has_reset = false
     overall_sel_air_loops.sort.each do |air_loop_hvac|
       sup_fan = air_loop_hvac.supplyFan
       next unless sup_fan.is_initialized
@@ -127,21 +151,35 @@ class FanStaticPressureReset < OpenStudio::Measure::ModelMeasure
 
       sup_fan = sup_fan.to_FanVariableVolume.get
 
-      existing_coeff = [sup_fan.fanPowerCoefficient1.get, sup_fan.fanPowerCoefficient2.get,
-                        sup_fan.fanPowerCoefficient3.get, sup_fan.fanPowerCoefficient4.get]
+      existing_coeff = [sup_fan.fanPowerCoefficient1, sup_fan.fanPowerCoefficient2,
+                        sup_fan.fanPowerCoefficient3, sup_fan.fanPowerCoefficient4]
+      unless existing_coeff.all?(&:is_initialized)
+        runner.registerError("Fan '#{sup_fan.name}' of air loop '#{air_loop_hvac.name}' has no fan power coefficients.")
+        return false
+      end
 
-      diff = sp_reset_fan_coeff.zip(existing_coeff).map { |a, b| a - b }
+      diff = SP_RESET_FAN_COEFF.zip(existing_coeff).map { |a, b| a - b.get }
       # Check if fan curve coefficients already match values emulating SP reset
       if diff.map(&:abs).zip(e).all? { |a, b| a < b } # difference less than the tolerance
-        runner.registerAsNotApplicable('Fan curve already represents an SP reset.')
-        return true
-      else
-        sup_fan.setFanPowerCoefficient1(sp_reset_fan_coeff[0])
-        sup_fan.setFanPowerCoefficient2(sp_reset_fan_coeff[1])
-        sup_fan.setFanPowerCoefficient3(sp_reset_fan_coeff[2])
-        sup_fan.setFanPowerCoefficient4(sp_reset_fan_coeff[3])
+        # TODO: the air loops after this one are not looked at, and the measure reports not applicable even when it changes the
+        # fans of the ones before it. Kept as it is because correcting it changes results
+        has_reset = true
+        break
+      end
+
+      fans << sup_fan
+    end
+
+    unless fans.empty?
+      begin
+        OpenstudioStandards::HVAC.apply_hvac(model, upgrade_spec(fans), strict: true, trial: false)
+      rescue ArgumentError => e
+        runner.registerError("Could not change the fan curves: #{e.message}")
+        return false
       end
     end
+
+    runner.registerAsNotApplicable('Fan curve already represents an SP reset.') if has_reset
 
     true
   end

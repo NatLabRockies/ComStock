@@ -3,8 +3,8 @@
   <schema_version>3.1</schema_version>
   <name>multispeed_minimum_flow</name>
   <uid>82ab405f-375a-4dc6-bc66-9e6aac4baf52</uid>
-  <version_id>05914202-08c1-4a52-af3a-25dce0dadb87</version_id>
-  <version_modified>2025-07-24T18:44:33Z</version_modified>
+  <version_id>985bc0e9-9d73-4377-9f33-eadbc02ffe49</version_id>
+  <version_modified>2026-12-25T00:53:59Z</version_modified>
   <xml_checksum>912062DA</xml_checksum>
   <class_name>MultispeedMinimumFlow</class_name>
   <display_name>Multispeed Minimum Flow</display_name>
@@ -152,7 +152,7 @@
       <filename>multispeed_minimum_flow_test.rb</filename>
       <filetype>rb</filetype>
       <usage_type>test</usage_type>
-      <checksum>7275CC50</checksum>
+      <checksum>8912B39E</checksum>
     </file>
     <file>
       <filename>test files/base_new_vap_spd_hp1-old.osm</filename>

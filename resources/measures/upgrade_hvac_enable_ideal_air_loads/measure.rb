@@ -65,6 +65,48 @@ class UpgradeHvacEnableIdealAirLoads < OpenStudio::Measure::ModelMeasure
     return args
   end
 
+  # The HVAC creator spec that gives zones ideal air loads systems. See OpenstudioStandards::HVAC.apply_hvac, and
+  # docs/HVACCreator.md of comstock-typical, for what it can hold.
+  #
+  # @param zones [Array<OpenStudio::Model::ThermalZone>] the zones, which this only reads
+  # @return [Hash] the spec
+  def upgrade_spec(zones)
+    {
+      zone_info: zones.each_with_index.map do |zone, i|
+        { zone_name: zone.nameString, zone_equipment: [ideal_air_loads(zone, i + 1)], zone_sizing: { htg_max_airflow_fraction: 1.0 } }
+      end
+    }
+  end
+
+  # @param number [Integer] the number of the zone, for the name
+  # @return [Hash] the zone_equipment entry of the ideal air loads system of a zone
+  def ideal_air_loads(zone, number)
+    ideal_loads = {
+      obj_type: 'ZoneHVACIdealLoadsAirSystem',
+      # EnergyPlus truncates names and the node names built from them to 100 characters; with the typical
+      # warehouse zone names '<zone> Ideal Loads Air System' collapsed to duplicate node names.
+      # A short name with a leading index stays unique after truncation.
+      name: "Ideal Loads #{number} #{zone.nameString[0, 55]}".strip,
+      schedule_name: 'AlwaysOn',
+      heat_avail_sch_name: 'AlwaysOn',
+      cool_avail_sch_name: 'AlwaysOn',
+      heat_limit_type: 'NoLimit',
+      cool_limit_type: 'NoLimit',
+      dehumid_limit_type: 'ConstantSensibleHeatRatio',
+      cool_sensible_heat_ratio: 0.75,
+      humid_ctrl_type: 'None',
+      dcv_type: 'None',
+      econo_ctrl_mthd: 'NoEconomizer',
+      heat_recovery_type: 'None',
+      heat_recovery_sensible_eff: 0.7,
+      heat_recovery_latent_eff: 0.65
+    }
+    # the outdoor air of the largest space of the zone. Sorted, so that of spaces of the same size it is the same one every time
+    outdoor_air = zone.spaces.sort.max_by(&:floorArea).designSpecificationOutdoorAir
+    ideal_loads[:design_oa_name] = outdoor_air.get.nameString if outdoor_air.is_initialized
+    ideal_loads
+  end
+
   # define what happens when the measure is run
   def run(model, runner, user_arguments)
     super(model, runner, user_arguments)
@@ -77,9 +119,6 @@ class UpgradeHvacEnableIdealAirLoads < OpenStudio::Measure::ModelMeasure
     # check which zone already include ideal air loads
     existing_ideal_loads = model.getZoneHVACIdealLoadsAirSystems
     runner.registerInitialCondition("The model has #{existing_ideal_loads.size} ideal air loads objects.")
-
-    # dummy standard to access methods in openstudio-standards
-    std = Standard.build('90.1-2013')
 
     # remove existing HVAC
     runner.registerInfo('Removing existing HVAC systems from the model')
@@ -95,11 +134,16 @@ class UpgradeHvacEnableIdealAirLoads < OpenStudio::Measure::ModelMeasure
     end
 
     if conditioned_zones.empty?
+      # TODO: the HVAC systems have been removed by now
       runner.registerAsNotApplicable('No conditioned thermal zones found in model. Ideal air loads are not applicable to this model.')
       return true
     end
 
     # modify design outdoor air object to follow occupancy; ComStock DSOA objects do not have schedules by default
+    # TODO: zones usually share the object of their space type, which then has the schedule of the last of them. Kept as it is
+    # because correcting it changes results
+    # This is not in the spec: a spec gives the spaces it changes their own copy of an outdoor air object that others share, which
+    # would change results
     conditioned_zones.each do |zone|
       sch_ruleset = OpenstudioStandards::ThermalZone.thermal_zones_get_occupancy_schedule(thermal_zones = [zone],
                                                                                           occupied_percentage_threshold: 0.05)
@@ -112,31 +156,12 @@ class UpgradeHvacEnableIdealAirLoads < OpenStudio::Measure::ModelMeasure
     end
 
     # add ideal air loads
-    ideal_loads_objects = std.model_add_ideal_air_loads(model,
-                                                        conditioned_zones,
-                                                        hvac_op_sch: nil,
-                                                        heat_avail_sch: nil,
-                                                        cool_avail_sch: nil,
-                                                        heat_limit_type: 'NoLimit',
-                                                        cool_limit_type: 'NoLimit',
-                                                        dehumid_limit_type: 'ConstantSensibleHeatRatio',
-                                                        cool_sensible_heat_ratio: 0.75,
-                                                        humid_ctrl_type: 'None',
-                                                        include_outdoor_air: true,
-                                                        enable_dcv: false,
-                                                        econo_ctrl_mthd: 'NoEconomizer',
-                                                        heat_recovery_type: 'None',
-                                                        heat_recovery_sensible_eff: 0.7,
-                                                        heat_recovery_latent_eff: 0.65,
-                                                        add_output_meters: false)
-    # EnergyPlus truncates names and the node names built from them to 100 characters; with the typical
-    # warehouse zone names the gem's '<zone> Ideal Loads Air System' collapsed to duplicate node names.
-    # A short name with a leading index stays unique after truncation.
-    ideal_loads_objects.each_with_index do |ideal_loads, i|
-      zone_name = ideal_loads.respond_to?(:thermalZone) && ideal_loads.thermalZone.is_initialized ? ideal_loads.thermalZone.get.name.to_s : ''
-      ideal_loads.setName("Ideal Loads #{i + 1} #{zone_name[0, 55]}".strip)
+    begin
+      OpenstudioStandards::HVAC.apply_hvac(model, upgrade_spec(conditioned_zones), strict: true, trial: false)
+    rescue ArgumentError => e
+      runner.registerError("Failure in creating ideal loads objects: #{e.message}")
+      return false
     end
-
 
     # remove any EMS objects tied to ground HX; these will fail model since HVAC has been removed
     # get all EMS objects in the model
@@ -147,6 +172,8 @@ class UpgradeHvacEnableIdealAirLoads < OpenStudio::Measure::ModelMeasure
                   model.getEnergyManagementSystemInternalVariables
 
     # Filter EMS objects that contain any of the strings in the list
+    # TODO: found by name. 'VAV' is also in the optimum start programs of VAV systems, which act on the thermostats, and programs of
+    # systems with other names stay. Kept as it is because correcting it changes results
     ems_string_to_remove = ['Ground_HX', 'VAV']
     ems_objects_to_remove = ems_objects.select do |ems_object|
       ems_string_to_remove.any? { |str| ems_object.name.to_s.include?(str) }
@@ -159,15 +186,8 @@ class UpgradeHvacEnableIdealAirLoads < OpenStudio::Measure::ModelMeasure
       object_to_remove.remove
     end
 
-
-    # validity checks
-    if ideal_loads_objects.empty?
-      runner.registerError('Failure in creating ideal loads objects.  See logs from [openstudio.model.Model]. Likely cause is an invalid schedule input or schedule removed from by another measure.')
-      return false
-    end
-
     # runner register final conditions of model
-    runner.registerFinalCondition("The model has #{ideal_loads_objects.size} ideal air loads objects.")
+    runner.registerFinalCondition("The model has #{model.getZoneHVACIdealLoadsAirSystems.size} ideal air loads objects.")
 
     return true
   end
