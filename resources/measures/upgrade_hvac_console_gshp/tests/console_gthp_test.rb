@@ -866,6 +866,9 @@ class ConsoleGTHPTest < Minitest::Test
     # fans of different pressure
     fans = model.getZoneHVACPackagedTerminalAirConditioners.to_h { |ptac| [ptac.thermalZone.get.nameString, on_off_fan(ptac)] }
     names.each_with_index { |name, i| fans[name].setPressureRise(300.0 + (10 * i)) }
+    # exhaust whose make-up air comes from elsewhere, as before
+    exhaust_fan = OpenStudio::Model::FanZoneExhaust.new(model)
+    exhaust_fan.addToThermalZone(model.getThermalZoneByName(names.last).get)
     OpenStudio::Model::PlantLoop.new(model).setName('Hot Water Loop')
     service_loops = model.getPlantLoops.map(&:nameString) - ['Hot Water Loop']
     assert_equal(1, service_loops.size)
@@ -879,6 +882,7 @@ class ConsoleGTHPTest < Minitest::Test
     names.each_with_index { |name, i| assert_console_unit(model, name, fan: [300.0 + (10 * i), 0.8289]) }
     assert_equal(names.size, model.getAirLoopHVACs.size)
     assert_ground_source_plant(model, units: names.size, borefield: borefield_summary(__method__))
+    assert_equal(model.alwaysOnDiscreteSchedule, exhaust_fan.balancedExhaustFractionSchedule.get)
     # service hot water stays, other plant loops go
     assert_equal((service_loops + ['Condenser Loop', 'Ground Loop']).sort, model.getPlantLoops.map(&:nameString).sort)
     # the borefield has the g-function GHEDesigner found, at the temperature of the borehole wall
@@ -1074,6 +1078,7 @@ class ConsoleGTHPTest < Minitest::Test
       OpenStudio::Model::CoilCoolingWaterToAirHeatPumpEquationFit => ["#{first} Heat Pump Cooling Coil"],
       OpenStudio::Model::CoilHeatingWaterToAirHeatPumpEquationFit => ["#{first} Heat Pump Heating Coil"],
       OpenStudio::Model::SetpointManagerSingleZoneReheat => ['HP Supply Temp Setpoint Manager'],
+      OpenStudio::Model::AirTerminalSingleDuctVAVHeatAndCoolNoReheat => ["#{first} Air Loop Diffuser"],
       # the tables of another measure, for example
       OpenStudio::Model::TableLookup => %w[table_lookup_tot_clg_cap table_lookup_htg_pow] }.each do |type, names|
       names.each { |name| type.new(model).setName(name) }
@@ -1085,6 +1090,7 @@ class ConsoleGTHPTest < Minitest::Test
     unit = only(air_loop.supplyComponents(OpenStudio::Model::AirLoopHVACUnitarySystem.iddObjectType)).to_AirLoopHVACUnitarySystem.get
     assert_equal(["#{first} Fan 1", "#{first} Heat Pump Cooling Coil 1", "#{first} Heat Pump Heating Coil 1", "#{first} Supplemental Heating Coil 1"],
                  [unit.supplyFan, unit.coolingCoil, unit.heatingCoil, unit.supplementalHeatingCoil].map { |part| part.get.nameString })
+    assert_equal("#{first} Air Loop Diffuser 1", only(air_loop.thermalZones).airLoopHVACTerminal.get.nameString)
     assert_equal(["#{first} Occ Sch 1"] * 2, [unit.supplyAirFanOperatingModeSchedule.get.nameString, air_loop.airLoopHVACOutdoorAirSystem.get.getControllerOutdoorAir.minimumOutdoorAirSchedule.get.nameString])
     # the setpoints are those of the measure, not those of the schedules with its names
     { 'Condenser Loop' => [4.44, 29.44], 'Ground Loop' => [12.78, 24.0] }.each do |name, range|
