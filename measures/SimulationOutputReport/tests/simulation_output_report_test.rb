@@ -140,14 +140,13 @@ class SimulationOutputReportTest < Minitest::Test
       { 'measure_dir_name' => measure_name, 'arguments' => {},
         'result' => { 'measure_name' => measure_name, 'completed_at' => '20260101T000000Z', 'step_result' => result, 'step_values' => values.map { |n, v| { 'name' => n, 'value' => v } } } }
     end
-    workflow = OpenStudio::WorkflowJSON.load(JSON.generate(
-      'steps' => [
-        step.call('build_existing_model', 'Success', [['weight', '42.5']]),
-        step.call('build_existing_model', 'Success', [['weight', '7.0']]),
-        step.call('apply_upgrade', 'Success', [['upgrade_name', 'Test Upgrade'], ['some_measure_applicable', true], ['other_measure_applicable', false]]),
-        step.call('failed_measure', 'Fail', [['value', '1.0']])
-      ]
-    )).get
+    steps = [
+      step.call('build_existing_model', 'Success', [['weight', '42.5']]),
+      step.call('build_existing_model', 'Success', [['weight', '7.0']]),
+      step.call('apply_upgrade', 'Success', [['upgrade_name', 'Test Upgrade'], ['some_measure_applicable', true], ['other_measure_applicable', false]]),
+      step.call('failed_measure', 'Fail', [['value', '1.0']])
+    ]
+    workflow = OpenStudio::WorkflowJSON.load(JSON.generate('steps' => steps)).get
     runner = OpenStudio::Measure::OSRunner.new(workflow)
     measure = SimulationOutputReport.new
     past_step_values = measure.get_past_step_values(runner)

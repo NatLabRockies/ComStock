@@ -3,8 +3,8 @@
   <schema_version>3.1</schema_version>
   <name>com_stock_sensitivity_reports</name>
   <uid>aeb81242-de7e-4613-af47-c1faf19d286a</uid>
-  <version_id>c48e85e6-81a5-4a83-b0b3-05a48d037794</version_id>
-  <version_modified>2026-12-24T22:29:12Z</version_modified>
+  <version_id>316ef835-9e18-4fcf-a3da-152afad5ca84</version_id>
+  <version_modified>2026-12-25T01:22:33Z</version_modified>
   <xml_checksum>A0069B90</xml_checksum>
   <class_name>ComStockSensitivityReports</class_name>
   <display_name>ComStock_Sensitivity_Reports</display_name>
@@ -238,7 +238,7 @@
       <filename>comstock_sensitivity_reports_test.rb</filename>
       <filetype>rb</filetype>
       <usage_type>test</usage_type>
-      <checksum>43D67F5E</checksum>
+      <checksum>2B322857</checksum>
     </file>
     <file>
       <filename>grocery.osm</filename>

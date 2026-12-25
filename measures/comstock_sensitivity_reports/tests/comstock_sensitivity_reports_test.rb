@@ -318,11 +318,12 @@ class ComStockSensitivityReportsTest < Minitest::Test
     cycling_ratio = 'Unitary System DX Coil Cycling Ratio'
     cooling_rate = 'Unitary System Total Cooling Rate'
     part_load_ratio = 'Unitary System Part Load Ratio'
-    sql = create_sql_file(__method__, {
+    timeseries = {
       [cycling_ratio, 'RUNS'] => [0.9, 0.2, 0.4], [cooling_rate, 'RUNS'] => [0.0, 100.0, 200.0], [part_load_ratio, 'RUNS'] => [0.9, 0.5, 1.0],
       [cycling_ratio, 'NEVER RUNS'] => [0.0, 0.0, 0.0], [cooling_rate, 'NEVER RUNS'] => [0.0, 0.0, 0.0], [part_load_ratio, 'NEVER RUNS'] => [0.0, 0.0, 0.0],
       [cycling_ratio, 'NOT REPORTED'] => [0.9, 0.2, 0.4]
-    })
+    }
+    sql = create_sql_file(__method__, timeseries)
     averages = lambda do |name|
       unitary_system = OpenStudio::Model::AirLoopHVACUnitarySystem.new(model)
       unitary_system.setName(name)
