@@ -40,6 +40,7 @@ require 'openstudio'
 require 'openstudio/measure/ShowRunnerOutput'
 require 'fileutils'
 require 'minitest/autorun'
+require 'minitest/mock'
 require_relative '../measure'
 require_relative '../../../../test/helpers/minitest_helper'
 
@@ -597,7 +598,7 @@ class CondensingBoilerTest < Minitest::Test
     load_model(File.expand_path(model_output_path(__method__)))
   end
 
-  # supporting method: a hot water loop with hard sized boilers, and with a fixed setpoint of 180 F
+  # supporting method: a hot water loop with hard sized boilers, and with a fixed setpoint of 75 C
   def add_boiler_loop(model, name, boilers)
     plant_loop = OpenStudio::Model::PlantLoop.new(model)
     plant_loop.setName(name)
@@ -785,5 +786,37 @@ class CondensingBoilerTest < Minitest::Test
     assert_equal('NA', result.value.valueName)
     assert_match(/No hot water boilers found/, result.stepInfo.join)
     assert_equal(before, model.to_s)
+  end
+
+  # the measure changes the model through an HVAC creator spec: every part of it has to be valid and have an effect
+  def test_spec_is_valid
+    model = building_with_boilers
+    check = OpenstudioStandards::HVAC.check_hvac_spec(model, CondensingBoilers.new.upgrade_spec(model))
+    assert(check[:valid], check[:errors].join("\n"))
+    assert_empty(check[:warnings])
+    assert_equal([model.getBoilerHotWaters, model.getCoilHeatingWaters].map { |objects| objects.map(&:nameString).sort }, check[:retrofits].map { |record| record[:selected] })
+  end
+
+  # a boiler that is on no loop is an error that names it, and the model is left as it was
+  def test_boiler_on_no_loop_changes_nothing
+    model = building_with_boilers
+    OpenStudio::Model::BoilerHotWater.new(model).setName('Loose Boiler')
+    before = model.to_s
+    returned, result = run_measure(model)
+    refute(returned)
+    assert_equal('Fail', result.value.valueName)
+    assert_match(/Loose Boiler is not on a plant loop/, result.stepErrors.join)
+    assert_equal(before, model.to_s)
+  end
+
+  # an upgrade that cannot be built stops the workflow
+  def test_failed_build_fails_the_measure
+    model = building_with_boilers
+    OpenstudioStandards::HVAC.stub(:apply_hvac, ->(*_args, **_options) { raise ArgumentError, 'refused' }) do
+      returned, result = run_measure(model)
+      refute(returned)
+      assert_equal('Fail', result.value.valueName)
+      assert_equal(['Could not upgrade the boilers: refused'], result.stepErrors.to_a)
+    end
   end
 end

@@ -3,8 +3,8 @@
   <schema_version>3.1</schema_version>
   <name>condensing_boilers</name>
   <uid>e7cff13c-fffa-4c6c-9494-938e27f7f335</uid>
-  <version_id>97869323-7498-4845-813f-f12b10f79617</version_id>
-  <version_modified>2025-07-23T23:00:34Z</version_modified>
+  <version_id>901ae156-5f10-4fec-8127-21b5b7c068b4</version_id>
+  <version_modified>2026-12-25T01:22:13Z</version_modified>
   <xml_checksum>0ACE1945</xml_checksum>
   <class_name>CondensingBoilers</class_name>
   <display_name>condensing_boilers</display_name>
@@ -71,13 +71,13 @@
       <filename>measure.rb</filename>
       <filetype>rb</filetype>
       <usage_type>script</usage_type>
-      <checksum>6DED15EC</checksum>
+      <checksum>94D1A372</checksum>
     </file>
     <file>
       <filename>condensing_boiler_test.rb</filename>
       <filetype>rb</filetype>
       <usage_type>test</usage_type>
-      <checksum>F038993B</checksum>
+      <checksum>9C645A81</checksum>
     </file>
   </files>
 </measure>
