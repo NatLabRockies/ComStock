@@ -1,11 +1,10 @@
 <?xml version="1.0"?>
 <measure>
   <schema_version>3.1</schema_version>
-  <error>Failed to infer measure name from 'C:/Repos/NREL/ComStock/resources/measures/upgrade_hvac_doas_hp_minisplits/measure.rb'</error>
   <name>hvac_doas_hp_minisplits</name>
   <uid>6d59de63-d1c6-4237-9f94-f05f268e08dd</uid>
-  <version_id>1a66bdf9-df16-4f44-8609-5734f977c2c6</version_id>
-  <version_modified>2026-09-23T03:38:37Z</version_modified>
+  <version_id>64564e73-28d7-4e9c-9771-ef0e78ad0399</version_id>
+  <version_modified>2026-12-25T06:43:47Z</version_modified>
   <xml_checksum>CAA033D3</xml_checksum>
   <class_name>HvacDoasHpMinisplits</class_name>
   <display_name>hvac_doas_hp_minisplits</display_name>
@@ -113,7 +112,7 @@
       <filename>README.md</filename>
       <filetype>md</filetype>
       <usage_type>readme</usage_type>
-      <checksum>01DF739F</checksum>
+      <checksum>4EDA1CFB</checksum>
     </file>
     <file>
       <filename>README.md.erb</filename>
@@ -130,7 +129,7 @@
       <filename>measure.rb</filename>
       <filetype>rb</filetype>
       <usage_type>script</usage_type>
-      <checksum>9614EAE7</checksum>
+      <checksum>DB042101</checksum>
     </file>
     <file>
       <filename>example_model.osm</filename>
@@ -142,7 +141,7 @@
       <filename>hvac_doas_hp_minisplits_test.rb</filename>
       <filetype>rb</filetype>
       <usage_type>test</usage_type>
-      <checksum>C1258828</checksum>
+      <checksum>3F25F804</checksum>
     </file>
   </files>
 </measure>
