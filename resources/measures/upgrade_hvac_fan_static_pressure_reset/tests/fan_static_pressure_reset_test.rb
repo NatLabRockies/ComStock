@@ -448,4 +448,35 @@ class FanStaticPressureResetTest < Minitest::Test
     assert_equal('NA', apply(model).value.valueName)
     assert_equal(before, model.getFanVariableVolumes.map(&:to_s).sort)
   end
+
+  # a fan without a curve cannot be compared with the reset curve. No fan is changed
+  def test_fan_without_coefficients
+    model = OpenStudio::Model::Model.new
+    vav = %w[AirTerminalSingleDuctVAVNoReheat AirTerminalSingleDuctVAVNoReheat]
+    first, second = ['VAV 1', 'VAV 2'].map { |name| add_air_loop(model, name, vav).supplyFan.get.to_FanVariableVolume.get }
+    second.resetFanPowerCoefficient2
+    result = apply(model)
+    assert_equal('Fail', result.value.valueName)
+    refute(@returned)
+    assert_equal(["Fan 'Fan of VAV 2' of air loop 'VAV 2' has no fan power coefficients."], result.stepErrors.to_a)
+    assert_equal(DAMPER_CURVE, fan_curve(first))
+  end
+
+  # Has the HVAC creator refuse whatever spec it is given
+  def with_failing_creator
+    original = OpenstudioStandards::HVAC.method(:apply_hvac)
+    OpenstudioStandards::HVAC.define_singleton_method(:apply_hvac) { |*_args, **_options| raise ArgumentError, 'the reason' }
+    yield
+  ensure
+    OpenstudioStandards::HVAC.define_singleton_method(:apply_hvac, original)
+  end
+
+  def test_failed_build_is_an_error
+    model = OpenStudio::Model::Model.new
+    add_air_loop(model, 'VAV', %w[AirTerminalSingleDuctVAVNoReheat AirTerminalSingleDuctVAVNoReheat])
+    result = with_failing_creator { apply(model) }
+    assert_equal('Fail', result.value.valueName)
+    refute(@returned)
+    assert_equal(['Could not change the fan curves: the reason'], result.stepErrors.to_a)
+  end
 end
