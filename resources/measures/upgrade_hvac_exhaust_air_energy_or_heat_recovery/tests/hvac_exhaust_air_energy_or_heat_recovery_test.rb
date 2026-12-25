@@ -575,4 +575,35 @@ class HVACExhaustAirEnergyOrHeatRecoveryTest < Minitest::Test
     assert(result.stepErrors.any? { |error| error.include?('Building type not found') })
     assert_equal(before, model.to_s)
   end
+
+  # every part of the HVAC creator spec has to be valid and have an effect
+  def test_spec_is_valid
+    ['3B', '4A'].each do |climate_zone|
+      model = load_test_model('380_doas_with_fan_coil_chiller_with_boiler')
+      model.getClimateZones.clear
+      model.getClimateZones.setClimateZone('ASHRAE', climate_zone)
+      measure = HVACExhaustAirEnergyOrHeatRecovery.new
+      checks = []
+      measure.define_singleton_method(:energy_recovery_spec) do |target, *arguments|
+        spec = super(target, *arguments)
+        checks << OpenstudioStandards::HVAC.check_hvac_spec(target, spec)
+        spec
+      end
+      result, = apply_measure(model, measure: measure)
+      assert_equal('Success', result.value.valueName)
+      assert_equal([[true, [], []]], checks.map { |check| [check[:valid], check[:errors], check[:warnings]] }, climate_zone)
+    end
+  end
+
+  # a spec that cannot be built, or a part of it that would have no effect, fails the measure, which stops the workflow
+  def test_a_wrong_spec_fails_the_measure
+    { 'value OpenStudio refuses' => { frost_control_type: 'Nonsense' }, 'key that nothing reads' => { effectiveness: 0.5 } }.each do |what, change|
+      measure = HVACExhaustAirEnergyOrHeatRecovery.new
+      measure.define_singleton_method(:heat_exchanger_spec) { |*arguments| super(*arguments).merge(change) }
+      result, returned = apply_measure(load_test_model('380_Small_Office_psz_gas_1zone_4a'), measure: measure)
+      refute(returned, what)
+      assert_equal('Fail', result.value.valueName, what)
+      assert(result.stepErrors.any? { |error| error.include?('Could not add energy recovery') }, what)
+    end
+  end
 end
