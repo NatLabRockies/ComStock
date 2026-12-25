@@ -3,8 +3,8 @@
   <schema_version>3.1</schema_version>
   <name>upgrade_hvac_pump</name>
   <uid>221bc9b4-586d-4083-baaa-624959df407c</uid>
-  <version_id>2ecc3fbc-6f33-4354-8161-4a4b5c71ac7b</version_id>
-  <version_modified>2025-10-02T12:10:28Z</version_modified>
+  <version_id>7cb6b3ea-b871-42e4-bf3e-764a45ee2375</version_id>
+  <version_modified>2026-12-25T00:30:20Z</version_modified>
   <xml_checksum>C1EBC06E</xml_checksum>
   <class_name>UpgradeHvacPump</class_name>
   <display_name>upgrade_hvac_pump</display_name>
@@ -216,97 +216,13 @@
       <filename>measure.rb</filename>
       <filetype>rb</filetype>
       <usage_type>script</usage_type>
-      <checksum>B1EF5F45</checksum>
-    </file>
-    <file>
-      <filename>310_doas_with_fan_coil_district_chilled_water_with_baseboard_electric.osm</filename>
-      <filetype>osm</filetype>
-      <usage_type>test</usage_type>
-      <checksum>D4FA05E0</checksum>
-    </file>
-    <file>
-      <filename>310_doas_with_fan_coil_district_chilled_water_with_district_hot_water.osm</filename>
-      <filetype>osm</filetype>
-      <usage_type>test</usage_type>
-      <checksum>1735D68C</checksum>
-    </file>
-    <file>
-      <filename>310_doas_with_water_source_heat_pumps_with_ground_source_heat_pump.osm</filename>
-      <filetype>osm</filetype>
-      <usage_type>test</usage_type>
-      <checksum>84B712CA</checksum>
-    </file>
-    <file>
-      <filename>310_psz_ac_with_district_hot_water.osm</filename>
-      <filetype>osm</filetype>
-      <usage_type>test</usage_type>
-      <checksum>C2B916EF</checksum>
-    </file>
-    <file>
-      <filename>310_pvav_with_district_hot_water_reheat.osm</filename>
-      <filetype>osm</filetype>
-      <usage_type>test</usage_type>
-      <checksum>5E078E73</checksum>
-    </file>
-    <file>
-      <filename>310_vav_chiller_with_gas_boiler_reheat.osm</filename>
-      <filetype>osm</filetype>
-      <usage_type>test</usage_type>
-      <checksum>57DE17D0</checksum>
-    </file>
-    <file>
-      <filename>310_vav_district_chilled_water_with_district_hot_water_reheat.osm</filename>
-      <filetype>osm</filetype>
-      <usage_type>test</usage_type>
-      <checksum>18A78D5C</checksum>
-    </file>
-    <file>
-      <filename>380_doas_with_fan_coil_air_cooled_chiller_with_boiler.osm</filename>
-      <filetype>osm</filetype>
-      <usage_type>test</usage_type>
-      <checksum>99F6AE6D</checksum>
-    </file>
-    <file>
-      <filename>380_doas_with_fan_coil_chiller_with_boiler.osm</filename>
-      <filetype>osm</filetype>
-      <usage_type>test</usage_type>
-      <checksum>B39CC519</checksum>
-    </file>
-    <file>
-      <filename>380_vav_air_cooled_chiller_with_gas_boiler_reheat.osm</filename>
-      <filetype>osm</filetype>
-      <usage_type>test</usage_type>
-      <checksum>0E26D000</checksum>
-    </file>
-    <file>
-      <filename>380_vav_chiller_with_gas_boiler_reheat.osm</filename>
-      <filetype>osm</filetype>
-      <usage_type>test</usage_type>
-      <checksum>171C7463</checksum>
-    </file>
-    <file>
-      <filename>G0101010.ddy</filename>
-      <filetype>ddy</filetype>
-      <usage_type>test</usage_type>
-      <checksum>47C3AB75</checksum>
-    </file>
-    <file>
-      <filename>G0101010.epw</filename>
-      <filetype>epw</filetype>
-      <usage_type>test</usage_type>
-      <checksum>3F1859BD</checksum>
-    </file>
-    <file>
-      <filename>NY_New_York_John_F_Ke_744860_16.epw</filename>
-      <filetype>epw</filetype>
-      <usage_type>test</usage_type>
-      <checksum>BF4538EB</checksum>
+      <checksum>7DFD6A0C</checksum>
     </file>
     <file>
       <filename>upgrade_hvac_pump_test.rb</filename>
       <filetype>rb</filetype>
       <usage_type>test</usage_type>
-      <checksum>D3F3C43D</checksum>
+      <checksum>0AE2B63C</checksum>
     </file>
   </files>
 </measure>

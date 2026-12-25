@@ -65,6 +65,9 @@ class UpgradeHvacPump < OpenStudio::Measure::ModelMeasure
            ' boiler system, and district heating and cooling system.'
   end
 
+  # part load performance of the new pumps: the cubic curve of the fraction of full load power, from the constant term up
+  PART_LOAD_COEFFICIENTS = [0.0, 0.0, 0.1055, 0.8945].freeze
+
   # define the arguments that the user will input
   def arguments(model)
     args = OpenStudio::Measure::OSArgumentVector.new
@@ -250,10 +253,7 @@ class UpgradeHvacPump < OpenStudio::Measure::ModelMeasure
   # get part-load fraction of full load power curve
   def self.curve_fraction_of_full_load_power(model)
     # Define coefficients for the cubic curve
-    coeff_a = 0.0
-    coeff_b = 0.0
-    coeff_c = 0.1055
-    coeff_d = 0.8945
+    coeff_a, coeff_b, coeff_c, coeff_d = PART_LOAD_COEFFICIENTS
     # Define a cubic curve with example coefficients
     curve = OpenStudio::Model::CurveCubic.new(model)
     curve.setName('Fraction of Full Load Power Curve')
@@ -362,16 +362,14 @@ class UpgradeHvacPump < OpenStudio::Measure::ModelMeasure
     [fraction_chw_hw_oat_reset_enabled, fraction_cw_oat_reset_enabled]
   end
 
-  # Applies the condenser water temperatures to the plant loop based on Appendix G.
+  # The entries of an HVAC creator spec that give a condenser water loop the temperatures of Appendix G, for the loop,
+  # its variable speed cooling towers and its setpoint.
   #
   # hard-coding this because of https://github.com/NREL/openstudio-standards/issues/1915
   # @param plant_loop [OpenStudio::Model::PlantLoop] plant loop
-  # @return [Boolean] returns true if successful, false if not
-  # rubocop:disable Naming/PredicateMethod
-  def plant_loop_apply_prm_baseline_condenser_water_temperatures(runner, plant_loop)
-    sizing_plant = plant_loop.sizingPlant
-    loop_type = sizing_plant.loopType
-    return true unless loop_type == 'Condenser'
+  # @return [Array(Hash, Hash), nil] a plant_loop_info and a retrofit_info entry, or nil for another kind of loop
+  def condenser_water_reset(runner, plant_loop)
+    return nil unless plant_loop.sizingPlant.loopType == 'Condenser'
 
     # Much of the thought in this section came from @jmarrec
 
@@ -457,10 +455,6 @@ class UpgradeHvacPump < OpenStudio::Measure::ModelMeasure
             leaving_cw_t_f.round(1)
           } F.")
 
-    # Set the CW sizing parameters
-    sizing_plant.setDesignLoopExitTemperature(leaving_cw_t_c)
-    sizing_plant.setLoopDesignTemperatureDifference(range_k)
-
     # Set Cooling Tower sizing parameters.
     # Only the variable speed cooling tower in E+ allows you to set the design temperatures.
     #
@@ -472,23 +466,23 @@ class UpgradeHvacPump < OpenStudio::Measure::ModelMeasure
     # 95F OATdb
     # 78F OATwb
     # range = loop design delta-T aka range (specified above)
-    plant_loop.supplyComponents.each do |sc|
-      next unless sc.to_CoolingTowerVariableSpeed.is_initialized
-
-      ct = sc.to_CoolingTowerVariableSpeed.get
-      # E+ has a minimum limit of 68F (20C) for this field.
-      # Check against limit before attempting to set value.
-      eplus_design_oat_wb_c_lim = 20
-      if design_oat_wb_c < eplus_design_oat_wb_c_lim
-        runner.registerInfo("For #{plant_loop.name}, a design OATwb of 68F will be used for " \
-                            'sizing the cooling towers because the actual design value is ' \
-                            'below the limit EnergyPlus accepts for this input.')
-        design_oat_wb_c = eplus_design_oat_wb_c_lim
-      end
-      ct.setDesignInletAirWetBulbTemperature(design_oat_wb_c)
-      ct.setDesignApproachTemperature(approach_k)
-      ct.setDesignRangeTemperature(range_k)
+    #
+    # E+ has a minimum limit of 68F (20C) for the design wet bulb temperature.
+    eplus_design_oat_wb_c_lim = 20
+    if design_oat_wb_c < eplus_design_oat_wb_c_lim &&
+       plant_loop.supplyComponents.any? { |sc| sc.to_CoolingTowerVariableSpeed.is_initialized }
+      runner.registerInfo("For #{plant_loop.name}, a design OATwb of 68F will be used for " \
+                          'sizing the cooling towers because the actual design value is ' \
+                          'below the limit EnergyPlus accepts for this input.')
     end
+    tower_operation = {
+      operation: 'change', optional: true,
+      select: { what: 'component', type: 'CoolingTowerVariableSpeed', side: 'supply',
+                of: { what: 'plant_loop', name: plant_loop.name.get } },
+      set: { obj_type: 'CoolingTowerVariableSpeed',
+             design_wet_bulb_temp_c: [design_oat_wb_c, eplus_design_oat_wb_c_lim].max,
+             design_approach_temp_k: approach_k, design_range_temp_k: range_k }
+    }
 
     # Set the min and max CW temps
     # Typical design of min temp is really around 40F
@@ -497,8 +491,6 @@ class UpgradeHvacPump < OpenStudio::Measure::ModelMeasure
     max_temp_f = 200
     min_temp_c = OpenStudio.convert(min_temp_f, 'F', 'C').get
     max_temp_c = OpenStudio.convert(max_temp_f, 'F', 'C').get
-    plant_loop.setMinimumLoopTemperature(min_temp_c)
-    plant_loop.setMaximumLoopTemperature(max_temp_c)
 
     # Cooling Tower operational controls
     # G3.1.3.11 - Tower shall be controlled to maintain a 70F LCnWT where weather permits,
@@ -506,21 +498,6 @@ class UpgradeHvacPump < OpenStudio::Measure::ModelMeasure
     float_down_to_f = 70
     float_down_to_c = OpenStudio.convert(float_down_to_f, 'F', 'C').get
 
-    cw_t_stpt_manager = nil
-    plant_loop.supplyOutletNode.setpointManagers.each do |spm|
-      if spm.to_SetpointManagerFollowOutdoorAirTemperature.is_initialized &&
-         spm.name.get.include?('Setpoint Manager Follow OATwb')
-        cw_t_stpt_manager = spm.to_SetpointManagerFollowOutdoorAirTemperature.get
-      end
-    end
-    if cw_t_stpt_manager.nil?
-      cw_t_stpt_manager = OpenStudio::Model::SetpointManagerFollowOutdoorAirTemperature.new(plant_loop.model)
-      cw_t_stpt_manager.addToNode(plant_loop.supplyOutletNode)
-    end
-    cw_t_stpt_manager.setName("#{plant_loop.name} Setpoint Manager Follow OATwb with #{
-      approach_r.round(1)
-    }F Approach")
-    cw_t_stpt_manager.setReferenceTemperatureType('OutdoorAirWetBulb')
     # At low design OATwb, it is possible to calculate
     # a maximum temperature below the minimum.  In this case,
     # make the maximum and minimum the same.
@@ -530,14 +507,19 @@ class UpgradeHvacPump < OpenStudio::Measure::ModelMeasure
       } F is below the minimum of #{
           float_down_to_f.round(1)
         } F.  The maximum will be set to the same value as the minimum.")
-      leaving_cw_t_c = float_down_to_c
     end
-    cw_t_stpt_manager.setMaximumSetpointTemperature(leaving_cw_t_c)
-    cw_t_stpt_manager.setMinimumSetpointTemperature(float_down_to_c)
-    cw_t_stpt_manager.setOffsetTemperatureDifference(approach_k)
-    true
+
+    loop_entry = {
+      name: plant_loop.name.get, existing: true,
+      design_info: { supply_temp_c: leaving_cw_t_c, temp_delta_k: range_k },
+      min_loop_temp_c: min_temp_c, max_loop_temp_c: max_temp_c,
+      controls: [{ spm_type: 'FollowOutdoorAir',
+                   name: "#{plant_loop.name} Setpoint Manager Follow OATwb with #{approach_r.round(1)}F Approach",
+                   ref_temp: 'OutdoorAirWetBulb', offset_temp_k: approach_k,
+                   min_setpt_c: float_down_to_c, max_setpt_c: [leaving_cw_t_c, float_down_to_c].max }]
+    }
+    [loop_entry, tower_operation]
   end
-  # rubocop:enable Naming/PredicateMethod
 
   # Determine the performance rating method specified
   # design condenser water temperature, approach, and range
@@ -584,6 +566,161 @@ class UpgradeHvacPump < OpenStudio::Measure::ModelMeasure
     range_k = OpenStudio.convert(range_r, 'R', 'K').get
 
     [leaving_cw_t_c, approach_k, range_k]
+  end
+
+  # The entry of an HVAC creator spec that resets the supply temperature of a chilled or hot water loop with the outdoor
+  # air temperature: chilled water from the design temperature at 80 F outdoor air to 10 F more at 60 F, hot water from
+  # the design temperature at 20 F to 30 F less at 50 F.
+  #
+  # TODO: the loop type of a loop of water source heat pumps, of a ground heat exchanger and of the booster heater for
+  # service water is 'Heating' too. They are reset as if they were hot water loops.
+  #
+  # @param plant_loop [OpenStudio::Model::PlantLoop] plant loop
+  # @return [Hash, nil] a plant_loop_info entry, or nil for a loop that is not reset or has a reset
+  def supply_water_reset(plant_loop)
+    spms = plant_loop.supplyOutletNode.setpointManagers
+    return nil if spms.any? { |spm| spm.to_SetpointManagerOutdoorAirReset.is_initialized }
+
+    design_temp_f = OpenStudio.convert(plant_loop.sizingPlant.designLoopExitTemperature, 'C', 'F').get
+    reset = case plant_loop.sizingPlant.loopType
+            when 'Heating'
+              { name: "#{plant_loop.name} HW Temp Reset",
+                setpoint_at_oat_low_f: design_temp_f, oat_low_f: 20.0,
+                setpoint_at_oat_high_f: design_temp_f - 30.0, oat_high_f: 50.0 }
+            when 'Cooling'
+              { name: "#{plant_loop.name} CHW Temp Reset",
+                setpoint_at_oat_low_f: design_temp_f + 10.0, oat_low_f: 60.0,
+                setpoint_at_oat_high_f: design_temp_f, oat_high_f: 80.0 }
+            else return nil
+            end
+    { name: plant_loop.name.get, existing: true, controls: [{ spm_type: 'OutdoorAirReset', **reset }] }
+  end
+
+  # The operation of an HVAC creator spec that puts a high efficiency variable speed pump in the place of a pump, with
+  # the flow and the head of the old one. The motor power and efficiency are given only where they are better than those
+  # of the old one.
+  #
+  # TODO: a power or efficiency that is left out does not stay that of the old pump, which is gone: the power is
+  # autosized, and the efficiency is OpenStudio's default of 90%.
+  #
+  # @param old_pump [OpenStudio::Model::StraightComponent] a constant or variable speed pump
+  # @param taken [Array<String>] the names in use, to which this adds the one of the new pump
+  # @return [Hash] a retrofit_info entry
+  # @raise [ArgumentError] for a pump that has no sizes
+  def pump_operation(runner, old_pump, taken, debug_verbose)
+    if debug_verbose
+      runner.registerInfo("### replacing pump: #{old_pump.name}")
+    end
+
+    # key parameters of the old pump
+    original_name = old_pump.name.get
+    if old_pump.ratedFlowRate.empty? || old_pump.ratedPowerConsumption.empty?
+      raise ArgumentError, "pump '#{original_name}' has no rated flow rate or no rated power. This measure needs a model with hard sized pumps."
+    end
+
+    pump_flow_rate_m_3_per_s = old_pump.ratedFlowRate.get
+    pump_head_pa = old_pump.ratedPumpHead
+    pump_name = upgrade_name = "#{original_name.gsub('constant', 'variable').gsub('Constant', 'Variable')}_upgrade"
+    # numbered as OpenStudio does it, if two pumps would have the same name
+    number = 0
+    pump_name = "#{upgrade_name} #{number += 1}" while taken.include?(pump_name)
+    taken << pump_name
+    pump_power_w = old_pump.ratedPowerConsumption.get
+    pump_motor_eff = old_pump.motorEfficiency
+
+    if debug_verbose
+      runner.registerInfo("--- existing spec: pump_flow_rate_m_3_per_s = #{
+        pump_flow_rate_m_3_per_s
+      } m3/s")
+      runner.registerInfo("--- existing spec: pump_head_pa = #{pump_head_pa} Pa")
+      runner.registerInfo("--- existing spec: pump_power_w = #{pump_power_w} W")
+      runner.registerInfo("--- existing spec: supply_inlet_node = #{old_pump.inletModelObject.get.name}")
+      runner.registerInfo("--- existing spec: supply_outlet_node = #{old_pump.outletModelObject.get.name}")
+    end
+
+    # TODO: once ComStock baseline gets updated with higher min flow fraction than zero,
+    # make relevant updates for the minimum flow fraction of variable speed pumps
+    new_pump = { obj_type: 'PumpVariableSpeed', name: pump_name,
+                 pump_flow_m3s: pump_flow_rate_m_3_per_s, pump_head_pa: pump_head_pa,
+                 plr_coeffs: PART_LOAD_COEFFICIENTS }
+
+    # Motor power
+    pump_power_new_w = UpgradeHvacPump.compute_design_motor_power(pump_flow_rate_m_3_per_s,
+                                                                  pump_head_pa)
+    if pump_power_new_w > pump_power_w
+      runner.registerInfo("--- new pump power (#{
+        pump_power_new_w
+      }) is worse than existing pump power (#{
+          pump_power_w
+        }). skipping power update.")
+    else
+      new_pump[:pump_power_w] = pump_power_new_w
+    end
+    if debug_verbose
+      runner.registerInfo("--- pump design power | old: #{pump_power_w.round(2)} W")
+      runner.registerInfo("--- pump design power | new: #{pump_power_new_w.round(2)} W")
+    end
+
+    # Motor efficiency
+    pump_motor_eff_new_pcnt = UpgradeHvacPump.estimate_motor_efficiency_pcnt(pump_power_new_w)
+    pump_motor_eff_new = pump_motor_eff_new_pcnt / 100.0
+    if pump_motor_eff > pump_motor_eff_new
+      runner.registerInfo("--- new pump efficiency (#{
+        pump_motor_eff_new
+      }) is worse than existing pump efficiency (#{
+          pump_motor_eff
+        }). skipping efficiency update.")
+    else
+      new_pump[:motor_efficiency] = pump_motor_eff_new
+    end
+    if debug_verbose
+      runner.registerInfo("--- pump motor efficiency | old: #{pump_motor_eff.round(2)}")
+      runner.registerInfo("--- pump motor efficiency | new: #{pump_motor_eff_new.round(2)}")
+      runner.registerInfo("--- replaced pump '#{original_name}' with new pump '#{pump_name}'.")
+    end
+
+    old_type = old_pump.to_PumpVariableSpeed.is_initialized ? 'PumpVariableSpeed' : 'PumpConstantSpeed'
+    { operation: 'replace', select: { what: 'component', type: old_type, name: original_name }, with: new_pump }
+  end
+
+  # The entries of an HVAC creator spec for the arguments that reset the temperatures of the water loops.
+  #
+  # @return [Array(Array<Hash>, Array<Hash>)] plant_loop_info and retrofit_info entries
+  def control_entries(model, runner, chw_hw_oat_reset, cw_oat_reset, debug_verbose)
+    plant_loops = model.getPlantLoops.reject do |plant_loop|
+      plant_loop.name.get.downcase.include?('service water loop')
+    end
+    supply_water = []
+    condenser_water = []
+
+    # Enable supply water temperature reset for chilled/hot water loops
+    if chw_hw_oat_reset
+      if debug_verbose
+        runner.registerInfo('### enabling CHW/HW supply water temperature reset')
+      end
+      plant_loops.each do |plant_loop|
+        if debug_verbose
+          runner.registerInfo("--- updating plant loop for CHW/HW reset: '#{plant_loop.name}'")
+        end
+        supply_water << supply_water_reset(plant_loop)
+      end
+    end
+
+    # Apply condenser water temperature reset based on Appendix G
+    if cw_oat_reset
+      if debug_verbose
+        runner.registerInfo('### applying condenser water temperature reset (CW)')
+      end
+      plant_loops.each do |plant_loop|
+        if debug_verbose
+          runner.registerInfo("--- updating plant loop for CW reset: '#{plant_loop.name}'")
+        end
+        condenser_water << condenser_water_reset(runner, plant_loop)
+      end
+    end
+    condenser_water.compact!
+
+    [supply_water.compact + condenser_water.map(&:first), condenser_water.map(&:last)]
   end
 
   # define what happens when the measure is run
@@ -697,111 +834,39 @@ class UpgradeHvacPump < OpenStudio::Measure::ModelMeasure
     runner.registerInitialCondition(msg_initial)
 
     # ------------------------------------------------
-    # pump upgrades
+    # pump and control upgrades
     # ------------------------------------------------
-    applicability_power = false
-    applicability_eff = false
-    applicable_pumps.each do |old_pump|
-      if debug_verbose
-        runner.registerInfo("### replacing pump: #{old_pump.name}")
+    begin
+      taken_names = model.getHVACComponents.map { |component| component.name.get }
+      pump_operations = applicable_pumps.map do |old_pump|
+        pump_operation(runner, old_pump, taken_names, debug_verbose)
+      end
+      applicability_power = pump_operations.any? { |operation| operation[:with].key?(:pump_power_w) }
+      applicability_eff = pump_operations.any? { |operation| operation[:with].key?(:motor_efficiency) }
+
+      loop_entries = []
+      tower_operations = []
+      if applicability_power || applicability_eff
+        loop_entries, tower_operations = control_entries(model, runner, chw_hw_oat_reset,
+                                                         cw_oat_reset, debug_verbose)
       end
 
-      # Clone key parameters from the old pump
-      pump_flow_rate_m_3_per_s = old_pump.ratedFlowRate.get
-      pump_head_pa = old_pump.ratedPumpHead
-      original_name = old_pump.name.get
-      pump_name = "#{original_name.gsub('constant', 'variable').gsub('Constant',
-                                                                     'Variable')}_upgrade"
-      pump_power_w = old_pump.ratedPowerConsumption.get
-      pump_motor_eff = old_pump.motorEfficiency
+      # What the measure changes of the systems in the model. See OpenstudioStandards::HVAC.apply_hvac, and
+      # docs/HVACCreator.md of comstock-typical, for what a spec can hold.
+      spec = { plant_loop_info: loop_entries, retrofit_info: pump_operations + tower_operations }
 
-      if debug_verbose
-        runner.registerInfo("--- existing spec: pump_flow_rate_m_3_per_s = #{
-          pump_flow_rate_m_3_per_s
-        } m3/s")
-        runner.registerInfo("--- existing spec: pump_head_pa = #{pump_head_pa} Pa")
-        runner.registerInfo("--- existing spec: pump_power_w = #{pump_power_w} W")
-      end
-
-      # Remove the old pump from the loop
-      supply_inlet_node = old_pump.inletModelObject.get.to_Node.get
-      supply_outlet_node = old_pump.outletModelObject.get.to_Node.get
-      old_pump.remove
-
-      if debug_verbose
-        runner.registerInfo("--- existing spec: supply_inlet_node = #{supply_inlet_node.name}")
-        runner.registerInfo("--- existing spec: supply_outlet_node = #{supply_outlet_node.name}")
-      end
-
-      # Create the new pump (choose type based on old pump)
-      new_pump = OpenStudio::Model::PumpVariableSpeed.new(model)
-      new_pump.setName(pump_name)
-      new_pump.setRatedFlowRate(pump_flow_rate_m_3_per_s)
-      new_pump.setRatedPumpHead(pump_head_pa)
-
-      # Apply motor power
-      pump_power_new_w = UpgradeHvacPump.compute_design_motor_power(pump_flow_rate_m_3_per_s,
-                                                                    pump_head_pa)
-      if pump_power_new_w > pump_power_w
-        runner.registerInfo("--- new pump power (#{
-          pump_power_new_w
-        }) is worse than existing pump power (#{
-            pump_power_w
-          }). skipping power update.")
-      else
-        applicability_power = true
-        new_pump.setRatedPowerConsumption(pump_power_new_w)
-      end
-      if debug_verbose
-        runner.registerInfo("--- pump design power | old: #{pump_power_w.round(2)} W")
-        runner.registerInfo("--- pump design power | new: #{pump_power_new_w.round(2)} W")
-      end
-
-      # Apply motor efficiency
-      pump_motor_eff_new_pcnt = UpgradeHvacPump.estimate_motor_efficiency_pcnt(pump_power_new_w)
-      pump_motor_eff_new = pump_motor_eff_new_pcnt / 100.0
-      if pump_motor_eff > pump_motor_eff_new
-        runner.registerInfo("--- new pump efficiency (#{
-          pump_motor_eff_new
-        }) is worse than existing pump efficiency (#{
-            pump_motor_eff
-          }). skipping efficiency update.")
-      else
-        applicability_eff = true
-        new_pump.setMotorEfficiency(pump_motor_eff_new)
-      end
-      if debug_verbose
-        runner.registerInfo("--- pump motor efficiency | old: #{pump_motor_eff.round(2)}")
-        runner.registerInfo("--- pump motor efficiency | new: #{pump_motor_eff_new.round(2)}")
-      end
-
-      # Apply part-load performance for variable speed pump
-      _, coeff_a, coeff_b, coeff_c, coeff_d = UpgradeHvacPump.curve_fraction_of_full_load_power(
-        model
-      )
-      new_pump.setCoefficient1ofthePartLoadPerformanceCurve(coeff_a)
-      new_pump.setCoefficient2ofthePartLoadPerformanceCurve(coeff_b)
-      new_pump.setCoefficient3ofthePartLoadPerformanceCurve(coeff_c)
-      new_pump.setCoefficient4ofthePartLoadPerformanceCurve(coeff_d)
-
-      # TODO: once ComStock baseline gets updated with higher min flow fraction than zero,
-      # make relevant updates for variable speed pumps via setDesignMinimumFlowRateFraction
-
-      # Add new pump back to original node
-      new_pump.addToNode(supply_inlet_node)
-
-      if debug_verbose
-        runner.registerInfo("--- replaced pump '#{
-          old_pump.name
-        }' with new pump '#{
-            new_pump.name
-          }'.")
-      end
+      # strict, so that a part of the spec that would have no effect is an error too. No trial build in a copy of the
+      # model: a measure that fails stops the workflow, so the model need not be kept as it was
+      OpenstudioStandards::HVAC.apply_hvac(model, spec, strict: true, trial: false)
+    rescue ArgumentError => e
+      runner.registerError("Could not upgrade the pumps: #{e.message}")
+      return false
     end
 
     # ------------------------------------------------
     # applicability 2nd check
     # ------------------------------------------------
+    # TODO: the pumps have been replaced also when the measure reports here that it does not apply
     if applicability_eff == false && applicability_power == false
       runner.registerAsNotApplicable(
         'existing pumps are all performing better than this measure ' \
@@ -809,41 +874,6 @@ class UpgradeHvacPump < OpenStudio::Measure::ModelMeasure
         "applicability_power = #{applicability_power}"
       )
       return true
-    end
-
-    # ------------------------------------------------
-    # control upgrades
-    # ------------------------------------------------
-    # Enable supply water temperature reset for chilled/hot water loops
-    if chw_hw_oat_reset
-      if debug_verbose
-        runner.registerInfo('### enabling CHW/HW supply water temperature reset')
-      end
-
-      model.getPlantLoops.each do |plant_loop|
-        unless plant_loop.name.get.downcase.include?('service water loop')
-          if debug_verbose
-            runner.registerInfo("--- updating plant loop for CHW/HW reset: '#{plant_loop.name}'")
-          end
-          std.plant_loop_enable_supply_water_temperature_reset(plant_loop)
-        end
-      end
-    end
-
-    # Apply condenser water temperature reset based on Appendix G
-    if cw_oat_reset
-      if debug_verbose
-        runner.registerInfo('### applying condenser water temperature reset (CW)')
-      end
-
-      model.getPlantLoops.each do |plant_loop|
-        unless plant_loop.name.get.downcase.include?('service water loop')
-          if debug_verbose
-            runner.registerInfo("--- updating plant loop for CW reset: '#{plant_loop.name}'")
-          end
-          plant_loop_apply_prm_baseline_condenser_water_temperatures(runner, plant_loop)
-        end
-      end
     end
 
     # ------------------------------------------------
