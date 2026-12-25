@@ -3,8 +3,8 @@
   <schema_version>3.1</schema_version>
   <name>upgrade_hvac_enable_ideal_air_loads</name>
   <uid>f70d4a3d-8b93-4fef-b679-858fe1e05acc</uid>
-  <version_id>c42cfd24-63c6-4528-86bc-51b4234107d0</version_id>
-  <version_modified>2025-07-23T23:00:36Z</version_modified>
+  <version_id>3896a85c-4225-435a-a49a-c1ec384fa6c8</version_id>
+  <version_modified>2026-12-25T01:45:34Z</version_modified>
   <xml_checksum>4435983D</xml_checksum>
   <class_name>UpgradeHvacEnableIdealAirLoads</class_name>
   <display_name>Upgrade HVAC Enable Ideal Air Loads</display_name>
@@ -56,13 +56,13 @@
       <filename>measure.rb</filename>
       <filetype>rb</filetype>
       <usage_type>script</usage_type>
-      <checksum>6C104434</checksum>
+      <checksum>DB6D47E2</checksum>
     </file>
     <file>
       <filename>measure_test.rb</filename>
       <filetype>rb</filetype>
       <usage_type>test</usage_type>
-      <checksum>82B1A4FC</checksum>
+      <checksum>C148FC70</checksum>
     </file>
   </files>
 </measure>

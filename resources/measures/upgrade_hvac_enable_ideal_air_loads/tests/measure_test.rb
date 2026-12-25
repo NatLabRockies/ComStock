@@ -501,16 +501,19 @@ class UpgradeEnableIdealAirLoads < Minitest::Test
   # @todo They are found by name. Programs of the systems with other names stay too, without the equipment they control.
   def test_energy_management_programs
     model = load_model(model_input_path('Baseboard_electric_heat_3B.osm'))
+    # a loop the measure removes. The sensors are of its outlet, so that the programs that stay are of equipment that is gone
+    loop = OpenStudio::Model::PlantLoop.new(model)
     kinds = %w[Ground_HX_1 Core_VAV_Night Unit_Damper]
     kinds.each do |name|
-      sensor = OpenStudio::Model::EnergyManagementSystemSensor.new(model, 'Site Outdoor Air Drybulb Temperature')
+      sensor = OpenStudio::Model::EnergyManagementSystemSensor.new(model, 'System Node Temperature')
+      sensor.setKeyName(loop.supplyOutletNode.handle.to_s)
       sensor.setName("#{name}_Sensor")
       schedule = constant_schedule(model, 1.0)
       actuator = OpenStudio::Model::EnergyManagementSystemActuator.new(schedule, 'Schedule:Year', 'Schedule Value')
       actuator.setName("#{name}_Actuator")
       program = OpenStudio::Model::EnergyManagementSystemProgram.new(model)
       program.setName("#{name}_Program")
-      program.addLine("SET #{actuator.handle} = #{sensor.handle}")
+      program.addLine("SET #{actuator.nameString} = #{sensor.nameString}")
       manager = OpenStudio::Model::EnergyManagementSystemProgramCallingManager.new(model)
       manager.setName("#{name}_Manager")
       manager.addProgram(program)
@@ -520,6 +523,7 @@ class UpgradeEnableIdealAirLoads < Minitest::Test
     names = -> { model.objects.select { |object| object.iddObject.name.start_with?('OS:EnergyManagementSystem') }.map(&:nameString).sort }
     assert_equal(15, names.call.size)
     assert_equal('Success', apply(model).value.valueName)
+    assert_empty(model.getPlantLoops.select { |found| found.handle == loop.handle })
     assert_equal(%w[Unit_Damper_Actuator Unit_Damper_Manager Unit_Damper_Program Unit_Damper_Sensor Unit_Damper_Variable], names.call)
   end
 
@@ -533,5 +537,22 @@ class UpgradeEnableIdealAirLoads < Minitest::Test
     assert(@returned)
     assert_empty(model.getZoneHVACIdealLoadsAirSystems)
     assert_empty(model.getZoneHVACBaseboardConvectiveElectrics)
+  end
+
+  # Has the HVAC creator refuse whatever spec it is given
+  def with_failing_creator
+    original = OpenstudioStandards::HVAC.method(:apply_hvac)
+    OpenstudioStandards::HVAC.define_singleton_method(:apply_hvac) { |*_args, **_options| raise ArgumentError, 'the reason' }
+    yield
+  ensure
+    OpenstudioStandards::HVAC.define_singleton_method(:apply_hvac, original)
+  end
+
+  def test_failed_build_is_an_error
+    model = load_model(model_input_path('Baseboard_electric_heat_3B.osm'))
+    result = with_failing_creator { apply(model) }
+    assert_equal('Fail', result.value.valueName)
+    refute(@returned)
+    assert_equal(['Failure in creating ideal loads objects: the reason'], result.stepErrors.to_a)
   end
 end
