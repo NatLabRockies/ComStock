@@ -403,6 +403,80 @@ class HVACHydronicGSHP < OpenStudio::Measure::ModelMeasure
                    'Cond Loop Supply Temp Schedule Low' => 6.0, 'Cond Loop Supply Temp Schedule High' => 35.0 } } # deg C, 43F and 95F
   end
 
+  # The borefield that GHEDesigner designed, in the place of the temperature source that stood in for it in the annual run.
+  # The fluid of the ground loop stays as it is.
+  #
+  # @param temperature_source_name [String] the PlantComponentTemperatureSource on the ground loop
+  # @param name [String] name for the ground heat exchanger
+  # @param ghe_sys [Hash] the 'ghe_system' part of GHEDesigner's SimulationSummary.json
+  # @param g_functions [CSV::Table] GHEDesigner's Gfunction.csv
+  # @param pipe_thermal_conductivity_w_per_m_k [Float] from the input of GHEDesigner, whose summary does not have it
+  # @return [Hash] the spec
+  def borefield_spec(temperature_source_name, name, ghe_sys, g_functions, pipe_thermal_conductivity_w_per_m_k)
+    # Check unit strings for all numeric values in case GHEDesigner changes units
+    number_of_boreholes = ghe_sys['number_of_boreholes']
+
+    throw 'Unexpected units' unless ghe_sys['fluid_mass_flow_rate_per_borehole']['units'] == 'kg/s'
+    fluid_mass_flow_rate_per_borehole_kg_per_s = ghe_sys['fluid_mass_flow_rate_per_borehole']['value']
+
+    throw 'Unexpected units' unless ghe_sys['fluid_density']['units'] == 'kg/m3'
+    fluid_density_kg_per_m3 = ghe_sys['fluid_density']['value']
+    fluid_vol_flow_rate_per_borehole_m3_per_s = fluid_mass_flow_rate_per_borehole_kg_per_s / fluid_density_kg_per_m3
+    fluid_vol_flow_rate_sum_all_boreholes_m3_per_s = fluid_vol_flow_rate_per_borehole_m3_per_s * number_of_boreholes
+
+    throw 'Unexpected units' unless ghe_sys['active_borehole_length']['units'] == 'm'
+    active_borehole_length_m = ghe_sys['active_borehole_length']['value']
+
+    throw 'Unexpected units' unless ghe_sys['soil_thermal_conductivity']['units'] == 'W/m-K'
+    soil_thermal_conductivity_w_per_m_k = ghe_sys['soil_thermal_conductivity']['value']
+
+    throw 'Unexpected units' unless ghe_sys['soil_volumetric_heat_capacity']['units'] == 'kJ/m3-K'
+    soil_volumetric_heat_capacity_kj_per_m3_k = ghe_sys['soil_volumetric_heat_capacity']['value']
+    soil_volumetric_heat_capacity_j_per_m3_k = OpenStudio.convert(soil_volumetric_heat_capacity_kj_per_m3_k,
+                                                                  'kJ/m^3*K', 'J/m^3*K').get
+
+    throw 'Unexpected units' unless ghe_sys['soil_undisturbed_ground_temp']['units'] == 'C'
+    soil_undisturbed_ground_temp_c = ghe_sys['soil_undisturbed_ground_temp']['value']
+
+    # TODO: remove W/mK once https://github.com/BETSRG/GHEDesigner/issues/76 is fixed
+    throw 'Unexpected units' unless ['W/mK', 'W/m-K'].include?(ghe_sys['grout_thermal_conductivity']['units'])
+    grout_thermal_conductivity_w_per_m_k = ghe_sys['grout_thermal_conductivity']['value']
+
+    throw 'Unexpected units' unless ghe_sys['pipe_geometry']['pipe_outer_diameter']['units'] == 'm'
+    pipe_outer_diameter_m = ghe_sys['pipe_geometry']['pipe_outer_diameter']['value']
+    throw 'Unexpected units' unless ghe_sys['pipe_geometry']['pipe_inner_diameter']['units'] == 'm'
+    pipe_inner_diameter_m = ghe_sys['pipe_geometry']['pipe_inner_diameter']['value']
+    pipe_thickness_m = (pipe_outer_diameter_m - pipe_inner_diameter_m) / 2.0
+
+    throw 'Unexpected units' unless ghe_sys['shank_spacing']['units'] == 'm'
+    u_tube_shank_spacing_m = ghe_sys['shank_spacing']['value']
+
+    {
+      retrofit_info: [{
+        operation: 'replace',
+        select: { what: 'component', name: temperature_source_name },
+        with: {
+          obj_type: 'GroundHeatExchangerVertical',
+          name: name,
+          design_flow_m3s: fluid_vol_flow_rate_sum_all_boreholes_m3_per_s, # total for borefield
+          num_boreholes: number_of_boreholes,
+          borehole_length_m: active_borehole_length_m, # Depth of 1 borehole ##AA confirm this is correct
+          ground_conductivity_w_per_mk: soil_thermal_conductivity_w_per_m_k,
+          ground_heat_capacity_j_per_m3k: soil_volumetric_heat_capacity_j_per_m3_k,
+          ground_temp_c: soil_undisturbed_ground_temp_c,
+          grout_conductivity_w_per_mk: grout_thermal_conductivity_w_per_m_k,
+          pipe_conductivity_w_per_mk: pipe_thermal_conductivity_w_per_m_k,
+          pipe_outer_diameter_m: pipe_outer_diameter_m,
+          pipe_thickness_m: pipe_thickness_m,
+          u_tube_distance_m: u_tube_shank_spacing_m,
+          # ratio of borehole radius to active length
+          g_function_reference_ratio: ghe_sys['borehole_diameter']['value'] / 2 / ghe_sys['active_borehole_length']['value'],
+          g_functions: g_functions.map { |r| [r['ln(t/ts)'].to_f, r[1].to_f] }
+        }
+      }]
+    }
+  end
+
   # The loop between the heat pumps and the hot or chilled water loop, which keeps their flows apart. It would not
   # actually exist, so its pump has a nominal head.
   def intermediate_loop_spec(mode, supply_temp_c, setpoint_schedule, heat_pumps)
@@ -784,6 +858,7 @@ class HVACHydronicGSHP < OpenStudio::Measure::ModelMeasure
     autosize_hc = runner.getBoolArgumentValue('autosize_hc', user_arguments)
     hp_des_cap_htg = runner.getDoubleArgumentValue('hp_des_cap_htg', user_arguments)
     hp_des_cap_clg = runner.getDoubleArgumentValue('hp_des_cap_clg', user_arguments)
+    # TODO: the measure does not use this one, the heat pumps have the COP of their performance data
     runner.getDoubleArgumentValue('cop', user_arguments)
     walls = runner.getBoolArgumentValue('walls', user_arguments)
     roof = runner.getBoolArgumentValue('roof', user_arguments)
@@ -895,6 +970,7 @@ class HVACHydronicGSHP < OpenStudio::Measure::ModelMeasure
           end
         end
       # Screen out PSZ with hot water heating not modeled as unitary
+      # TODO: this finds single speed coils only, 'A' || 'B' is 'A', and does not look at what heats
       elsif (air_loop_hvac.thermalZones.length == 1) && !vav_terminals?(air_loop_hvac) # identify single zone systems with no VAV terminals
         if supply_comp.map do |x|
           x.iddObjectType.valueName.to_s
@@ -903,6 +979,7 @@ class HVACHydronicGSHP < OpenStudio::Measure::ModelMeasure
           return true
         end
       # Screen out packaged VAV with hot water heating and hot water reheat
+      # TODO: this finds two speed coils only, 'A' || 'B' is 'A'
       elsif vav_terminals?(air_loop_hvac)
         if supply_comp.map do |x|
           x.iddObjectType.valueName.to_s
@@ -1104,6 +1181,7 @@ class HVACHydronicGSHP < OpenStudio::Measure::ModelMeasure
     end
 
 
+    # TODO: without the series (ground_loads is nil then) this is a crash, not an error message
     # Calculate maximum load on ground loop
     ground_loads_abs = ground_loads.map(&:abs)
     max_ground_loop_load = ground_loads_abs.max
@@ -1176,6 +1254,7 @@ class HVACHydronicGSHP < OpenStudio::Measure::ModelMeasure
         # runner.registerError("stdout: #{stdout_str}")
         # runner.registerError("stderr: #{stderr_str}")
         # return false
+        # TODO: the model has the heat pumps by now, and a temperature source in place of a borefield, so this should be an error
         runner.registerAsNotApplicable("Error running ghedesigner: #{command}. Measure will be logged as not applicable.")
         return true
       end
@@ -1194,77 +1273,18 @@ class HVACHydronicGSHP < OpenStudio::Measure::ModelMeasure
     pipe_thermal_conductivity_w_per_m_k = borefield_defaults['pipe']['conductivity']
 
     # Read GHEDesigner simulation summary file
-    # Check unit strings for all numeric values in case GHEDesigner changes units
     sim_summary = JSON.parse(File.read("#{ghedesigner_run_dir}/SimulationSummary.json"))
     ghe_sys = sim_summary['ghe_system']
 
     number_of_boreholes = ghe_sys['number_of_boreholes']
     runner.registerInfo("Number of boreholes = #{number_of_boreholes}")
 
-    throw 'Unexpected units' unless ghe_sys['fluid_mass_flow_rate_per_borehole']['units'] == 'kg/s'
-    fluid_mass_flow_rate_per_borehole_kg_per_s = ghe_sys['fluid_mass_flow_rate_per_borehole']['value']
-
-    throw 'Unexpected units' unless ghe_sys['fluid_density']['units'] == 'kg/m3'
-    fluid_density_kg_per_m3 = ghe_sys['fluid_density']['value']
-    fluid_vol_flow_rate_per_borehole_m3_per_s = fluid_mass_flow_rate_per_borehole_kg_per_s / fluid_density_kg_per_m3
-    fluid_vol_flow_rate_sum_all_boreholes_m3_per_s = fluid_vol_flow_rate_per_borehole_m3_per_s * number_of_boreholes
-
-    throw 'Unexpected units' unless ghe_sys['active_borehole_length']['units'] == 'm'
-    active_borehole_length_m = ghe_sys['active_borehole_length']['value']
-
-    throw 'Unexpected units' unless ghe_sys['soil_thermal_conductivity']['units'] == 'W/m-K'
-    soil_thermal_conductivity_w_per_m_k = ghe_sys['soil_thermal_conductivity']['value']
-
-    throw 'Unexpected units' unless ghe_sys['soil_volumetric_heat_capacity']['units'] == 'kJ/m3-K'
-    soil_volumetric_heat_capacity_kj_per_m3_k = ghe_sys['soil_volumetric_heat_capacity']['value']
-    soil_volumetric_heat_capacity_j_per_m3_k = OpenStudio.convert(soil_volumetric_heat_capacity_kj_per_m3_k,
-                                                                  'kJ/m^3*K', 'J/m^3*K').get
-
-    throw 'Unexpected units' unless ghe_sys['soil_undisturbed_ground_temp']['units'] == 'C'
-    soil_undisturbed_ground_temp_c = ghe_sys['soil_undisturbed_ground_temp']['value']
-
-    # TODO: remove W/mK once https://github.com/BETSRG/GHEDesigner/issues/76 is fixed
-    throw 'Unexpected units' unless ['W/mK', 'W/m-K'].include?(ghe_sys['grout_thermal_conductivity']['units'])
-    grout_thermal_conductivity_w_per_m_k = ghe_sys['grout_thermal_conductivity']['value']
-
-    throw 'Unexpected units' unless ghe_sys['pipe_geometry']['pipe_outer_diameter']['units'] == 'm'
-    pipe_outer_diameter_m = ghe_sys['pipe_geometry']['pipe_outer_diameter']['value']
-    throw 'Unexpected units' unless ghe_sys['pipe_geometry']['pipe_inner_diameter']['units'] == 'm'
-    pipe_inner_diameter_m = ghe_sys['pipe_geometry']['pipe_inner_diameter']['value']
-    pipe_thickness_m = (pipe_outer_diameter_m - pipe_inner_diameter_m) / 2.0
-
-    throw 'Unexpected units' unless ghe_sys['shank_spacing']['units'] == 'm'
-    u_tube_shank_spacing_m = ghe_sys['shank_spacing']['value']
-
     gfunc_data = CSV.read("#{ghedesigner_run_dir}/Gfunction.csv", headers: true)
 
     # Replace temperature source with a ground heat exchanger with properties based on GHEDesigner simulation
     ghx_name = default_names('Ground Heat Exchanger Vertical', model.getGroundHeatExchangerVerticals, 1).first
-    borefield_spec = {
-      retrofit_info: [{
-        operation: 'replace',
-        select: { what: 'component', name: GROUND_TEMPERATURE_SOURCE },
-        with: {
-          obj_type: 'GroundHeatExchangerVertical',
-          name: ghx_name,
-          design_flow_m3s: fluid_vol_flow_rate_sum_all_boreholes_m3_per_s, # total for borefield
-          num_boreholes: number_of_boreholes,
-          borehole_length_m: active_borehole_length_m, # Depth of 1 borehole ##AA confirm this is correct
-          ground_conductivity_w_per_mk: soil_thermal_conductivity_w_per_m_k,
-          ground_heat_capacity_j_per_m3k: soil_volumetric_heat_capacity_j_per_m3_k,
-          ground_temp_c: soil_undisturbed_ground_temp_c,
-          grout_conductivity_w_per_mk: grout_thermal_conductivity_w_per_m_k,
-          pipe_conductivity_w_per_mk: pipe_thermal_conductivity_w_per_m_k,
-          pipe_outer_diameter_m: pipe_outer_diameter_m,
-          pipe_thickness_m: pipe_thickness_m,
-          u_tube_distance_m: u_tube_shank_spacing_m,
-          # ratio of borehole radius to active length
-          g_function_reference_ratio: ghe_sys['borehole_diameter']['value'] / 2 / ghe_sys['active_borehole_length']['value'],
-          g_functions: gfunc_data.map { |r| [r['ln(t/ts)'].to_f, r[1].to_f] }
-        }
-      }]
-    }
-    return false unless apply_spec(model, runner, borefield_spec, 'put the ground heat exchanger on the ground loop')
+    spec = borefield_spec(GROUND_TEMPERATURE_SOURCE, ghx_name, ghe_sys, gfunc_data, pipe_thermal_conductivity_w_per_m_k)
+    return false unless apply_spec(model, runner, spec, 'put the ground heat exchanger on the ground loop')
 
     ghx = model.getGroundHeatExchangerVerticalByName(ghx_name).get
     runner.registerInfo("Replaced temporary ground temperature source with vertical ground heat exchanger #{ghx}.")

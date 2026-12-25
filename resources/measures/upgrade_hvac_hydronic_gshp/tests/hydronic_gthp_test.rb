@@ -445,6 +445,7 @@ class HydronicGTHPTest < Minitest::Test
       assert_equal(loop == heating_loop ? 'Heating' : 'Cooling', loop.sizingPlant.loopType)
       assert_in_delta(temperature_c, loop.sizingPlant.designLoopExitTemperature, 0.01)
       assert_in_delta(minimum_c, loop.minimumLoopTemperature, 0.01)
+      assert_in_delta(100.0, loop.maximumLoopTemperature, 0.01)
       assert_setpoint(loop, temperature_c)
       # these loops are not there in the building, so their pumps use next to nothing
       pump = only(loop.supplyComponents(OpenStudio::Model::PumpConstantSpeed.iddObjectType).map { |component| component.to_PumpConstantSpeed.get })
@@ -477,6 +478,7 @@ class HydronicGTHPTest < Minitest::Test
     assert_equal('Continuous', pump.pumpControlType)
     assert_in_delta(0.3 * total_flow, pump.minimumFlowRate, 1e-9)
     assert_part_load_curve(pump)
+    [ground_loop, source_loop].each { |loop| assert_equal([10.0, 100.0], [loop.minimumLoopTemperature, loop.maximumLoopTemperature], loop.nameString) }
     [ground_loop, source_loop].each { |loop| assert_equal(['PropyleneGlycol', 20], [loop.fluidType, loop.glycolConcentration]) }
     assert_borefield(only(model.getGroundHeatExchangerVerticals), borefield)
 
@@ -693,6 +695,11 @@ class HydronicGTHPTest < Minitest::Test
     model = small_vav_model
     chiller = only(model.getChillerElectricEIRs)
     boiler = only(model.getBoilerHotWaters)
+    # sizes for the hotter water, which are not to stay
+    hot_water_pump = only(model.getPumpVariableSpeeds.select { |pump| pump.plantLoop.get.nameString == 'Hot Water Loop' })
+    hot_water_pump.setRatedFlowRate(0.001)
+    hot_water_pump.setRatedPowerConsumption(500.0)
+    plant_loop(model, 'Hot Water Loop').setPlantLoopVolume(1.0)
     # more than two heat pumps of 40 kW for cooling, less than one for heating
     result, = apply_with_stubbed_runs(__method__, model, sizes: [chiller_size(chiller, 100_000.0), boiler_size(boiler, 31_000.0)])
     assert_equal('Success', result.value.valueName)
@@ -718,7 +725,8 @@ class HydronicGTHPTest < Minitest::Test
       assert(coil.isUFactorTimesAreaValueAutosized && coil.isMaximumWaterFlowRateAutosized && coil.isRatedCapacityAutosized, coil.nameString)
     end
     assert(plant_loop(model, 'Hot Water Loop').isMaximumLoopFlowRateAutosized)
-    assert(only(model.getPumpVariableSpeeds.select { |pump| pump.plantLoop.get.nameString == 'Hot Water Loop' }).isRatedFlowRateAutosized)
+    assert(plant_loop(model, 'Hot Water Loop').isPlantLoopVolumeAutocalculated)
+    assert(hot_water_pump.isRatedFlowRateAutosized && hot_water_pump.isRatedPowerConsumptionAutosized)
     terminals = model.getAirTerminalSingleDuctVAVReheats
     refute_empty(terminals)
     terminals.each { |terminal| assert(terminal.isMaximumHotWaterOrSteamFlowRateAutosized && terminal.isMaximumAirFlowRateAutosized, terminal.nameString) }
@@ -790,9 +798,15 @@ class HydronicGTHPTest < Minitest::Test
       assert_includes(only_message(result.stepErrors), message)
       assert_empty(ghedesigner.inputs)
     end
-    result, = apply_with_stubbed_runs(__method__, small_vav_model, ghedesigner_succeeds: false)
+    model = small_vav_model
+    result, = apply_with_stubbed_runs(__method__, model, ghedesigner_succeeds: false)
     assert_equal('NA', result.value.valueName)
     assert(result.stepInfo.any? { |entry| entry.include?('Error running ghedesigner') })
+    # what stands in for the borefield in the annual run is still there, at the middle of the setpoints of the ground loop
+    source = only(model.getPlantComponentTemperatureSources.select { |object| object.nameString.include?('Placeholder') })
+    assert_equal('Ground Loop', source.plantLoop.get.nameString)
+    assert_equal('Constant', source.temperatureSpecificationType)
+    assert_in_delta(18.75, source.sourceTemperature.get, 0.001)
   end
 
   def test_envelope_and_lighting_measures_run_as_asked
@@ -955,6 +969,21 @@ class HydronicGTHPTest < Minitest::Test
     sizes = model.getCoilCoolingDXSingleSpeeds.map { |coil| ['Coil:Cooling:DX:SingleSpeed', coil.nameString, 'Design Size Gross Rated Total Cooling Capacity', 10_000.0, 'W'] }
     apply_with_stubbed_runs(__method__, model, sizes: sizes)
     assert_equal((2 * 9 * 10_000.0 / 40_000.0).ceil, model.getHeatPumpPlantLoopEIRCoolings.size)
+  end
+
+  # The supplemental heat of a unit that changes to chilled water goes without a replacement, so no heat pump is for it
+  def test_supplemental_heat_that_goes_is_not_in_the_heating_capacity
+    model = load_model(model_input_path('Small_Office_psz_gas_3a.osm'))
+    chilled_water_loop = OpenStudio::Model::PlantLoop.new(model)
+    chilled_water_loop.setName('Chilled Water Loop')
+    chilled_water_loop.addSupplyBranchForComponent(OpenStudio::Model::ChillerElectricEIR.new(model))
+    units = model.getAirLoopHVACUnitarySystems.sort_by(&:nameString)
+    units.first.airLoopHVAC.get.setName('Data Center CRAC')
+    units.each { |unit| unit.supplementalHeatingCoil.get.to_CoilHeatingElectric.get.setNominalCapacity(10_000.0) }
+    result, = apply_with_stubbed_runs(__method__, model)
+    assert_equal('Success', result.value.valueName)
+    # the coil of the data center, which stays
+    assert_equal([10_000.0], model.getHeatPumpPlantLoopEIRHeatings.map { |heat_pump| heat_pump.referenceCapacity.get })
   end
 
   # A water cooled chiller goes with its condenser loop and cooling tower, and fan coils are sized again
