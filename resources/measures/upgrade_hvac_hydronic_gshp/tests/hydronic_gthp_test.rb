@@ -890,6 +890,8 @@ class HydronicGTHPTest < Minitest::Test
       assert(terminal.isFanOnFlowFractionAutosized && terminal.isMaximumHotWaterorSteamFlowRateAutosized, terminal.nameString)
       assert(terminal.fan.to_FanConstantVolume.get.isMaximumFlowRateAutosized, terminal.nameString)
     end
+    # nothing of the electric coils is left
+    assert_empty(model.getCoilHeatingElectrics)
     assert_equal((1..9).map { |i| "reheat coil #{i}" }, terminals.map { |terminal| terminal.reheatCoil.nameString }.sort)
     assert_air_loop_autosized(air_loop)
   end
@@ -1076,5 +1078,38 @@ class HydronicGTHPTest < Minitest::Test
     assert_equal('Success', result.value.valueName)
     assert_empty(model.getCoolingTowerSingleSpeeds.to_a + model.getCoolingTowerTwoSpeeds.to_a + model.getCoolingTowerVariableSpeeds.to_a)
     assert(economizer.plantLoop.is_initialized && economizer.secondaryPlantLoop.empty?)
+  end
+
+  # There is no other setpoint to give the hot water loop, so this is an error, and one before the first run
+  def test_keep_setpoint_with_a_boiler
+    model = small_vav_model
+    loops = model.getPlantLoops.size
+    result, = apply_with_stubbed_runs(__method__, model, args: { 'keep_setpoint' => true })
+    assert_equal('Fail', result.value.valueName)
+    assert_includes(result.stepErrors.join, 'keep_setpoint cannot be used with a boiler')
+    assert_empty(StubbedRuns.runs)
+    assert_equal([1, 1, loops], [model.getBoilerHotWaters.size, model.getChillerElectricEIRs.size, model.getPlantLoops.size])
+  end
+
+  # An error that says what is wrong, where the measure has no way to go on
+  def test_models_the_measure_cannot_change
+    unscheduled = small_vav_model
+    unscheduled.getSetpointManagerScheduleds.each { |manager| manager.remove if manager.setpointNode.get == plant_loop(unscheduled, 'Hot Water Loop').supplyOutletNode }
+    OpenStudio::Model::SetpointManagerOutdoorAirReset.new(unscheduled).addToNode(plant_loop(unscheduled, 'Hot Water Loop').supplyOutletNode)
+    loose_boiler = small_vav_model
+    OpenStudio::Model::BoilerHotWater.new(loose_boiler).setName('Loose Boiler')
+    loose_coil = small_vav_model
+    only(loose_coil.getChillerElectricEIRs).remove
+    dx_cooling_coil(loose_coil, :two).setName('Loose Coil')
+    unsized = load_model(model_input_path('VAV_with_PFP.osm'))
+    OpenStudio::Model::CoilHeatingElectric.new(unsized).setName('Unsized Coil')
+    { unscheduled => 'not a scheduled setpoint manager', loose_boiler => 'Loose Boiler not on a plant loop', loose_coil => "'Loose Coil' is not on an air loop",
+      unsized => 'without a capacity after the sizing run: Unsized Coil' }.each do |model, message|
+      loops = model.getPlantLoops.size
+      result, = apply_with_stubbed_runs(__method__, model)
+      assert_equal('Fail', result.value.valueName, message)
+      assert_includes(result.stepErrors.join, message)
+      assert_equal(loops, model.getPlantLoops.size)
+    end
   end
 end

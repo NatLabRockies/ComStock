@@ -3,8 +3,8 @@
   <schema_version>3.1</schema_version>
   <name>hvac_hydronic_gshp</name>
   <uid>adf35b50-ba8d-416a-b6a2-b23a9ef8df0e</uid>
-  <version_id>59ab33f7-18ec-43ec-ad69-630e248244a3</version_id>
-  <version_modified>2025-07-23T23:00:37Z</version_modified>
+  <version_id>c4a2dabf-6bf0-4846-8412-86bba2e89ab1</version_id>
+  <version_modified>2026-12-25T04:48:25Z</version_modified>
   <xml_checksum>F0147A36</xml_checksum>
   <class_name>HVACHydronicGSHP</class_name>
   <display_name>Replace Boiler and Chiller with Hydronic GSHP</display_name>
@@ -241,7 +241,7 @@
       <filename>measure.rb</filename>
       <filetype>rb</filetype>
       <usage_type>script</usage_type>
-      <checksum>D5FE538E</checksum>
+      <checksum>DD053D2B</checksum>
     </file>
     <file>
       <filename>Carrier_30WG_90kW_clg.csv</filename>
@@ -250,10 +250,22 @@
       <checksum>2663C08D</checksum>
     </file>
     <file>
+      <filename>Carrier_30WG_90kW_clg_extended.csv</filename>
+      <filetype>csv</filetype>
+      <usage_type>resource</usage_type>
+      <checksum>4D6F544D</checksum>
+    </file>
+    <file>
       <filename>Carrier_61WG_Glycol_90kW_htg.csv</filename>
       <filetype>csv</filetype>
       <usage_type>resource</usage_type>
       <checksum>4319A296</checksum>
+    </file>
+    <file>
+      <filename>Carrier_61WG_Glycol_90kW_htg_extended.csv</filename>
+      <filetype>csv</filetype>
+      <usage_type>resource</usage_type>
+      <checksum>6D7BF6CA</checksum>
     </file>
     <file>
       <filename>Ground Loop Heat Pump Performance Data.xlsx</filename>
@@ -277,13 +289,13 @@
       <filename>performance_curves.rb</filename>
       <filetype>rb</filetype>
       <usage_type>resource</usage_type>
-      <checksum>A6E1B667</checksum>
+      <checksum>A3718415</checksum>
     </file>
     <file>
       <filename>hydronic_gthp_test.rb</filename>
       <filetype>rb</filetype>
       <usage_type>test</usage_type>
-      <checksum>110BE189</checksum>
+      <checksum>655E4FBB</checksum>
     </file>
   </files>
 </measure>
