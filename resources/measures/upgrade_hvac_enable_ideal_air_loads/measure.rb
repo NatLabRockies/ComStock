@@ -142,8 +142,8 @@ class UpgradeHvacEnableIdealAirLoads < OpenStudio::Measure::ModelMeasure
     # modify design outdoor air object to follow occupancy; ComStock DSOA objects do not have schedules by default
     # TODO: zones usually share the object of their space type, which then has the schedule of the last of them. Kept as it is
     # because correcting it changes results
-    # This is not in the spec: a spec that changes spaces also removes the energy management sensors and programs of equipment
-    # that is gone, or refuses to build because of them. The equipment is gone already, and only some of these are to be removed.
+    # This is not in the spec: a spec gives the spaces it changes their own copy of an outdoor air object that others share, which
+    # would change results
     conditioned_zones.each do |zone|
       sch_ruleset = OpenstudioStandards::ThermalZone.thermal_zones_get_occupancy_schedule(thermal_zones = [zone],
                                                                                           occupied_percentage_threshold: 0.05)
