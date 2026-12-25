@@ -3,8 +3,8 @@
   <schema_version>3.1</schema_version>
   <name>electric_resistance_boilers</name>
   <uid>e5661219-4641-4140-8c83-a9d602e45ca7</uid>
-  <version_id>b4ca9372-48fe-4d3c-89c6-e304f7e342f3</version_id>
-  <version_modified>2025-07-23T23:00:36Z</version_modified>
+  <version_id>31d2b95c-7256-42db-8981-e87fcadae3a9</version_id>
+  <version_modified>2026-12-25T01:20:59Z</version_modified>
   <xml_checksum>F0147A36</xml_checksum>
   <class_name>ElectricResistanceBoilers</class_name>
   <display_name>electric_resistance_boilers</display_name>
@@ -81,13 +81,13 @@
       <filename>measure.rb</filename>
       <filetype>rb</filetype>
       <usage_type>script</usage_type>
-      <checksum>F83D7644</checksum>
+      <checksum>D02E8318</checksum>
     </file>
     <file>
       <filename>elec_boiler_test.rb</filename>
       <filetype>rb</filetype>
       <usage_type>test</usage_type>
-      <checksum>D419BE36</checksum>
+      <checksum>CB5F7656</checksum>
     </file>
   </files>
 </measure>

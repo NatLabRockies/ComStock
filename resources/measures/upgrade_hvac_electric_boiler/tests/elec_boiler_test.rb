@@ -40,6 +40,7 @@ require 'openstudio'
 require 'openstudio/measure/ShowRunnerOutput'
 require 'fileutils'
 require 'minitest/autorun'
+require 'minitest/mock'
 require_relative '../measure'
 require_relative '../../../../test/helpers/minitest_helper'
 
@@ -400,5 +401,27 @@ class ElectricBoilerTest < Minitest::Test
     assert_equal('NA', result.value.valueName)
     assert_match(/No hot water boilers found/, result.stepInfo.join)
     assert_equal(before, model.to_s)
+  end
+
+  # the measure changes the model through an HVAC creator spec: every part of it has to be valid and have an effect
+  def test_spec_is_valid
+    model = OpenStudio::Model::Model.new
+    add_boiler_loop(model, 'Hot Water Loop', [['Boiler 1', 'NaturalGas', 0.76, 100_000.0], ['Boiler 2', 'NaturalGas', 0.81, nil]])
+    check = OpenstudioStandards::HVAC.check_hvac_spec(model, ElectricResistanceBoilers.new.upgrade_spec)
+    assert(check[:valid], check[:errors].join("\n"))
+    assert_empty(check[:warnings])
+    assert_equal([['change', ['Boiler 1', 'Boiler 2']]], check[:retrofits].map { |record| record.values_at(:operation, :selected) })
+  end
+
+  # an upgrade that cannot be built stops the workflow
+  def test_failed_build_fails_the_measure
+    model = OpenStudio::Model::Model.new
+    add_boiler_loop(model, 'Hot Water Loop', [['Boiler 1', 'NaturalGas', 0.76, 100_000.0]])
+    OpenstudioStandards::HVAC.stub(:apply_hvac, ->(*_args, **_options) { raise ArgumentError, 'refused' }) do
+      returned, result = run_measure(model)
+      refute(returned)
+      assert_equal('Fail', result.value.valueName)
+      assert_equal(['Could not upgrade the boilers: refused'], result.stepErrors.to_a)
+    end
   end
 end
