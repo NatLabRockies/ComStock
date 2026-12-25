@@ -73,6 +73,228 @@ class HVACEconomizer < OpenStudio::Measure::ModelMeasure
     false
   end
 
+  # The cooling coil that shows whether there is a cooling load on the air loop, on its own or in a unit
+  #
+  # @return [OpenStudio::Model::ModelObject, nil] the coil, the last one in air flow direction when there are several
+  def main_cooling_coil(air_loop_hvac)
+    # TODO: with several cooling coils only the last one counts, so the economizer is held closed while another one cools
+    clg_coil = nil
+    air_loop_hvac.supplyComponents.each do |component|
+      case component.iddObjectType.valueName.to_s
+      when 'OS_Coil_Cooling_DX_SingleSpeed', 'OS_Coil_Cooling_DX_TwoSpeed', 'OS_Coil_Cooling_DX_MultiSpeed', 'OS_Coil_Cooling_DX_VariableSpeed',
+           'OS_Coil_Cooling_Water', 'OS_Coil_Cooling_WaterToAirHeatPumpEquationFit'
+        clg_coil = component
+      when 'OS_AirLoopHVAC_UnitarySystem'
+        unit_coil = component.to_AirLoopHVACUnitarySystem.get.coolingCoil
+        clg_coil = unit_coil.get if unit_coil.is_initialized
+      when 'OS_AirLoopHVAC_UnitaryHeatPump_AirToAir'
+        clg_coil = component.to_AirLoopHVACUnitaryHeatPumpAirToAir.get.coolingCoil
+      when 'OS_AirLoopHVAC_UnitaryHeatPump_AirToAir_MultiSpeed'
+        clg_coil = component.to_AirLoopHVACUnitaryHeatPumpAirToAirMultiSpeed.get.coolingCoil
+      when 'OS_AirLoopHVAC_UnitaryHeatCool_VAVChangeoverBypass'
+        clg_coil = component.to_AirLoopHVACUnitaryHeatCoolVAVChangeoverBypass.get.coolingCoil
+      end
+    end
+    clg_coil
+  end
+
+  # Why #main_cooling_coil finds no coil on an air loop that has one
+  def cooling_coil_problem(air_loop_hvac)
+    coils = cooling_coils(air_loop_hvac)
+    supply = air_loop_hvac.supplyComponents.map { |component| component.handle.to_s }
+    on_supply_side = coils.select do |coil|
+      unit = coil.to_HVACComponent.get.containingHVACComponent
+      supply.include?(coil.handle.to_s) || (unit.is_initialized && supply.include?(unit.get.handle.to_s))
+    end
+    return 'its only cooling coils are in the air terminals of its zones, and this measure reads one on the supply side of the air loop' if on_supply_side.empty?
+
+    "this measure does not know the type of its cooling coil #{on_supply_side.map { |coil| "#{coil.name} (#{coil.iddObjectType.valueDescription})" }.join(', ')}"
+  end
+
+  # the cooling coils of an air loop, of any type, those in units and air terminals too
+  def cooling_coils(air_loop_hvac)
+    OpenstudioStandards::HVAC.select_hvac(air_loop_hvac.model, what: 'component', role: 'cooling_coil', of: { what: 'air_loop', name: air_loop_hvac.name.get })
+  end
+
+  # check if air loop has a cooling coil of any type, including one #main_cooling_coil does not know
+  def air_loop_hvac_cooling?(air_loop_hvac)
+    !main_cooling_coil(air_loop_hvac).nil? || cooling_coils(air_loop_hvac).any?
+  end
+
+  # The high limits the standard has for a type of economizer, in IP units: dry bulb, enthalpy, dewpoint.
+  # The standard reads the type from an air loop and also changes that air loop, so it is given one of its own.
+  def economizer_limits(std, economizer_type, climate_zone)
+    model = OpenStudio::Model::Model.new
+    oa_control = OpenStudio::Model::ControllerOutdoorAir.new(model)
+    oa_control.setEconomizerControlType(economizer_type)
+    air_loop_hvac = OpenStudio::Model::AirLoopHVAC.new(model)
+    OpenStudio::Model::AirLoopHVACOutdoorAirSystem.new(model, oa_control).addToNode(air_loop_hvac.supplyInletNode)
+    std.air_loop_hvac_economizer_limits(air_loop_hvac, climate_zone)
+  end
+
+  # The economizer control the climate zone calls for
+  #
+  # @return [Hash] the economizer part of an oa_control spec
+  def economizer_control(std, economizer_type, climate_zone)
+    # the economizer has no low limit, and is integrated
+    control = { type: economizer_type, reset_min_db: true, lockout_type: 'LockoutWithHeating' }
+
+    # limits of each control type
+    case economizer_type
+    when 'FixedDryBulb'
+      control[:max_db_c] = OpenStudio.convert(economizer_limits(std, economizer_type, climate_zone)[0], 'F', 'C').get
+    when 'FixedEnthalpy'
+      control[:max_enth_j_per_kg] = OpenStudio.convert(economizer_limits(std, economizer_type, climate_zone)[1], 'Btu/lb', 'J/kg').get
+    when 'FixedDewPointAndDryBulb'
+      control[:max_db_c] = OpenStudio.convert(75.0, 'F', 'C').get
+      control[:max_dewpoint_c] = OpenStudio.convert(55.0, 'F', 'C').get
+    when 'DifferentialEnthalpy', 'DifferentialDryBulb'
+      # The standard gives no fixed limits for these types, so without this the controller kept whatever limits the
+      # baseline left on it: the OpenStudio default of 28C, or on older hydronic VAV systems the 12.8C (55F) supply
+      # air temperature that models a non-integrated economizer, which shut the new economizer off above 55F.
+      # 90.1-2019 Table 6.5.1.1.3: differential enthalpy pairs with a 75F fixed dry-bulb limit; differential dry
+      # bulb uses the return air temperature alone.
+      control[:reset_max_enthalpy] = true
+      control[:reset_max_dewpoint] = true
+      if economizer_type == 'DifferentialEnthalpy'
+        control[:max_db_c] = OpenStudio.convert(75.0, 'F', 'C').get
+      else
+        control[:reset_max_db] = true
+      end
+    end
+    control
+  end
+
+  # The EMS objects that let an air loop economize only when it is cooling
+  #
+  # @return [Hash, nil] an ems_info entry of the spec; nil when the air loop lacks something it needs, which is an error
+  def economizer_override(air_loop_hvac, runner)
+    oa_controller = air_loop_hvac.airLoopHVACOutdoorAirSystem.get.getControllerOutdoorAir
+
+    # get minimum outdoor air flow rate
+    # if the measure is applied on an autosized model, then this part will result in incorrect EMS application.
+    min_oa_flow_m_3_per_sec = 0
+    if oa_controller.autosizedMinimumOutdoorAirFlowRate.is_initialized
+      min_oa_flow_m_3_per_sec = oa_controller.autosizedMinimumOutdoorAirFlowRate.get
+    elsif oa_controller.minimumOutdoorAirFlowRate.is_initialized
+      min_oa_flow_m_3_per_sec = oa_controller.minimumOutdoorAirFlowRate.get
+    else
+      runner.registerWarning("cannot get minimum outdoor air flow rate from #{oa_controller.name}. make sure to hardsize the model in order to get the correct sizing information.")
+    end
+    min_oa_flow_kg_per_sec = min_oa_flow_m_3_per_sec * 1.196621537 # TODO: is temperature dependency not considered for air density?
+    runner.registerInfo("#{oa_controller.name}: minimum outdoor air flow rate extracted from the model = #{min_oa_flow_m_3_per_sec} m3/sec")
+    runner.registerInfo("#{oa_controller.name}: minimum outdoor air flow rate extracted from the model = #{min_oa_flow_kg_per_sec} kg/sec")
+
+    # nighttime variability ventilation schedule
+    min_oa_flow_sch = oa_controller.minimumOutdoorAirSchedule
+    if min_oa_flow_sch.empty?
+      runner.registerError("cannot get minimum outdoor air schedule from #{oa_controller.name}")
+      return nil
+    end
+
+    # used to determine if there is a cooling load on the air loop
+    clg_coil = main_cooling_coil(air_loop_hvac)
+    if clg_coil.nil?
+      runner.registerError("cannot read the cooling load of air loop #{air_loop_hvac.name}: #{cooling_coil_problem(air_loop_hvac)}")
+      return nil
+    end
+
+    air_loop_name = air_loop_hvac.name.get
+    ems_name = OpenstudioStandards::HVAC.ems_friendly_name(air_loop_name)
+    sensors = [
+      # cooling load
+      { name: "sens_zn_clg_rate_#{ems_name}", variable: 'Cooling Coil Total Cooling Rate', keyname: clg_coil.name.get },
+      # outdoor air the ventilation asks for
+      { name: "sens_min_oa_flow_#{ems_name}", variable: 'Air System Outdoor Air Mechanical Ventilation Requested Mass Flow Rate', keyname: air_loop_name },
+      { name: "sens_econ_status_#{ems_name}", variable: 'Air System Outdoor Air Economizer Status', keyname: air_loop_name },
+      { name: "sens_nighttimevar_#{ems_name}", variable: 'Schedule Value', keyname: min_oa_flow_sch.get.name.get },
+      # the zone exhaust the outdoor air has to make up: supply minus return flow, the same quantity EnergyPlus uses as
+      # its own outdoor air floor (Controller:OutdoorAir exhaust flow), which an EMS override bypasses
+      { name: "sens_sup_flow_#{ems_name}", variable: 'System Node Mass Flow Rate', keyname: air_loop_hvac.supplyOutletNode.name.get },
+      { name: "sens_ret_flow_#{ems_name}", variable: 'System Node Mass Flow Rate', keyname: air_loop_hvac.demandOutletNode.name.get }
+    ]
+
+    # fixed-damper (ProportionalMinimum) loops take in the baseline damper's share of the current airflow, so at part
+    # flow the minimum the override holds is that share of the mixed air flow, as EnergyPlus computes it for the
+    # baseline; holding the full design minimum instead raised outdoor air at part flow, mostly in heating hours
+    des_sup_flow_m_3_per_sec = 0.0
+    if air_loop_hvac.designSupplyAirFlowRate.is_initialized
+      des_sup_flow_m_3_per_sec = air_loop_hvac.designSupplyAirFlowRate.get
+    elsif air_loop_hvac.autosizedDesignSupplyAirFlowRate.is_initialized
+      des_sup_flow_m_3_per_sec = air_loop_hvac.autosizedDesignSupplyAirFlowRate.get
+    end
+    # TODO: with a design supply air flow but no minimum outdoor air flow (warned about above) the share is 0, and the
+    # override holds no more than the ventilation request and the zone exhaust
+    if (oa_controller.getMinimumLimitType == 'ProportionalMinimum') && (des_sup_flow_m_3_per_sec > 0)
+      sensors << { name: "sens_mix_flow_#{ems_name}", variable: 'Air System Mixed Air Mass Flow Rate', keyname: air_loop_name }
+      base_min_expr = "#{format('%.6f', min_oa_flow_m_3_per_sec / des_sup_flow_m_3_per_sec)} * sens_mix_flow_#{ems_name}"
+    else
+      base_min_expr = "min_oa_mass_#{ems_name}"
+    end
+
+    {
+      sensors: sensors,
+      # controller minimum outdoor air as EnergyPlus converts it (volume x standard density at the site elevation)
+      internal_vars: [{ name: "min_oa_mass_#{ems_name}", data_type: 'Outdoor Air Controller Minimum Mass Flow Rate', key_name: oa_controller.name.get }],
+      # for debugging: 0 = ems not actuated | 1 = ems actuated (i.e., forced to minimum)
+      global_vars: ["dummy_debugging_#{ems_name}"],
+      actuators: [{ name: "act_oa_flow_#{ems_name}", component_name: oa_controller.name.get, component_type: 'Outdoor Air Controller', control_type: 'Air Mass Flow Rate' }],
+      programs: [{ name: "#{ems_name}_program", body: override_program(ems_name, base_min_expr) }],
+      calling_managers: [{ name: "#{ems_name}_Programs_At_Beginning_Of_Timestep", calling_point: 'InsideHVACSystemIterationLoop', program_names: ["#{ems_name}_program"] }]
+    }
+  end
+
+  # reset OA to min OA
+  # economizer only when (1) economizing is favorable and (2) cooling load is present
+  # when not economizing, if controlleroutdoorair min OA is higher than requested OA, then use controlleroutdoorair min OA
+  # when not economizing, actuate to min OA only when nighttime var sch is non-zero
+  # the cooling coil is the cooling-load reference on every loop. Loops with zone exhaust fans used to test
+  # "fan_0 || fan_1 || ...", but Erl's || is true only for operands equal to exactly 1, so with two or more
+  # exhaust fans the reference was always 0 and the override held the minimum even while the coil was cooling.
+  # the held minimum never drops below the zone exhaust flow, which keeps the air loop in mass balance.
+  # the held minimum is the baseline's: the controller minimum (fixed) or its share of the mixed air flow
+  # (proportional), or the ventilation request where that is larger, times the minimum outdoor air schedule.
+  def override_program(ems_name, base_min_expr)
+    <<~PROGRAM
+      SET act_oa_flow_#{ems_name} = act_oa_flow_#{ems_name}
+      SET sens_load_ref = sens_zn_clg_rate_#{ems_name}
+      SET sens_min_oa_rate = sens_min_oa_flow_#{ems_name}
+      SET sens_econ_status = sens_econ_status_#{ems_name}
+      SET sens_nighttimevar = sens_nighttimevar_#{ems_name}
+      SET exh_flow = sens_sup_flow_#{ems_name} - sens_ret_flow_#{ems_name}
+      SET dummy_debugging_#{ems_name} = dummy_debugging_#{ems_name}
+      IF ((sens_econ_status > 0) && (sens_load_ref <= 0))
+      SET oa_min = #{base_min_expr}
+      IF sens_min_oa_rate > oa_min
+      SET oa_min = sens_min_oa_rate
+      ENDIF
+      SET oa_min = oa_min * sens_nighttimevar
+      SET act_oa_flow_#{ems_name} = @Max oa_min exh_flow
+      SET dummy_debugging_#{ems_name} = sens_nighttimevar
+      ELSE
+      SET act_oa_flow_#{ems_name} = Null
+      SET dummy_debugging_#{ems_name} = 0
+      ENDIF
+    PROGRAM
+  end
+
+  # The HVAC creator spec that adds the economizers. See OpenstudioStandards::HVAC.apply_hvac, and docs/HVACCreator.md of
+  # comstock-typical, for what it can hold. This only reads the model.
+  #
+  # @return [Hash, nil] the spec; nil after an error
+  def upgrade_spec(air_loops, economizer, runner)
+    # without an economizer there is nothing to override
+    overrides = economizer[:type] == 'NoEconomizer' ? [] : air_loops.map { |air_loop_hvac| economizer_override(air_loop_hvac, runner) }
+    return nil if overrides.any?(&:nil?)
+
+    {
+      air_system_info: [
+        { existing: true, select: { what: 'air_loop', name: air_loops.map { |air_loop_hvac| air_loop_hvac.name.get } }, oa_control: { economizer: economizer } }
+      ],
+      ems_info: overrides
+    }
+  end
+
   # define what happens when the measure is run
   def run(model, runner, user_arguments)
     super(model, runner, user_arguments)
@@ -122,6 +344,10 @@ class HVACEconomizer < OpenStudio::Measure::ModelMeasure
 
       oa_controller = oa_system.getControllerOutdoorAir
       economizer_type = oa_controller.getEconomizerControlType
+      if economizer_type == 'NoEconomizer' && !air_loop_hvac_cooling?(air_loop_hvac)
+        runner.registerInfo("Air loop #{air_loop_hvac.name} has no cooling coil and cannot economize.")
+        next
+      end
       if economizer_type == 'NoEconomizer'
         runner.registerInfo("Air loop #{air_loop_hvac.name} does not have an existing economizer.  This measure will add an economizer.")
         selected_air_loops << air_loop_hvac
@@ -152,6 +378,7 @@ class HVACEconomizer < OpenStudio::Measure::ModelMeasure
     runner.registerInfo("initial read of climate zone = #{climate_zone}")
     if climate_zone.empty?
       runner.registerError('Unable to determine climate zone for model. Cannot apply economizer without climate zone information.')
+      return false
     end
 
     # check climate zone name validity
@@ -167,380 +394,24 @@ class HVACEconomizer < OpenStudio::Measure::ModelMeasure
     economizer_type = std.model_economizer_type(model, climate_zone)
     runner.registerInfo("economizer type for the climate zone = #{economizer_type}")
 
-    # add economizer to selected airloops
-    added_economizers = 0
-    selected_air_loops.each do |air_loop_hvac|
-      # get airLoopHVACOutdoorAirSystem
-      oa_sys = air_loop_hvac.airLoopHVACOutdoorAirSystem
-      if oa_sys.is_initialized
-        oa_sys = oa_sys.get
-      else
-        OpenStudio.logFree(OpenStudio::Error, 'openstudio.prototype.Model', "#{air_loop.name} is requested to have an economizer, but it has no OA system.")
-        next
-      end
+    # an economizer on each air loop, and EMS for economizing only when cooling
+    spec = upgrade_spec(selected_air_loops, economizer_control(std, economizer_type, climate_zone), runner)
+    return false if spec.nil?
 
-      # get controller:outdoorair
-      oa_control = oa_sys.getControllerOutdoorAir
-      # puts("--- adding economizer to controller:outdoorair = #{oa_control.name}")
-
-      # change/check settings: control type
-      # puts("--- economizer control type before: #{oa_control.getEconomizerControlType}")
-      if oa_control.getEconomizerControlType != economizer_type
-        oa_control.setEconomizerControlType(economizer_type)
-      end
-      # puts("--- economizer control type new: #{oa_control.getEconomizerControlType}")
-
-      # get economizer limits
-      limits = std.air_loop_hvac_economizer_limits(air_loop_hvac, climate_zone) # in IP unit
-      # puts("--- economizer limits [db max|enthal max|dewpoint max] for the climate zone = #{limits}")
-
-      # implement limits for each control type
-      case economizer_type
-      when 'FixedDryBulb'
-        if oa_control.getEconomizerMaximumLimitDryBulbTemperature.is_initialized
-          puts("--- economizer limit for #{economizer_type} before: #{oa_control.getEconomizerMaximumLimitDryBulbTemperature.get}")
-        end
-        drybulb_limit_c = OpenStudio.convert(limits[0], 'F', 'C').get
-        oa_control.resetEconomizerMaximumLimitDryBulbTemperature
-        oa_control.setEconomizerMaximumLimitDryBulbTemperature(drybulb_limit_c)
-        # puts("--- economizer limit for #{economizer_type} new: #{oa_control.getEconomizerMaximumLimitDryBulbTemperature.get}")
-      when 'FixedEnthalpy'
-        if oa_control.getEconomizerMaximumLimitEnthalpy.is_initialized
-          puts("--- economizer limit for #{economizer_type} before: #{oa_control.getEconomizerMaximumLimitEnthalpy.get}")
-        end
-        enthalpy_limit_j_per_kg = OpenStudio.convert(limits[1], 'Btu/lb', 'J/kg').get
-        oa_control.resetEconomizerMaximumLimitEnthalpy
-        oa_control.setEconomizerMaximumLimitEnthalpy(enthalpy_limit_j_per_kg)
-        # puts("--- economizer limit for #{economizer_type} new: #{oa_control.getEconomizerMaximumLimitEnthalpy.get}")
-      when 'FixedDewPointAndDryBulb'
-        if oa_control.getEconomizerMaximumLimitDewpointTemperature.is_initialized
-          puts("--- economizer limit for #{economizer_type} before: #{oa_control.getEconomizerMaximumLimitDewpointTemperature.get}")
-        end
-        drybulb_limit_f = 75
-        dewpoint_limit_f = 55
-        drybulb_limit_c = OpenStudio.convert(drybulb_limit_f, 'F', 'C').get
-        dewpoint_limit_c = OpenStudio.convert(dewpoint_limit_f, 'F', 'C').get
-        oa_control.resetEconomizerMaximumLimitDryBulbTemperature
-        oa_control.resetEconomizerMaximumLimitDewpointTemperature
-        oa_control.setEconomizerMaximumLimitDryBulbTemperature(drybulb_limit_c)
-        oa_control.setEconomizerMaximumLimitDewpointTemperature(dewpoint_limit_c)
-        # puts("--- economizer limit (max db T) for #{economizer_type} new: #{oa_control.getEconomizerMaximumLimitDryBulbTemperature.get}")
-        # puts("--- economizer limit (max dp T) for #{economizer_type} new: #{oa_control.getEconomizerMaximumLimitDewpointTemperature.get}")
-      when 'DifferentialEnthalpy', 'DifferentialDryBulb'
-        # The standard gives no fixed limits for these types, so without this the controller kept whatever limits the
-        # baseline left on it: the OpenStudio default of 28C, or on older hydronic VAV systems the 12.8C (55F) supply
-        # air temperature that models a non-integrated economizer, which shut the new economizer off above 55F.
-        # 90.1-2019 Table 6.5.1.1.3: differential enthalpy pairs with a 75F fixed dry-bulb limit; differential dry
-        # bulb uses the return air temperature alone.
-        oa_control.resetEconomizerMaximumLimitDryBulbTemperature
-        oa_control.resetEconomizerMaximumLimitEnthalpy
-        oa_control.resetEconomizerMaximumLimitDewpointTemperature
-        if economizer_type == 'DifferentialEnthalpy'
-          oa_control.setEconomizerMaximumLimitDryBulbTemperature(OpenStudio.convert(75.0, 'F', 'C').get)
-        end
-      end
-
-      # change/check settings: lockout type
-      # puts("--- economizer lockout type before: #{oa_control.getLockoutType}")
-      if oa_control.getLockoutType != 'LockoutWithHeating'
-        oa_control.setLockoutType('LockoutWithHeating') # integrated economizer
-      end
-      # puts("--- economizer lockout type new: #{oa_control.getLockoutType}")
-
-      # calc statistics
-      added_economizers += 1
+    # strict, so that a part of the spec that would have no effect is an error too. No trial build in a copy of the model: a measure
+    # that fails stops the workflow, so the model need not be kept as it was
+    begin
+      OpenstudioStandards::HVAC.apply_hvac(model, spec, strict: true, trial: false)
+    rescue ArgumentError => e
+      runner.registerError("Could not add economizers: #{e.message}")
+      return false
     end
-
-    # ----------------------------------------------------
-    # puts("### implement EMS for economizing only when cooling")
-    # ----------------------------------------------------
-    # for ems output variables
-    li_ems_clg_coil_rate = []
-    li_ems_sens_econ_status = []
-    li_ems_sens_min_flow = []
-    li_ems_act_oa_flow = []
-    li_ems_ref = []
-
-    # loop through air loops
-    selected_air_loops.each do |air_loop_hvac|
-      # get OA system
-      oa_system = air_loop_hvac.airLoopHVACOutdoorAirSystem
-      if oa_system.is_initialized
-        oa_system = oa_system.get
-      end
-
-      # get economizer from OA controller
-      oa_controller = oa_system.getControllerOutdoorAir
-      # oa_controller.setName(oa_controller.name.to_s.gsub("-", ""))
-      economizer_type = oa_controller.getEconomizerControlType
-      next unless economizer_type != 'NoEconomizer'
-
-      # get main cooling coil from air loop
-      # this is used to determine if there is a cooling load on the air loop
-      clg_coil = nil
-      air_loop_hvac.supplyComponents.each do |component|
-        # Get the object type
-        obj_type = component.iddObjectType.valueName.to_s
-        case obj_type
-        when 'OS_Coil_Cooling_DX_SingleSpeed'
-          clg_coil = component.to_CoilCoolingDXSingleSpeed.get
-        when 'OS_Coil_Cooling_DX_TwoSpeed'
-          clg_coil = component.to_CoilCoolingDXTwoSpeed.get
-        when 'OS_Coil_Cooling_DX_MultiSpeed'
-          clg_coil = component.to_CoilCoolingDXMultiSpeed.get
-        when 'OS_Coil_Cooling_DX_VariableSpeed'
-          clg_coil = component.to_CoilCoolingDXVariableSpeed.get
-        when 'OS_Coil_Cooling_Water'
-          clg_coil = component.to_CoilCoolingWater.get
-        when 'OS_Coil_Cooling_WaterToAirHeatPumpEquationFit'
-          clg_coil = component.to_CoilCoolingWatertoAirHeatPumpEquationFit.get
-        when 'OS_AirLoopHVAC_UnitarySystem'
-          unitary_sys = component.to_AirLoopHVACUnitarySystem.get
-          if unitary_sys.coolingCoil.is_initialized
-            clg_coil = unitary_sys.coolingCoil.get
-          end
-        when 'OS_AirLoopHVAC_UnitaryHeatPump_AirToAir'
-          unitary_sys = component.to_AirLoopHVACUnitaryHeatPumpAirToAir.get
-          if unitary_sys.coolingCoil.is_initialized
-            clg_coil = unitary_sys.coolingCoil.get
-          end
-        when 'OS_AirLoopHVAC_UnitaryHeatPump_AirToAir_MultiSpeed'
-          unitary_sys = component.to_AirLoopHVACUnitaryHeatPumpAirToAirMultiSpeed.get
-          if unitary_sys.coolingCoil.is_initialized
-            clg_coil = unitary_sys.coolingCoil.get
-          end
-        when 'OS_AirLoopHVAC_UnitaryHeatCool_VAVChangeoverBypass'
-          unitary_sys = component.to_AirLoopHVACUnitaryHeatCoolVAVChangeoverBypass.get
-          if unitary_sys.coolingCoil.is_initialized
-            clg_coil = unitary_sys.coolingCoil.get
-          end
-        end
-      end
-
-      # get minimum outdoor air flow rate
-      # if the measure is applied on an autosized model, then this part will result in incorrect EMS application.
-      min_oa_flow_m_3_per_sec = 0
-      if oa_controller.autosizedMinimumOutdoorAirFlowRate.is_initialized
-        min_oa_flow_m_3_per_sec = oa_controller.autosizedMinimumOutdoorAirFlowRate.get
-      elsif oa_controller.minimumOutdoorAirFlowRate.is_initialized
-        min_oa_flow_m_3_per_sec = oa_controller.minimumOutdoorAirFlowRate.get
-      else
-        runner.registerWarning("cannot get minimum outdoor air flow rate from #{oa_controller.name}. make sure to hardsize the model in order to get the correct sizing information.")
-      end
-      min_oa_flow_kg_per_sec = min_oa_flow_m_3_per_sec * 1.196621537 # TODO: is temperature dependency not considered for air density?
-      runner.registerInfo("#{oa_controller.name}: minimum outdoor air flow rate extracted from the model = #{min_oa_flow_m_3_per_sec} m3/sec")
-      runner.registerInfo("#{oa_controller.name}: minimum outdoor air flow rate extracted from the model = #{min_oa_flow_kg_per_sec} kg/sec")
-
-      # get nighttime variability ventilation schedule
-      min_oa_flow_sch_nighttime_variability = nil
-      if oa_controller.minimumOutdoorAirSchedule.is_initialized
-        min_oa_flow_sch_nighttime_variability = oa_controller.minimumOutdoorAirSchedule.get
-        min_oa_flow_sch_nighttime_variability_name = min_oa_flow_sch_nighttime_variability.name.to_s
-      else
-        runner.registerError("cannot get minimum outdoor air schedule from #{oa_controller.name}")
-      end
-
-      # set sensor for zone cooling load from cooling coil cooling rate
-      sens_clg_coil_rate = OpenStudio::Model::EnergyManagementSystemSensor.new(model, 'Cooling Coil Total Cooling Rate')
-      sens_clg_coil_rate.setName("sens_zn_clg_rate_#{OpenstudioStandards::HVAC.ems_friendly_name(air_loop_hvac.name.get.to_s)}")
-      sens_clg_coil_rate.setKeyName(clg_coil.name.get)
-      li_ems_clg_coil_rate << sens_clg_coil_rate
-
-      # set sensor - Outdoor Air Controller Minimum Mass Flow Rate
-      sens_min_oa_rate = OpenStudio::Model::EnergyManagementSystemSensor.new(model, 'Air System Outdoor Air Mechanical Ventilation Requested Mass Flow Rate')
-      sens_min_oa_rate.setName("sens_min_oa_flow_#{OpenstudioStandards::HVAC.ems_friendly_name(air_loop_hvac.name.get.to_s)}")
-      sens_min_oa_rate.setKeyName(air_loop_hvac.name.get)
-      li_ems_sens_min_flow << sens_min_oa_rate
-
-      # set sensor - Air System Outdoor Air Economizer Status
-      sens_econ_status = OpenStudio::Model::EnergyManagementSystemSensor.new(model, 'Air System Outdoor Air Economizer Status')
-      sens_econ_status.setName("sens_econ_status_#{OpenstudioStandards::HVAC.ems_friendly_name(air_loop_hvac.name.get.to_s)}")
-      sens_econ_status.setKeyName(air_loop_hvac.name.get)
-      li_ems_sens_econ_status << sens_econ_status
-
-      # set sensor for zone cooling load from cooling coil cooling rate
-      sens_nighttimevar = OpenStudio::Model::EnergyManagementSystemSensor.new(model, 'Schedule Value')
-      sens_nighttimevar.setName("sens_nighttimevar_#{OpenstudioStandards::HVAC.ems_friendly_name(air_loop_hvac.name.get.to_s)}")
-      sens_nighttimevar.setKeyName(min_oa_flow_sch_nighttime_variability_name)
-      li_ems_ref << sens_nighttimevar
-
-      # set sensors for the zone exhaust the outdoor air has to make up: supply minus return flow, the same quantity
-      # EnergyPlus uses as its own outdoor air floor (Controller:OutdoorAir exhaust flow), which an EMS override bypasses
-      sens_sup_flow = OpenStudio::Model::EnergyManagementSystemSensor.new(model, 'System Node Mass Flow Rate')
-      sens_sup_flow.setName("sens_sup_flow_#{OpenstudioStandards::HVAC.ems_friendly_name(air_loop_hvac.name.get.to_s)}")
-      sens_sup_flow.setKeyName(air_loop_hvac.supplyOutletNode.name.get)
-      sens_ret_flow = OpenStudio::Model::EnergyManagementSystemSensor.new(model, 'System Node Mass Flow Rate')
-      sens_ret_flow.setName("sens_ret_flow_#{OpenstudioStandards::HVAC.ems_friendly_name(air_loop_hvac.name.get.to_s)}")
-      sens_ret_flow.setKeyName(air_loop_hvac.demandOutletNode.name.get)
-
-      # controller minimum outdoor air as EnergyPlus converts it (volume x standard density at the site elevation)
-      min_oa_mass = OpenStudio::Model::EnergyManagementSystemInternalVariable.new(model, 'Outdoor Air Controller Minimum Mass Flow Rate')
-      min_oa_mass.setName("min_oa_mass_#{OpenstudioStandards::HVAC.ems_friendly_name(air_loop_hvac.name.get.to_s)}")
-      min_oa_mass.setInternalDataIndexKeyName(oa_controller.name.get)
-
-      # fixed-damper (ProportionalMinimum) loops take in the baseline damper's share of the current airflow, so at part
-      # flow the minimum the override holds is that share of the mixed air flow, as EnergyPlus computes it for the
-      # baseline; holding the full design minimum instead raised outdoor air at part flow, mostly in heating hours
-      des_sup_flow_m_3_per_sec = 0.0
-      if air_loop_hvac.designSupplyAirFlowRate.is_initialized
-        des_sup_flow_m_3_per_sec = air_loop_hvac.designSupplyAirFlowRate.get
-      elsif air_loop_hvac.autosizedDesignSupplyAirFlowRate.is_initialized
-        des_sup_flow_m_3_per_sec = air_loop_hvac.autosizedDesignSupplyAirFlowRate.get
-      end
-      prop_min = (oa_controller.getMinimumLimitType == 'ProportionalMinimum') && (des_sup_flow_m_3_per_sec > 0)
-      if prop_min
-        prop_min_frac = min_oa_flow_m_3_per_sec / des_sup_flow_m_3_per_sec
-        sens_mix_flow = OpenStudio::Model::EnergyManagementSystemSensor.new(model, 'Air System Mixed Air Mass Flow Rate')
-        sens_mix_flow.setName("sens_mix_flow_#{OpenstudioStandards::HVAC.ems_friendly_name(air_loop_hvac.name.get.to_s)}")
-        sens_mix_flow.setKeyName(air_loop_hvac.name.get)
-        base_min_expr = "#{format('%.6f', prop_min_frac)} * #{sens_mix_flow.name}"
-      else
-        base_min_expr = min_oa_mass.name.to_s
-      end
-
-      # set global variable for debugging
-      dummy_debugging = OpenStudio::Model::EnergyManagementSystemGlobalVariable.new(model, "dummy_debugging_#{OpenstudioStandards::HVAC.ems_friendly_name(air_loop_hvac.name.get.to_s)}")
-      li_ems_ref << dummy_debugging
-
-      #### Actuators #####
-      # set actuator - oa controller air mass flow rate
-      act_oa_flow = OpenStudio::Model::EnergyManagementSystemActuator.new(oa_controller,
-                                                                          'Outdoor Air Controller',
-                                                                          'Air Mass Flow Rate')
-      act_oa_flow.setName("act_oa_flow_#{OpenstudioStandards::HVAC.ems_friendly_name(air_loop_hvac.name.get.to_s)}")
-
-      li_ems_act_oa_flow << act_oa_flow
-
-      #### Program #####
-      # reset OA to min OA
-      # economizer only when (1) economizing is favorable and (2) cooling load is present
-      # when not economizing, if controlleroutdoorair min OA is higher than requested OA, then use controlleroutdoorair min OA
-      # when not economizing, actuate to min OA only when nighttime var sch is non-zero
-      # the cooling coil is the cooling-load reference on every loop. Loops with zone exhaust fans used to test
-      # "fan_0 || fan_1 || ...", but Erl's || is true only for operands equal to exactly 1, so with two or more
-      # exhaust fans the reference was always 0 and the override held the minimum even while the coil was cooling.
-      # the held minimum never drops below the zone exhaust flow, which keeps the air loop in mass balance.
-      # the held minimum is the baseline's: the controller minimum (fixed) or its share of the mixed air flow
-      # (proportional), or the ventilation request where that is larger, times the minimum outdoor air schedule.
-      # dummy_debugging parameter: 0 = ems not actuated | 1 = ems actuated (i.e., forced to minimum)
-      prgrm_econ_override = model.getEnergyManagementSystemTrendVariableByName('econ_override')
-
-      unless prgrm_econ_override.is_initialized
-        prgrm_econ_override = OpenStudio::Model::EnergyManagementSystemProgram.new(model)
-        prgrm_econ_override.setName("#{OpenstudioStandards::HVAC.ems_friendly_name(air_loop_hvac.name.get.to_s)}_program")
-        prgrm_econ_override.addLine("SET #{act_oa_flow.name} = #{act_oa_flow.name}")
-        prgrm_econ_override.addLine("SET sens_load_ref = #{sens_clg_coil_rate.name}")
-        prgrm_econ_override.addLine("SET sens_min_oa_rate = #{sens_min_oa_rate.name}")
-        prgrm_econ_override.addLine("SET sens_econ_status = #{sens_econ_status.name}")
-        prgrm_econ_override.addLine("SET sens_nighttimevar = #{sens_nighttimevar.name}")
-        prgrm_econ_override.addLine("SET exh_flow = #{sens_sup_flow.name} - #{sens_ret_flow.name}")
-        prgrm_econ_override.addLine("SET #{dummy_debugging.name} = #{dummy_debugging.name}")
-        prgrm_econ_override.addLine('IF ((sens_econ_status > 0) && (sens_load_ref <= 0))')
-        prgrm_econ_override.addLine("SET oa_min = #{base_min_expr}")
-        prgrm_econ_override.addLine('IF sens_min_oa_rate > oa_min')
-        prgrm_econ_override.addLine('SET oa_min = sens_min_oa_rate')
-        prgrm_econ_override.addLine('ENDIF')
-        prgrm_econ_override.addLine('SET oa_min = oa_min * sens_nighttimevar')
-        prgrm_econ_override.addLine("SET #{act_oa_flow.name} = @Max oa_min exh_flow")
-        prgrm_econ_override.addLine("SET #{dummy_debugging.name} = sens_nighttimevar")
-        prgrm_econ_override.addLine('ELSE')
-        prgrm_econ_override.addLine("SET #{act_oa_flow.name} = Null")
-        prgrm_econ_override.addLine("SET #{dummy_debugging.name} = 0")
-        prgrm_econ_override.addLine('ENDIF')
-      end
-      programs_at_beginning_of_timestep = OpenStudio::Model::EnergyManagementSystemProgramCallingManager.new(model)
-      programs_at_beginning_of_timestep.setName("#{OpenstudioStandards::HVAC.ems_friendly_name(air_loop_hvac.name.get.to_s)}_Programs_At_Beginning_Of_Timestep")
-      programs_at_beginning_of_timestep.setCallingPoint('InsideHVACSystemIterationLoop')
-      programs_at_beginning_of_timestep.addProgram(prgrm_econ_override)
-    end
-
-    # # ----------------------------------------------------
-    # # puts("### adding output variables (for debugging)")
-    # # ----------------------------------------------------
-    # out_vars = [
-    #   'Air System Outdoor Air Economizer Status',
-    #   'Air System Outdoor Air Flow Fraction',
-    #   'Air System Outdoor Air Mass Flow Rate',
-    #   'Site Outdoor Air Drybulb Temperature',
-    #   'Cooling Coil Total Cooling Rate'
-    # ]
-    # out_vars.each do |out_var_name|
-    #     ov = OpenStudio::Model::OutputVariable.new('ov', model)
-    #     ov.setKeyValue('*')
-    #     ov.setReportingFrequency('timestep')
-    #     ov.setVariableName(out_var_name)
-    # end
-
-    # # create OutputEnergyManagementSystem object (a 'unique' object) and configure to allow EMS reporting
-    # output_EMS = model.getOutputEnergyManagementSystem
-    # output_EMS.setInternalVariableAvailabilityDictionaryReporting('Verbose')
-    # output_EMS.setEMSRuntimeLanguageDebugOutputLevel('Verbose')
-    # output_EMS.setActuatorAvailabilityDictionaryReporting('Verbose')
-
-    # # make list of available EMS variables
-    # ems_output_variable_list = []
-
-    # # li_ems_sens_zn_clg_rate
-    # li_ems_clg_coil_rate.each do |sensor|
-    #   name = sensor.name
-    #   ems_sens_clg_coil_rate = OpenStudio::Model::EnergyManagementSystemOutputVariable.new(model, sensor)
-    #   ems_sens_clg_coil_rate.setUpdateFrequency('ZoneTimestep')
-    #   ems_sens_clg_coil_rate.setName("#{name}_ems_outvar")
-    #   ems_sens_clg_coil_rate.setUnits('W')
-    #   ems_output_variable_list << ems_sens_clg_coil_rate.name.to_s
-    # end
-
-    # # li_ems_sens_econ_status
-    # li_ems_sens_econ_status.each do |sensor|
-    #   name = sensor.name
-    #   ems_sens_econ_status = OpenStudio::Model::EnergyManagementSystemOutputVariable.new(model, sensor)
-    #   ems_sens_econ_status.setUpdateFrequency('Timestep')
-    #   ems_sens_econ_status.setName("#{name}_ems_outvar")
-    #   # ems_sens_zn_clg_rate.setUnits('C')
-    #   ems_output_variable_list << ems_sens_econ_status.name.to_s
-    # end
-
-    # # li_ems_sens_min_flow
-    # li_ems_sens_min_flow.each do |sensor|
-    #   name = sensor.name
-    #   ems_sens_min_flow = OpenStudio::Model::EnergyManagementSystemOutputVariable.new(model, sensor)
-    #   ems_sens_min_flow.setUpdateFrequency('Timestep')
-    #   ems_sens_min_flow.setName("#{name}_ems_outvar")
-    #   ems_sens_min_flow.setUnits('kg/s')
-    #   ems_output_variable_list << ems_sens_min_flow.name.to_s
-    # end
-
-    # # li_ems_act_oa_flow
-    # li_ems_act_oa_flow.each do |act|
-    #   name = act.name
-    #   ems_act_oa_flow = OpenStudio::Model::EnergyManagementSystemOutputVariable.new(model, act)
-    #   ems_act_oa_flow.setUpdateFrequency('Timestep')
-    #   ems_act_oa_flow.setName("#{name}_ems_outvar")
-    #   ems_act_oa_flow.setUnits('kg/s')
-    #   ems_output_variable_list << ems_act_oa_flow.name.to_s
-    # end
-
-    # # li_ems_ref
-    # li_ems_ref.each do |act|
-    #   name = act.name
-    #   ems_act_oa_flow = OpenStudio::Model::EnergyManagementSystemOutputVariable.new(model, act)
-    #   ems_act_oa_flow.setUpdateFrequency('Timestep')
-    #   ems_act_oa_flow.setName("#{name}_ems_outvar")
-    #   ems_output_variable_list << ems_act_oa_flow.name.to_s
-    # end
-
-    # # iterate list to call output variables
-    # ems_output_variable_list.each do |variable|
-    #   output = OpenStudio::Model::OutputVariable.new(variable,model)
-    #   output.setKeyValue("*")
-    #   output.setReportingFrequency('Timestep')
-    # end
 
     # ----------------------------------------------------
     # puts("### report final condition")
     # ----------------------------------------------------
     # report final condition of model
-    runner.registerFinalCondition("Added #{added_economizers} to the model.")
+    runner.registerFinalCondition("Added #{selected_air_loops.size} to the model.")
 
     return true
   end
