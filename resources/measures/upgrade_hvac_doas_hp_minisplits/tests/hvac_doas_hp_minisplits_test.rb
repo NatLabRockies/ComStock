@@ -590,6 +590,14 @@ class HvacDoasHpMinisplitsTest < Minitest::Test
     assert_equal(objects, model.objects.map(&:to_s).sort)
   end
 
+  # there has never been a gas coil in the DOAS
+  def test_gas_heating_of_the_doas
+    model = load_test_model('380_Small_Office_psz_gas_1zone_4a.osm', 'VA_MANASSAS_724036_12.epw')
+    returned, result = run_measure(model, 'test_gas_heating_of_the_doas', 'doas_htg_fuel' => 'gas_furnace')
+    refute(returned)
+    assert_equal(['A gas furnace in the DOAS is not supported. Use electric_resistance as the DOAS heating fuel source.'], result.stepErrors.to_a)
+  end
+
   # equipment the measure does not know is an error that names the air loop
   def test_unsupported_equipment
     original = load_test_model('380_Small_Office_psz_gas_1zone_4a.osm', 'VA_MANASSAS_724036_12.epw')
