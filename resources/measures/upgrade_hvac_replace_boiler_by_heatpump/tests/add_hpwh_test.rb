@@ -40,6 +40,7 @@ require 'openstudio'
 require 'openstudio/measure/ShowRunnerOutput'
 require 'fileutils'
 require 'minitest/autorun'
+require 'minitest/mock'
 require 'comstock-typical'
 require_relative '../measure'
 require_relative '../../../../test/helpers/minitest_helper'
@@ -528,6 +529,19 @@ class ReplaceBoilerWithHeatPumpTest < Minitest::Test
     end
   end
 
+  # TODO: of several design days of 99.6% (of two places, say) the first the model gives counts, whichever is the colder. The order
+  # is that of their handles, so a model that is built again can give another
+  def test_several_design_days
+    model = boiler_model
+    add_design_day(model, 'Other City Ann Htg 99.6% Condns DB', -10.0)
+    temps = model.getDesignDays.select { |day| day.nameString.include?('99.6%') }.map(&:maximumDryBulbTemperature)
+    assert_equal([-20.0, -10.0], temps.sort)
+    result, = apply_measure(model, hp_des_cap: 1000.0, hp_sizing_temp: 17.0)
+    assert_result('Success', result)
+    # the load at 17 F is 23.893 K of the 35.56 K or 25.56 K between the design temperature and 60 F
+    assert_units(heat_pump_loops(model).first, 1, { -20.0 => 197_094.18, -10.0 => 274_204.72 }[temps.first], delta: 1.0)
+  end
+
   # the original stopped with a NoMethodError here
   def test_heat_pump_capacity_at_a_cold_rating_temperature
     { 5.0 => 227_238.00, -10.0 => 241_440.38 }.each do |rating_temp_f, capacity_w|
@@ -640,7 +654,9 @@ class ReplaceBoilerWithHeatPumpTest < Minitest::Test
     loads[:coils].each { |coil| sized["#{coil.nameString} flow"] = !coil.isMaximumWaterFlowRateAutosized }
     loads[:coils].each { |coil| sized["#{coil.nameString} capacity"] = !coil.isRatedCapacityAutosized }
     baseboard = loads[:baseboard_coil]
-    sized['baseboard'] = [baseboard.isUFactorTimesAreaValueAutosized, baseboard.isMaximumWaterFlowRateAutosized, baseboard.isHeatingDesignCapacityAutosized].none?
+    sized['baseboard UA'] = !baseboard.isUFactorTimesAreaValueAutosized
+    sized['baseboard flow'] = !baseboard.isMaximumWaterFlowRateAutosized
+    sized['baseboard capacity'] = !baseboard.isHeatingDesignCapacityAutosized
     (loads[:terminals] + loads[:zone_units]).each do |unit|
       autosized = [:isMaximumHotWaterOrSteamFlowRateAutosized, :isMaximumHotWaterorSteamFlowRateAutosized, :isMaximumHotWaterFlowRateAutosized].find { |reader| unit.respond_to?(reader) }
       sized["#{unit.iddObjectType.valueName} flow"] = !unit.public_send(autosized)
@@ -665,7 +681,7 @@ class ReplaceBoilerWithHeatPumpTest < Minitest::Test
 
     # every coil on it, and the flow of the unit each is in, is sized again for that
     sized = hard_sized(loads)
-    assert_equal(27 + 1 + 8 + 1, sized.size)
+    assert_equal(27 + 3 + 8 + 1, sized.size)
     assert_empty(sized.select { |_name, hard| hard }.keys)
     loads[:coils].each do |coil|
       assert_in_delta(60.0, coil.ratedInletWaterTemperature, 1e-6)
@@ -717,6 +733,67 @@ class ReplaceBoilerWithHeatPumpTest < Minitest::Test
     assert_empty(hard_sized(loads).reject { |_name, hard| hard }.keys)
   end
 
+  # TODO: a setpoint that changes over the day becomes constant at its first value
+  def test_keep_setpoint_that_changes_over_the_day
+    model = boiler_model
+    schedule = constant_schedule(model, 'Old Setpoint', 55.0)
+    schedule.defaultDaySchedule.addValue(OpenStudio::Time.new(0, 8, 0, 0), 65.0)
+    hot_water_loop(model).supplyOutletNode.setpointManagers.first.to_SetpointManagerScheduled.get.setSchedule(schedule)
+    result, = apply_measure(model, keep_setpoint: true)
+    assert_result('Success', result)
+    assert_in_delta(65.0, setpoints(hot_water_loop(model)).first, 1e-6)
+    assert_heat_pump_loop(heat_pump_loops(model).first, setpoint_c: 65.0)
+  end
+
+  # TODO: a manager that limits the temperature gets the setpoint as well
+  def test_several_setpoint_managers
+    { { keep_setpoint: false } => 60.0, { keep_setpoint: true } => 82.0 }.each do |arguments, setpoint_c|
+      model = boiler_model
+      hot = hot_water_loop(model)
+      limit = OpenStudio::Model::SetpointManagerScheduled.new(model, constant_schedule(model, 'Highest Temperature', 82.0))
+      limit.setName('Hot Water Loop Limit')
+      limit.setControlVariable('MaximumTemperature')
+      assert(limit.addToNode(hot.supplyOutletNode))
+      result, = apply_measure(model, arguments)
+      assert_result('Success', result)
+      managers = hot.supplyOutletNode.setpointManagers.to_h { |manager| [manager.nameString, manager.to_SetpointManagerScheduled.get.controlVariable] }
+      assert_equal({ 'Hot Water Loop Setpoint Manager' => 'Temperature', 'Hot Water Loop Limit' => 'MaximumTemperature' }, managers)
+      setpoints(hot).each { |value| assert_in_delta(setpoint_c, value, 1e-6) }
+      assert_equal(1, hot.supplyOutletNode.setpointManagers.map { |manager| manager.to_SetpointManagerScheduled.get.schedule.nameString }.uniq.size)
+    end
+  end
+
+  # pumps of a constant speed are sized again as well
+  def test_constant_speed_pump
+    { true => true, false => false }.each do |autosize, autosized|
+      model = boiler_model
+      pump = OpenStudio::Model::PumpConstantSpeed.new(model)
+      pump.setRatedFlowRate(0.004)
+      pump.setRatedPowerConsumption(500.0)
+      hot_water_loop(model).supplyComponents('OS:Pump:VariableSpeed'.to_IddObjectType).each { |old| old.to_PumpVariableSpeed.get.remove }
+      assert(pump.addToNode(hot_water_loop(model).supplyInletNode))
+      result, = apply_measure(model, autosize_hc: autosize)
+      assert_result('Success', result)
+      assert_equal([autosized, autosized], [pump.isRatedFlowRateAutosized, pump.isRatedPowerConsumptionAutosized])
+    end
+  end
+
+  # A unitary system of an old model can have no method for its heating flow, with which the sizing run would stop.
+  def test_unitary_system_without_a_heating_flow_method
+    model = boiler_model
+    blank, stated = Array.new(2) { OpenStudio::Model::AirLoopHVACUnitarySystem.new(model) }
+    field = blank.iddObject.getFieldIndex('Supply Air Flow Rate Method During Heating Operation').get
+    assert(blank.setString(field, ''))
+    assert_equal('', blank.supplyAirFlowRateMethodDuringHeatingOperation)
+    stated.setSupplyAirFlowRateDuringHeatingOperation(0.5)
+    result, = apply_measure(model)
+    assert_result('Success', result)
+    assert_equal('SupplyAirFlowRate', blank.supplyAirFlowRateMethodDuringHeatingOperation)
+    assert(blank.isSupplyAirFlowRateDuringHeatingOperationAutosized)
+    assert_in_delta(0.5, stated.supplyAirFlowRateDuringHeatingOperation.get, 1e-9)
+    assert_equal(1, result.stepInfo.count { |message| message.include?('MethodDuringHeatingOperation is reset') })
+  end
+
   def test_hot_setpoint_warning
     result, = apply_measure(boiler_model, hw_setpoint_F: 160.0)
     assert_result('Success', result)
@@ -727,6 +804,27 @@ class ReplaceBoilerWithHeatPumpTest < Minitest::Test
   end
 
   # ---- other loops named like the hot water loop, and names that are taken ----
+
+  # TODO: a loop that only has the name of the hot water loop in its own gets the design temperature, and its coils the rating, of a
+  # setpoint it does not get
+  def test_other_loop_named_like_the_hot_water_loop
+    model = boiler_model
+    other = add_plant_loop(model, 'Reheat Hot Water Loop 2', 'Heating', 82.0, 20.0)
+    coil = OpenStudio::Model::CoilHeatingWater.new(model, model.alwaysOnDiscreteSchedule)
+    coil.setUFactorTimesAreaValue(500.0)
+    assert(other.addDemandBranchForComponent(coil))
+    add_boiler(other, 'Other Boiler', 50_000.0)
+    result, = apply_measure(model)
+    assert_result('Success', result)
+    assert_in_delta(60.0, other.sizingPlant.designLoopExitTemperature, 1e-6)
+    assert_in_delta(82.0, setpoints(other).first, 1e-6)
+    assert(coil.isUFactorTimesAreaValueAutosized)
+    assert_in_delta(60.0, coil.ratedInletWaterTemperature, 1e-6)
+    assert_in_delta(40.0, coil.ratedOutletWaterTemperature, 1e-6)
+    # it gets no heat pumps
+    assert_equal(1, heat_pump_loops(model).size)
+    assert_equal(['Boiler 1'], model.getHeatExchangerFluidToFluids.map { |exchanger| exchanger.supplyOutletModelObject.get.to_Node.get.outletModelObject.get.nameString })
+  end
 
   def test_names_that_are_taken
     model = boiler_model
@@ -757,6 +855,29 @@ class ReplaceBoilerWithHeatPumpTest < Minitest::Test
     refute(returned)
     assert_equal(before, model.numObjects, 'the model is left as it was')
     assert(result.stepErrors.any? { |error| error.include?('For Boiler 2 capacity is not available') }, result.stepErrors.join(' | '))
+  end
+
+  # Nothing to size heat pumps for. The original reported success, and added a loop with a pump and a heat exchanger but no heat pump
+  def test_no_load_for_the_heat_pumps
+    percent = { sizing_method: 'Percentage of Peak Load' }
+    [{ hp_sizing_temp: 100.0 }, { hpwh_cutoff_T: 70.0 }, percent.merge(hp_sizing_per: 0.0)].each do |arguments|
+      model = boiler_model(boilers: 2)
+      before = model.numObjects
+      result, returned = apply_measure(model, arguments)
+      assert_result('Fail', result)
+      refute(returned)
+      assert_equal(before, model.numObjects, 'the model is left as it was')
+      assert(result.stepErrors.any? { |error| error.include?('no load to size the heat pumps of Boiler 1 for') }, result.stepErrors.join(' | '))
+    end
+  end
+
+  # a spec that cannot be applied
+  def test_failed_spec
+    refused = ->(*) { raise ArgumentError, 'the spec is wrong' }
+    result, returned = OpenstudioStandards::HVAC.stub(:apply_hvac, refused) { apply_measure(boiler_model) }
+    assert_result('Fail', result)
+    refute(returned)
+    assert(result.stepErrors.any? { |error| error.include?('Could not add the heat pumps: the spec is wrong') }, result.stepErrors.join(' | '))
   end
 
   # hot water loops the measure cannot give a setpoint, or sizes. The original stopped with a NoMethodError or a TypeError here

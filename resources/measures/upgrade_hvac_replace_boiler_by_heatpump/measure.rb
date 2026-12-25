@@ -311,6 +311,12 @@ class ReplaceBoilerWithHeatPump < OpenStudio::Measure::ModelMeasure
     runner.registerInfo("Target heat pump capacity at the sizing OAT is #{target_capacity} W.")
     runner.registerInfo("cutoff outdoor air temp is #{cutoff_c} ")
 
+    # a sizing or cutoff temperature above that at which there is no load, or a share of 0%, leaves nothing for a heat pump to do
+    unless rated_capacity.finite? && rated_capacity.positive?
+      runner.registerError("There is no load to size the heat pumps of #{boiler.name} for: the building is taken to need no heat above #{NO_LOAD_OAT_C} oC outdoors. Check the sizing and the cutoff temperature, or the percentage of the peak load.")
+      return nil
+    end
+
     # total number of heat pumps needed. One that is enough has the capacity needed.
     # TODO: several have the capacity of a whole unit each, so together up to a unit more than needed
     units = (rated_capacity / unit_w).ceil
@@ -413,10 +419,11 @@ class ReplaceBoilerWithHeatPump < OpenStudio::Measure::ModelMeasure
     schedules = [{ name: setpoint, value_c: hw_setpoint_c }, { name: pipe_air, value_c: 21.1111 }, { name: pipe_velocity, value: 0.3 }]
 
     # updating the setpoint managers to match the heat pump setpoint schedule
+    # TODO: one that sets the highest or the lowest temperature of the water gets the setpoint as well
     changed_loops = [hot_water_loop, *resized_loops].uniq(&:handle).map do |plant_loop|
       entry = { existing: true, name: plant_loop.nameString }
       entry[:design_info] = { supply_temp_c: hw_setpoint_c } if resized_loops.map(&:handle).include?(plant_loop.handle)
-      entry[:controls] = setpoint_managers.map { |manager| { spm_type: 'Scheduled', name: manager.nameString, spm_sch_name: setpoint } } if plant_loop.handle == hot_water_loop.handle && !setpoint_managers.empty?
+      entry[:controls] = setpoint_managers.map { |manager| { spm_type: 'Scheduled', name: manager.nameString, spm_sch_name: setpoint, ctrl_var: manager.controlVariable } } if plant_loop.handle == hot_water_loop.handle && !setpoint_managers.empty?
       entry
     end
 
@@ -462,10 +469,14 @@ class ReplaceBoilerWithHeatPump < OpenStudio::Measure::ModelMeasure
       }
     end
 
+    # replace the ng boilers by electric resistance boilers if the user wants no gas as the backup
+    # TODO: they keep the efficiency curve and the name of the gas boiler
+    backup = { operation: 'change', select: { what: 'component', type: 'BoilerHotWater', name: upgrades.map { |upgrade| upgrade[:boiler].nameString } }, set: { obj_type: 'BoilerHotWater', fuel_type: 'Electricity', eff: 1.0 } }
+
     {
       schedules: schedules + parts.flat_map { |part| part[:schedules] },
       plant_loop_info: changed_loops + parts.map { |part| part[:plant_loop] },
-      retrofit_info: parts.map { |part| part[:heat_exchanger] },
+      retrofit_info: parts.map { |part| part[:heat_exchanger] } + (options[:electric_backup] ? [backup] : []),
       ems_info: [{
         sensors: [{ name: sensor, variable: 'Site Outdoor Air Drybulb Temperature', keyname: 'Environment' }],
         actuators: parts.map { |part| part[:actuator] },
@@ -645,7 +656,7 @@ class ReplaceBoilerWithHeatPump < OpenStudio::Measure::ModelMeasure
 
     ##### adding of heat pumps #########
     # what each boiler gets, worked out for all of them before anything is changed
-    options = { sizing_method: sizing_method, hp_sizing_per: hp_sizing_per_100, hp_sizing_temp_c: hp_sizing_temp, cutoff_c: hpwh_cutoff_t, design_oat_f: hpwh_design_oat_f, cop: cop }
+    options = { sizing_method: sizing_method, hp_sizing_per: hp_sizing_per_100, hp_sizing_temp_c: hp_sizing_temp, cutoff_c: hpwh_cutoff_t, design_oat_f: hpwh_design_oat_f, cop: cop, electric_backup: bu_type.include?('New Electric Resistance Heater') }
     unit_w = hp_des_cap * 1000
     upgrades = []
     whtrs.each do |whtr|
@@ -667,16 +678,7 @@ class ReplaceBoilerWithHeatPump < OpenStudio::Measure::ModelMeasure
     end
 
     whtrs.each do |whtr|
-      # back up heater consideration
-      # replace the ng boiler by electric resistance boiler is user wants to remove the existing ng boiler
-      if bu_type.include? 'New Electric Resistance Heater'
-        runner.registerInfo("#{whtr.name} ng boiler was replaced by electric resisance water heater")
-        # TODO: it keeps the efficiency curve and the name of the gas boiler
-        whtr.setFuelType('Electricity')
-        whtr.setNominalThermalEfficiency(1.0)
-      else
-        runner.registerInfo("#{whtr.name} ng boiler is used as backup water heater")
-      end
+      runner.registerInfo(options[:electric_backup] ? "#{whtr.name} ng boiler was replaced by electric resisance water heater" : "#{whtr.name} ng boiler is used as backup water heater")
       runner.registerInfo('Heat Pump Loop added.')
     end
 
