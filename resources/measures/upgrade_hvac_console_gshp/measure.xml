@@ -3,8 +3,8 @@
   <schema_version>3.1</schema_version>
   <name>add_console_gshp</name>
   <uid>e7cff13c-fffa-4c6c-9494-938e27f7f335</uid>
-  <version_id>1c21e6b8-5321-4c3f-899b-a7fe7cf5258d</version_id>
-  <version_modified>2026-12-25T08:56:05Z</version_modified>
+  <version_id>43f439fe-76ce-42d8-bb7d-56e20f6be51f</version_id>
+  <version_modified>2026-12-25T16:10:56Z</version_modified>
   <xml_checksum>5E2576E4</xml_checksum>
   <class_name>AddConsoleGSHP</class_name>
   <display_name>add_console_gshp</display_name>
@@ -144,7 +144,7 @@
       <filename>measure.rb</filename>
       <filetype>rb</filetype>
       <usage_type>script</usage_type>
-      <checksum>D8929476</checksum>
+      <checksum>8C4ABD5D</checksum>
     </file>
     <file>
       <filename>Ground Loop Heat Pump Performance Data.xlsx</filename>
@@ -234,7 +234,7 @@
       <filename>console_gthp_test.rb</filename>
       <filetype>rb</filetype>
       <usage_type>test</usage_type>
-      <checksum>3F155B0F</checksum>
+      <checksum>C5FFD99B</checksum>
     </file>
   </files>
 </measure>

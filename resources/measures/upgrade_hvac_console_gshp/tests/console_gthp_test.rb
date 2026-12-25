@@ -224,18 +224,20 @@ class ConsoleGTHPTest < Minitest::Test
       INSERT INTO EnvironmentPeriods VALUES (1, 1, 'RUN PERIOD 1', 3);
     SQL
 
+    # @param loads [Hash] the heat (W) of every hour from each temperature source, by name
     def self.write(path, sizes, loads)
       FileUtils.rm_f(path)
       db = SQLite3::Database.new(path)
       db.execute_batch(TABLES)
       db.transaction do
         sizes.each { |type, name, description, value, units| db.execute('INSERT INTO ComponentSizes (CompType, CompName, Description, Value, Units) VALUES (?, ?, ?, ?, ?)', [type, name.upcase, description, value, units]) }
-        db.execute("INSERT INTO ReportDataDictionary VALUES (1, 0, 'Avg', 'System', 'HVAC System', 'GROUND LOOP TEMPERATURE SOURCE (GROUND HEAT EXCHANGER PLACEHOLDER)', " \
-                   "'Plant Temperature Source Component Heat Transfer Rate', 'Hourly', NULL, 'W')")
-        loads.each_with_index do |load, i|
+        loads.values.map(&:size).max.to_i.times do |i|
           hour = Time.utc(2009, 1, 1) + (i * 3600)
           db.execute('INSERT INTO Time VALUES (?, 2009, ?, ?, ?, 0, 0, 60, 1, ?, ?, 1, 0)', [i + 1, hour.month, hour.day, hour.hour + 1, (i / 24) + 1, hour.strftime('%A')])
-          db.execute('INSERT INTO ReportData VALUES (?, ?, 1, ?)', [i + 1, i + 1, load])
+        end
+        loads.each.with_index(1) do |(source, values), variable|
+          db.execute("INSERT INTO ReportDataDictionary VALUES (?, 0, 'Avg', 'System', 'HVAC System', ?, 'Plant Temperature Source Component Heat Transfer Rate', 'Hourly', NULL, 'W')", [variable, source.upcase])
+          values.each_with_index { |load, i| db.execute('INSERT INTO ReportData (TimeIndex, ReportDataDictionaryIndex, Value) VALUES (?, ?, ?)', [i + 1, variable, load]) }
         end
       end
       db.close
@@ -251,7 +253,12 @@ class ConsoleGTHPTest < Minitest::Test
       FileUtils.mkdir_p("#{run_dir}/run")
       path = "#{run_dir}/run/eplusout.sql"
       model.resetSqlFile
-      StubbedRuns.write(path, StubbedRuns.results[:sizes].call(model, run), run == 'AnnualGHELoadsRun' ? StubbedRuns.results[:loads] : [])
+      # the loads are those of the source on the ground loop; another one is idle
+      loads = model.getPlantComponentTemperatureSources.to_h do |source|
+        ground = source.plantLoop.is_initialized && source.plantLoop.get.nameString == 'Ground Loop'
+        [source.nameString, StubbedRuns.results[:loads].map { |load| ground ? load : 0.0 }]
+      end
+      StubbedRuns.write(path, StubbedRuns.results[:sizes].call(model, run), run == 'AnnualGHELoadsRun' ? loads : {})
       model.setSqlFile(OpenStudio::SqlFile.new(OpenStudio::Path.new(path)))
     end
   end
@@ -353,9 +360,9 @@ class ConsoleGTHPTest < Minitest::Test
     loop.get
   end
 
-  # the types of the components, without nodes, splitters, mixers and pipes
+  # the types of the components, without nodes, splitters and mixers
   def equipment_types(components)
-    components.map { |component| component.iddObjectType.valueName }.grep_v(/Node|Connector|Pipe/)
+    components.map { |component| component.iddObjectType.valueName }.grep_v(/Node|Connector/)
   end
 
   def types_of(loop, side)
@@ -1011,10 +1018,16 @@ class ConsoleGTHPTest < Minitest::Test
     loops[second].addAvailabilityManager(optimum_start)
     loops[third].availabilityManagers.each(&:remove)
     loops[third].addAvailabilityManager(OpenStudio::Model::AvailabilityManagerLowTemperatureTurnOn.new(model))
+    exhaust_fan = OpenStudio::Model::FanZoneExhaust.new(model)
+    exhaust_fan.setMaximumFlowRate(0.05)
+    exhaust_fan.addToThermalZone(model.getThermalZoneByName(first).get)
 
     result, = apply_with_stubbed_runs(__method__, model)
     assert_equal('Success', result.value.valueName)
     assert_includes(only_message(result.stepWarnings), 'is not carried over to the console GSHP loop')
+    # the exhaust of the zone is not part of its system
+    assert_equal([exhaust_fan], model.getFanZoneExhausts.to_a)
+    assert_equal([first, 0.05], [exhaust_fan.thermalZone.get.nameString, exhaust_fan.maximumFlowRate.get])
     assert_equal(3, model.getAirLoopHVACs.size)
     # occupied hours are those of the residential system; a schedule without rules has none
     assert_console_unit(model, first, operation: schedules[first], availability: schedules[first], fan: SMALL_FAN, managers: 1)
@@ -1100,6 +1113,34 @@ class ConsoleGTHPTest < Minitest::Test
     preheat = only(air_loop.supplyComponents(OpenStudio::Model::CoilHeatingElectric.iddObjectType)).to_CoilHeatingElectric.get
     manager = only(preheat.outletModelObject.get.to_Node.get.setpointManagers).to_SetpointManagerScheduled.get
     assert_in_delta(10.0, manager.schedule.to_ScheduleConstant.get.value, 0.001)
+  end
+
+  # The borefield is designed for the loads of the measure's own temperature source where another has its name, on a service
+  # water loop, which stays. The measure before it used the HVAC creator looked for the usual name here too, and so
+  # would have designed the borefield for the loads of the other source.
+  def test_ground_loads_where_the_name_of_the_source_is_taken
+    model = small_ptac_model
+    name = 'Ground Loop Temperature Source (Ground Heat Exchanger Placeholder)'
+    other = OpenStudio::Model::PlantComponentTemperatureSource.new(model)
+    other.setName(name)
+    service_loop = OpenStudio::Model::PlantLoop.new(model)
+    service_loop.setName('Other Service Water Loop')
+    service_loop.addSupplyBranchForComponent(other)
+    sources = nil
+    sizes = lambda do |sized, run|
+      sources = sized.getPlantComponentTemperatureSources.map(&:nameString).sort
+      unit_sizes(sized, run)
+    end
+    loads = Array.new(8760) { |i| (i % 3 * 1000.0) - 500.0 }
+    result, ghedesigner = apply_with_stubbed_runs(__method__, model, sizes: sizes, loads: loads)
+    assert_equal('Success', result.value.valueName)
+    assert_equal([name, "#{name} 1"], sources)
+    assert_equal([loads], ghedesigner.inputs.map { |input| input['loads']['ground_loads'] })
+    # the borefield takes the place of the measure's source, not of the other
+    assert_equal(other, only(model.getPlantComponentTemperatureSources))
+    assert_equal(service_loop, other.plantLoop.get)
+    other.remove
+    assert_ground_source_plant(model, units: 3, borefield: borefield_summary(__method__))
   end
 
   # What upgrade_hvac_hydronic_gshp leaves when GHEDesigner fails: its loops, with a temperature source and no borefield

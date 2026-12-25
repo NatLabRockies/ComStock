@@ -668,6 +668,9 @@ class AddConsoleGSHP < OpenStudio::Measure::ModelMeasure
     # get plant loops and remove
     # only relevant for direct evap coolers with baseboard gas boiler
     # TODO: this is ahead of the check below, so a building the measure does not apply to loses its plant loops all the same
+    # TODO: other air loops stay, but not their plant loops. In a building with a variable volume system and residential units,
+    # the variable volume system loses its hot water loop here, and EnergyPlus stops on the unconnected coils. (The packaged
+    # measure, if it runs before this one, leaves such a building alone.) ComStock is not expected to make such buildings.
     plant_loops = model.getPlantLoops
     if !plant_loops.empty?
       plant_loops.each do |plant_loop|
