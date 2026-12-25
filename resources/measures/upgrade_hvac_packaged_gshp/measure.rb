@@ -1258,6 +1258,9 @@ class AddPackagedGSHP < OpenStudio::Measure::ModelMeasure
     # WSHP); typical models mix them with PSZ/PVAV loops. The whole system is replaced, so register NA. Nothing is changed
     # before this check.
     # TODO: a PSZ system without a unitary system (fan and coils on the air loop) is read above, but not noted for its zone
+    # TODO: a building with a variable volume system and residential units keeps both here. Where the console measure runs next, it
+    # replaces the residential units and removes the hot water loop that the variable volume system still uses, and EnergyPlus
+    # stops on the unconnected coils. ComStock is not expected to make such buildings.
     uninventoried_zones = model.getThermalZones.reject do |zone|
       zones_to_skip.include?(zone.name.get) || unconditioned_zones.include?(zone.name.get) ||
         (zone_data.key?("#{zone.name} schedule") && zone_data.key?(zone.name.to_s))

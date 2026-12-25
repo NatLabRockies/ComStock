@@ -367,9 +367,9 @@ class PackagedGTHPTest < Minitest::Test
     loop.get
   end
 
-  # the types of the components, without nodes, splitters, mixers and pipes
+  # the types of the components, without nodes, splitters and mixers
   def equipment_types(components)
-    components.map { |component| component.iddObjectType.valueName }.grep_v(/Node|Connector|Pipe/)
+    components.map { |component| component.iddObjectType.valueName }.grep_v(/Node|Connector/)
   end
 
   def types_of(loop, side)
@@ -952,6 +952,16 @@ class PackagedGTHPTest < Minitest::Test
       fan.addToThermalZone(zone.call(name))
     end
     exhaust[third].setBalancedExhaustFractionSchedule(model.alwaysOnDiscreteSchedule)
+    # and exhaust (of both copies of a zone) that is more than the outdoor air of one copy, but not than that of both: the
+    # unit brings enough
+    zone.call(first).setMultiplier(2)
+    outdoor_air = OpenStudio::Model::DesignSpecificationOutdoorAir.new(model)
+    outdoor_air.setOutdoorAirMethod('Sum')
+    outdoor_air.setOutdoorAirFlowRate(0.05 / zone.call(first).spaces.size)
+    zone.call(first).spaces.each { |space| space.setDesignSpecificationOutdoorAir(outdoor_air) }
+    exhaust[first] = OpenStudio::Model::FanZoneExhaust.new(model)
+    exhaust[first].setMaximumFlowRate(0.08)
+    exhaust[first].addToThermalZone(zone.call(first))
     zone.call(second).spaces.each(&:resetDesignSpecificationOutdoorAir)
     zone.call(second).spaces.each { |space| space.spaceType.get.resetDesignSpecificationOutdoorAir if space.spaceType.is_initialized }
 
@@ -996,7 +1006,7 @@ class PackagedGTHPTest < Minitest::Test
       assert_operator(fan.motorEfficiency, :>=, 0.8)
       assert_in_delta(0.65 * fan.motorEfficiency, fan.fanTotalEfficiency, 0.0001)
     end
-    assert_equal([0.28, 0.28], exhaust.values.map { |fan| fan.maximumFlowRate.get })
+    assert_equal([0.28, 0.28, 0.08], exhaust.values.map { |fan| fan.maximumFlowRate.get })
   end
 
   # What turns a variable volume system on outside its hours turns on the units, each for its zone
@@ -1138,6 +1148,21 @@ class PackagedGTHPTest < Minitest::Test
     # the zone's other temperatures are not those of a new loop
     assert_equal('DesignDay', zone.call('Zone Data Center').sizingZone.coolingDesignAirFlowMethod)
     assert_ground_source_plant(model, units: 1, borefield: borefield_summary(__method__))
+  end
+
+  # A data closet on a system of several zones has no unit of its own to keep. (The system has no hot water coil here, for
+  # which the closet would be converted anyway.)
+  def test_data_closet_on_a_variable_volume_system
+    model = small_pvav_model
+    model.getCoilHeatingWaters.each(&:remove)
+    closet, second, third = zone_names(model)
+    model.getThermalZoneByName(closet).get.setName('Zone Data Center')
+    result, = apply_with_stubbed_runs(__method__, model, args: UNITS_ONLY)
+    assert_equal('Success', result.value.valueName)
+    refute_includes(result.stepInfo.join, 'Data center zones')
+    ['Zone Data Center', second, third].each { |name| assert_packaged_unit(model, name, air_loop: "#{name} Air Loop", new_loop: true, availability: '12 Zone PVAV Occ Sch') }
+    assert_equal(3, model.getAirLoopHVACs.size)
+    assert_ground_source_plant(model, units: 3, borefield: borefield_summary(__method__))
   end
 
   # Zones with baseboards or unit heaters keep them, and zones without equipment stay without
