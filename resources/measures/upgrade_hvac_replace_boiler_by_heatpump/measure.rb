@@ -135,6 +135,8 @@ class ReplaceBoilerWithHeatPump < OpenStudio::Measure::ModelMeasure
     args << sizing_method
 
     # estimate default sizing percentage at 17oF(-8.6oC), recommended oat for heat pump sizing in colder climates
+    # TODO: wh_cap has a 0 for each other loop, and the order of the loops of a model is not fixed. So the default is 70 when another
+    # loop comes first, and the percentage for the boiler when the hot water loop does
     if wh_cap[0].nil? || wh_cap[0] == 0
       def_percentage = 70.0
     else
@@ -193,6 +195,336 @@ class ReplaceBoilerWithHeatPump < OpenStudio::Measure::ModelMeasure
     args
   end
 
+  # performance of the heat pumps, as functions of the leaving hot water and the outdoor air temperature (C)
+  HEAT_PUMP_CAPACITY = [0.883027485, -0.001651307, 1.44E-05, 0.018333846, 3.63958E-05, -2.0405E-05].freeze
+  HEAT_PUMP_INPUT_RATIO = [0.841776467, 0.006485039, -8.68E-06, -0.027367731, 0.000187536, 0.000108196].freeze
+  # and of the part load ratio
+  HEAT_PUMP_PART_LOAD = [1.25, -0.25, 0].freeze
+
+  # outdoor air temperature at which a building needs no heat (60 F)
+  NO_LOAD_OAT_C = 15.56
+
+  # @return [Array<OpenStudio::Model::BoilerHotWater>] the natural gas boilers on the hot water loop
+  def gas_boilers(model)
+    # TODO: the loop is found by this one name. Buildings whose hot water loop has another are not applicable
+    loops = model.getPlantLoops.select { |plant_loop| plant_loop.nameString == 'Hot Water Loop' }
+    boilers = loops.flat_map { |plant_loop| plant_loop.supplyComponents.filter_map { |component| component.to_BoilerHotWater.get if component.to_BoilerHotWater.is_initialized } }
+    boilers.select { |boiler| boiler.fuelType.to_s == 'NaturalGas' }
+  end
+
+  # The setpoint managers of the hot water loop, which the upgrade gives another schedule.
+  #
+  # @return [Array<OpenStudio::Model::SetpointManagerScheduled>, nil] nil after registering an error
+  def scheduled_setpoint_managers(runner, hot_water_loop)
+    managers = hot_water_loop.supplyOutletNode.setpointManagers
+    other = managers.reject { |manager| manager.to_SetpointManagerScheduled.is_initialized }
+    return managers.map { |manager| manager.to_SetpointManagerScheduled.get } if other.empty?
+
+    runner.registerError("The setpoint of #{hot_water_loop.name} is not on a schedule (#{other.map(&:nameString).join(', ')}), cannot apply this measure.")
+    nil
+  end
+
+  # The hot water temperature a loop has.
+  #
+  # @return [Float, nil] the temperature (C), or nil after registering an error
+  def existing_setpoint_c(runner, hot_water_loop, setpoint_managers)
+    ruleset = setpoint_managers.empty? ? nil : setpoint_managers.first.schedule.to_ScheduleRuleset
+    if ruleset.nil? || ruleset.empty?
+      runner.registerError("The setpoint of #{hot_water_loop.name} is not a schedule ruleset, cannot keep it.")
+      return nil
+    end
+
+    # TODO: a setpoint that changes over the day or the year becomes constant at the first value of the default day
+    ruleset.get.defaultDaySchedule.values[0].to_f
+  end
+
+  # @return [Array<OpenStudio::Model::PlantLoop>] the loops whose coils the new setpoint is for
+  def hot_water_loops(model)
+    # TODO: a loop that only has 'Hot Water Loop' in its name gets the design temperature, and its coils the rating, of a setpoint
+    # that the measure does not give it
+    model.getPlantLoops.select { |plant_loop| plant_loop.nameString.include?('Hot Water Loop') && plant_loop.sizingPlant.loopType.include?('Heating') }
+  end
+
+  # The heat pumps for a boiler. This registers how it gets to them.
+  #
+  # @param boiler [OpenStudio::Model::BoilerHotWater] the boiler
+  # @param hw_setpoint_c [Float] hot water temperature
+  # @param options [Hash] the measure's arguments
+  # @param unit_w [Float] rated capacity of a heat pump
+  # @return [Hash, nil] the number of units and the capacity_w of each, or nil after registering an error
+  def heat_pumps_for(runner, model, boiler, hw_setpoint_c, options, unit_w)
+    # getting winter design day temperature for heat pump sizing application
+    design_temps = model.getDesignDays.select { |day| day.dayType.include?('WinterDesignDay') && day.nameString.include?('99.6% Condns DB') }.map { |day| day.maximumDryBulbTemperature.to_f }
+    design_temps.each { |temp| runner.registerInfo("Winter design day temperature is  #{temp} oC") }
+    runner.registerInfo('Winter design day temperature not found in the model. A default value of 32oF(0oC) is used') if design_temps.empty?
+    hd_temp = design_temps.empty? ? 0 : design_temps[0]
+
+    if boiler.nominalCapacity.empty?
+      runner.registerError("For #{boiler.name} capacity is not available, cannot apply this measure.")
+      return nil
+    end
+    cap_blr = boiler.nominalCapacity.get.to_f
+
+    # estimation of target heat pump capacity
+    if options[:sizing_method].include? 'Percentage of Peak Load'
+      target_capacity = (options[:hp_sizing_per] / 100) * cap_blr
+      # outdoor temperaute corresponding to the target capacity
+      target_capacity_oat = NO_LOAD_OAT_C - (target_capacity * (NO_LOAD_OAT_C - hd_temp) / cap_blr)
+    else
+      target_capacity = (NO_LOAD_OAT_C - options[:hp_sizing_temp_c]) * cap_blr / (NO_LOAD_OAT_C - hd_temp)
+      target_capacity_oat = options[:hp_sizing_temp_c] # outdoor temperaute corresponding to the target capacity
+    end
+
+    # update the target capacity oat if it is below the heat pump cut off temperature
+    cutoff_c = options[:cutoff_c]
+    if target_capacity_oat < cutoff_c
+      runner.registerInfo("The target outdoor temperature for sizing #{target_capacity_oat.round(2)} oC is lower than the cutoff point #{cutoff_c.round(2)}oC. Sizing will be done based on the cut-off temperature. Only the backup heater will be used below the cut-off temperature.")
+      target_capacity_oat = cutoff_c
+      target_capacity = (NO_LOAD_OAT_C - cutoff_c) * cap_blr / (NO_LOAD_OAT_C - hd_temp)
+    end
+
+    # update the target capacity oat if it is below the heating design temperature
+    if target_capacity_oat < hd_temp
+      runner.registerInfo("The target outdoor temperature for sizing #{target_capacity_oat.round(2)} oC is lower than heating design temperatuure #{hd_temp.round(2)}oC. Sizing will be done based on the heating design temperature")
+      target_capacity_oat = hd_temp
+      target_capacity = (NO_LOAD_OAT_C - hd_temp) * cap_blr / (NO_LOAD_OAT_C - hd_temp)
+    end
+
+    # performance cuve output at the target oat and hot water setpoint
+    # TODO: the curve is 1 near 47 F outdoor air. It stays so when hpwh_Design_OAT says that the capacity is rated at another temperature
+    constant, x, x2, y, y2, xy = HEAT_PUMP_CAPACITY
+    capft_target_oat = constant +
+                       (x * hw_setpoint_c) +
+                       (x2 * (hw_setpoint_c**2)) +
+                       (y * target_capacity_oat) +
+                       (y2 * (target_capacity_oat**2)) +
+                       (xy * target_capacity_oat * hw_setpoint_c)
+
+    # heat pump design capacity at the rated OAT, on which the performance curve values are based, with the derating for defrost
+    rated_capacity = target_capacity / capft_target_oat
+    rated_capacity /= defrost_derate_factor(options[:design_oat_f])
+
+    # Register info
+    runner.registerInfo("Boiler capacity is equal to #{cap_blr} W.")
+    runner.registerInfo("outdoor temperature corresponding to the target capacity is #{target_capacity_oat} ")
+    runner.registerInfo("The rated heat pump capacity at the design condition is #{rated_capacity} W.")
+    runner.registerInfo("Target heat pump capacity at the sizing OAT is #{target_capacity} W.")
+    runner.registerInfo("cutoff outdoor air temp is #{cutoff_c} ")
+
+    # total number of heat pumps needed. One that is enough has the capacity needed.
+    # TODO: several have the capacity of a whole unit each, so together up to a unit more than needed
+    units = (rated_capacity / unit_w).ceil
+    { units: units, capacity_w: units == 1 ? rated_capacity : unit_w }
+  end
+
+  # The share of its capacity a heat pump has left after defrosting.
+  # ref https://www.trane.com/content/dam/Trane/Commercial/global/products-systems/equipment/chillers/air-cooled/ascend/SYS-APG003A-EN_04252022.pdf
+  #
+  # TODO: this gets the outdoor air temperature the capacity is rated at, and not the one the heat pumps are sized at, where the
+  # coil ices: at the default of 47 F it is 0.98 and not the 0.89 of 17 F. It also jumps at 35 F, from 0.954 to 0.95, as it
+  # divides by 14 where the step is 15 F wide.
+  def defrost_derate_factor(oat_f)
+    if oat_f > 47
+      1
+    elsif oat_f > 35
+      ((0.03 / 12) * (oat_f - 35)) + 0.95
+    elsif oat_f > 20
+      ((0.05 / 14) * (oat_f - 20)) + 0.90
+    elsif oat_f > 5
+      ((0.05 / 15) * (oat_f - 5)) + 0.85
+    else
+      [((0.05 / 5) * oat_f) + 0.8, 0.8].max
+    end
+  end
+
+  # The curves of a heat pump, as they are in its entry of the spec.
+  def heat_pump_curves
+    temperatures = { type: 'Biquadratic', min_x: -40.0, max_x: 100.0, min_y: -40.0, max_y: 100.0, min_out: 0.05, max_out: 10.0 }
+    {
+      cap_ft: temperatures.merge(name: 'HPWH-Cap-fT', coefficients: HEAT_PUMP_CAPACITY),
+      eir_ft: temperatures.merge(name: 'HPWH-EIR-fT', coefficients: HEAT_PUMP_INPUT_RATIO),
+      eir_fplr: { type: 'Quadratic', name: 'HPWH-EIR-PLR', coefficients: HEAT_PUMP_PART_LOAD }
+    }
+  end
+
+  # A name no object of the model has: the one asked for, or that with the first number that makes it one.
+  #
+  # @param taken [Set<String>] the names in use, in lower case. The new name is added
+  # @param separator [String] goes before the number. A name of an EnergyManagementSystem object has no spaces
+  # @return [String] the name
+  def free_name(taken, name, separator = ' ')
+    base = name.sub(/#{separator}\d+\z/, '')
+    free = name
+    number = 0
+    free = "#{base}#{separator}#{number += 1}" while taken.include?(free.downcase)
+    taken << free.downcase
+    free
+  end
+
+  # The construction of the pipe of a heat pump loop that loses heat to the room it is in: 3/4 in type L copper, with 1/2 in of insulation.
+  # The HVAC spec refers to a construction by its name, so this is made in the model.
+  #
+  # @return [OpenStudio::Model::Construction] the construction
+  def add_pipe_construction(model)
+    # Material for 3/4in type L (heavy duty) copper pipe
+    copper_pipe = OpenStudio::Model::StandardOpaqueMaterial.new(model)
+    copper_pipe.setName('Copper pipe 0.75in type L')
+    copper_pipe.setRoughness('Smooth')
+    copper_pipe.setThickness(OpenStudio.convert(0.045, 'in', 'm').get)
+    copper_pipe.setThermalConductivity(386.0)
+    copper_pipe.setDensity(OpenStudio.convert(556, 'lb/ft^3', 'kg/m^3').get)
+    copper_pipe.setSpecificHeat(OpenStudio.convert(0.092, 'Btu/lb*R', 'J/kg*K').get)
+    copper_pipe.setThermalAbsorptance(0.9) # @todo find reference for property
+    copper_pipe.setSolarAbsorptance(0.7) # @todo find reference for property
+    copper_pipe.setVisibleAbsorptance(0.7) # @todo find reference for property
+
+    # pipe_insulation_thickness = 0.0127, # 1/2in
+    pipe_insulation_thickness_in = OpenStudio.convert(0.0127, 'm', 'in').get
+    insulation = OpenStudio::Model::StandardOpaqueMaterial.new(model)
+    insulation.setName("Fiberglass batt #{pipe_insulation_thickness_in.round(2)}in")
+    insulation.setRoughness('Smooth')
+    insulation.setThickness(OpenStudio.convert(pipe_insulation_thickness_in, 'in', 'm').get)
+    insulation.setThermalConductivity(OpenStudio.convert(0.46, 'Btu*in/hr*ft^2*R', 'W/m*K').get)
+    insulation.setDensity(OpenStudio.convert(0.7, 'lb/ft^3', 'kg/m^3').get)
+    insulation.setSpecificHeat(OpenStudio.convert(0.2, 'Btu/lb*R', 'J/kg*K').get)
+    pipe_construction = OpenStudio::Model::Construction.new(model)
+    pipe_construction.setName("Copper pipe 0.75in type L with #{pipe_insulation_thickness_in.round(2)}in fiberglass batt")
+    pipe_construction.setLayers([insulation, copper_pipe])
+    pipe_construction
+  end
+
+  # The HVAC creator spec of the upgrade: for each boiler a loop with air source heat pumps, and a heat exchanger in front of the
+  # boiler through which that loop heats the hot water. An EnergyManagementSystem program turns a loop off in the cold. See
+  # OpenstudioStandards::HVAC.apply_hvac, and docs/HVACCreator.md of comstock-typical, for what a spec can hold.
+  #
+  # TODO: every boiler gets a loop with heat pumps of its own.
+  #
+  # @param model [OpenStudio::Model::Model] the model, which this only reads
+  # @param upgrades [Array<Hash>] the boilers, each with the units and the capacity_w of its heat pumps
+  # @param setpoint_managers [Array<OpenStudio::Model::SetpointManagerScheduled>] those of the hot water loop
+  # @param resized_loops [Array<OpenStudio::Model::PlantLoop>] the loops that get the setpoint as their design temperature
+  # @param pipe_construction [String] name of the construction of a pipe that loses heat
+  # @return [Hash] the spec
+  def upgrade_spec(model, upgrades, setpoint_managers, resized_loops, hw_setpoint_c, options, pipe_construction)
+    taken = model.objects.map { |object| object.nameString.downcase }.to_set
+    hot_water_loop = upgrades.first[:boiler].plantLoop.get
+    setpoint, pipe_air, pipe_velocity = ['Heat Pump Heating Temperature Setpoint', 'HP Pipe Ambient Schedule', 'HP Piping Air Velocity Schedule'].map { |name| free_name(taken, name) }
+    sensor, calling_manager = ['OATVestibule', 'Programs_At_Beginning_Of_Timestep'].map { |name| free_name(taken, name, '_') }
+    schedules = [{ name: setpoint, value_c: hw_setpoint_c }, { name: pipe_air, value_c: 21.1111 }, { name: pipe_velocity, value: 0.3 }]
+
+    # updating the setpoint managers to match the heat pump setpoint schedule
+    changed_loops = [hot_water_loop, *resized_loops].uniq(&:handle).map do |plant_loop|
+      entry = { existing: true, name: plant_loop.nameString }
+      entry[:design_info] = { supply_temp_c: hw_setpoint_c } if resized_loops.map(&:handle).include?(plant_loop.handle)
+      entry[:controls] = setpoint_managers.map { |manager| { spm_type: 'Scheduled', name: manager.nameString, spm_sch_name: setpoint } } if plant_loop.handle == hot_water_loop.handle && !setpoint_managers.empty?
+      entry
+    end
+
+    parts = upgrades.map do |upgrade|
+      loop_name = free_name(taken, 'Heat Pump Loop')
+      loop_setpoint, availability = ['HP Loop Supply Temp Schedule', "#{loop_name} Availability Schedule"].map { |name| free_name(taken, name) }
+      actuator, program = ["#{loop_name.tr(' ', '_')}_Availability", 'Availability_Schedule_Program_by_Line'].map { |name| free_name(taken, name, '_') }
+      bypass = ->(side) { { obj_type: 'PipeAdiabatic', name: free_name(taken, "#{loop_name} #{side} Bypass") } }
+      heat_pumps = Array.new(upgrade[:units]) do |index|
+        { obj_type: 'HeatPumpPlantLoopEIRHeating', name: free_name(taken, "HeatPump #{index + 1}"), condenser_type: 'AirSource', capacity_w: upgrade[:capacity_w], cop: options[:cop], **heat_pump_curves }
+      end
+      {
+        schedules: [{ name: loop_setpoint, value_c: hw_setpoint_c, constant_object: true }, { name: availability, value: 1.0, constant_object: true }],
+        plant_loop: {
+          name: loop_name,
+          role: 'intermediate',
+          design_info: { loop_type: 'Heating', supply_temp_c: hw_setpoint_c },
+          max_loop_temp_c: 100.0,
+          min_loop_temp_c: 10.0,
+          load_distribution_scheme: 'SequentialLoad',
+          availability: { schedule_name: availability },
+          controls: [{ spm_type: 'Scheduled', name: free_name(taken, 'HP Loop Supply Temp Setpoint Manager'), spm_sch_name: loop_setpoint }],
+          # 15 ft for primary pump for a priamry-secondary system based on Appendix G
+          supply_inlet_components: [{ obj_type: 'PumpConstantSpeed', name: free_name(taken, 'Heat pump circulation Pump'), pump_head_pa: 44834.7 }],
+          # the pipes are given one by one: the usual ones of the creator are more, and each pipe that EnergyPlus works through
+          # changes the results a little
+          loop_pipes: false,
+          supply_branches: [bypass.call('Supply Equipment'), *heat_pumps].map { |component| [component] },
+          demand_components: [bypass.call('Coil')],
+          # heat loss pipe to avoid heat build up from pump operation due to adiabatic piping assumptions
+          # TODO: it has the length and the diameter OpenStudio gives a pipe (100 m, 5 cm), whatever the size of the building
+          demand_inlet_components: [{ obj_type: 'PipeIndoor', name: free_name(taken, "#{loop_name} Demand Inlet Pipe"), construction_name: pipe_construction, air_temp_sch_name: pipe_air, air_velocity_sch_name: pipe_velocity }]
+        },
+        heat_exchanger: {
+          operation: 'add_to',
+          select: { what: 'plant_loop', name: hot_water_loop.nameString },
+          before: { name: upgrade[:boiler].nameString },
+          supply_components: [{ obj_type: 'HeatExchangerFluidToFluid', name: free_name(taken, 'HX for heat pump'), plant_loop_name: loop_name, hx_mode_type: 'Ideal', control_type: 'UncontrolledOn', hx_end_use: 'LoopToLoop' }]
+        },
+        actuator: { name: actuator, component_name: availability, component_type: 'Schedule:Constant', control_type: 'Schedule Value' },
+        # EMS code to turn of the heat pump if outdoor air temp is lower than the cut off temperature
+        program: { name: program, body: "IF #{sensor} > #{options[:cutoff_c]}\nSET #{actuator} = 1\nELSE\nSET #{actuator} = 0\nENDIF" }
+      }
+    end
+
+    {
+      schedules: schedules + parts.flat_map { |part| part[:schedules] },
+      plant_loop_info: changed_loops + parts.map { |part| part[:plant_loop] },
+      retrofit_info: parts.map { |part| part[:heat_exchanger] },
+      ems_info: [{
+        sensors: [{ name: sensor, variable: 'Site Outdoor Air Drybulb Temperature', keyname: 'Environment' }],
+        actuators: parts.map { |part| part[:actuator] },
+        programs: parts.map { |part| part[:program] },
+        calling_managers: [{ name: calling_manager, calling_point: 'BeginZoneTimestepAfterInitHeatBalance', program_names: parts.map { |part| part[:program][:name] } }]
+      }]
+    }
+  end
+
+  # Autosize what the hot water temperature decides, which can have a size for the old one: pumps, coils, and the water flows of the
+  # units and terminals the coils are in.
+  #
+  # The HVAC spec can autosize a hot water loop as a whole (autosize_flows). That is not used: it autosizes the flow of the loop as
+  # well, and leaves the pumps of other loops, so the buildings would not be those this measure made before.
+  def autosize_heating(model, hw_setpoint_c)
+    model.getPlantLoops.each do |plant_loop|
+      # TODO: this autosizes the pumps of all loops, those of chilled, condenser and service water too, and no headered pumps
+      plant_loop.supplyComponents.each do |component|
+        pump = [component.to_PumpVariableSpeed, component.to_PumpConstantSpeed].find(&:is_initialized)
+        next if pump.nil?
+
+        pump.get.autosizeRatedFlowRate
+        pump.get.autosizeRatedPowerConsumption
+      end
+
+      # autosizing coil properties and adjusting rated inlete water temperature to match the HP boiler setpoint
+      plant_loop.demandComponents.each do |component|
+        if component.to_CoilHeatingWater.is_initialized
+          coil = component.to_CoilHeatingWater.get
+          coil.autosizeUFactorTimesAreaValue
+          coil.autosizeMaximumWaterFlowRate
+          coil.autosizeRatedCapacity
+          coil.setRatedInletWaterTemperature(hw_setpoint_c)
+          coil.setRatedOutletWaterTemperature(hw_setpoint_c - plant_loop.sizingPlant.loopDesignTemperatureDifference.to_f)
+        elsif component.to_CoilHeatingWaterBaseboard.is_initialized
+          coil = component.to_CoilHeatingWaterBaseboard.get
+          coil.autosizeUFactorTimesAreaValue
+          coil.autosizeMaximumWaterFlowRate
+          coil.autosizeHeatingDesignCapacity
+        end
+      end
+    end
+
+    model.getSizingSystems.each(&:autosizeHeatingDesignCapacity)
+
+    # autosizing the Maximum Hot Water/steam Flow Rate.
+    model.getAirTerminalSingleDuctVAVReheats.each(&:autosizeMaximumHotWaterOrSteamFlowRate)
+    # other terminals and zone equipment keep the flow hard-sized at the old setpoint; EnergyPlus sizes their coils to
+    # it and fails at 140F when loads drop (Package_3 fan coils: 'Autosizing of heating coil UA failed')
+    hw_coil = ->(coil) { coil.to_CoilHeatingWater.is_initialized }
+    (model.getZoneHVACFourPipeFanCoils + model.getZoneHVACUnitHeaters + model.getAirTerminalSingleDuctConstantVolumeFourPipeInductions).each do |e|
+      e.autosizeMaximumHotWaterFlowRate if hw_coil.call(e.heatingCoil)
+    end
+    (model.getAirTerminalSingleDuctConstantVolumeReheats + model.getAirTerminalSingleDuctParallelPIUReheats +
+     model.getAirTerminalSingleDuctSeriesPIUReheats + model.getAirTerminalSingleDuctVAVHeatAndCoolReheats).each do |t|
+      t.autosizeMaximumHotWaterorSteamFlowRate if hw_coil.call(t.reheatCoil)
+    end
+  end
+
   # define what happens when the measure is run
   def run(model, runner, user_arguments)
     super(model, runner, user_arguments)
@@ -224,7 +556,6 @@ class ReplaceBoilerWithHeatPump < OpenStudio::Measure::ModelMeasure
 
     # Unit conversion
     hpwh_cutoff_t = OpenStudio.convert(hpwh_cutoff_t_f, 'F', 'C').get
-    hpwh_design_oat = OpenStudio.convert(hpwh_design_oat_f, 'F', 'C').get
 
     bu_type = runner.getStringArgumentValue('bu_type', user_arguments)
 
@@ -238,74 +569,8 @@ class ReplaceBoilerWithHeatPump < OpenStudio::Measure::ModelMeasure
       runner.registerWarning("#{hw_setpoint_f}F is above or near the limit of the HP performance curves. If the simulation fails with cooling capacity less than 0, you have exceeded performance limits. Consider setting max temp to less than 160F.")
     end
 
-    # use OS standards build
-    std = Standard.build('NREL ZNE Ready 2017')
-
-    # heat pump performance curve coefficients
-    # performace curve data for the heat pump
-    hpwh_cap_coefficient1constant = 0.883027485
-    hpwh_cap_coefficient2x = -0.001651307
-    hpwh_cap_coefficient3xpow2 = 1.44E-05
-    hpwh_cap_coefficient4y = 0.018333846
-    hpwh_cap_coefficient5ypow2 = 3.63958E-05
-    hpwh_cap_coefficient6xtimesy = -2.0405E-05
-
-    hpwh_eir_coefficient1constant = 0.841776467
-    hpwh_eir_coefficient2x = 0.006485039
-    hpwh_eir_coefficient3xpow2 = -8.68E-06
-    hpwh_eir_coefficient4y = -0.027367731
-    hpwh_eir_coefficient5ypow2 = 0.000187536
-    hpwh_eir_coefficient6xtimesy = 0.000108196
-
-    hpwh_eir_plr_coefficient1constant = 1.25
-    hpwh_eir_plr_coefficient2x = -0.25
-    hpwh_eir_plr_coefficient3xpow2 = 0
-
-    if keep_setpoint == true # keep the origional hot water setpoint
-      # get boiler hot water schedule that will be used as a default
-      scheds = []
-      loops = model.getPlantLoops
-      loops.each do |l|
-        if l.name.get.to_s == 'Hot Water Loop'
-          l.supplyComponents.each do |supply_comp|
-            if supply_comp.to_BoilerHotWater.is_initialized
-              l.supplyOutletNode.setpointManagers.each do |spm|
-                sched = spm.to_SetpointManagerScheduled.get.schedule
-                scheds << sched
-              end
-            end
-          end
-        end
-      end
-
-      # extracting hot water setpoint temperature value to apply for the heat pump setpoint
-      sched = scheds[0]
-      day_value = sched.to_ScheduleRuleset.get.defaultDaySchedule
-      hw_setpoint_c = day_value.values[0].to_f
-    else # assign a new hot water setpoint based on user input
-      hw_setpoint_c = OpenStudio.convert(hw_setpoint_f, 'F', 'C').get
-    end
-
-    # new schedule object for hot water setpoint
-    sched = OpenStudio::Model::ScheduleRuleset.new(model, hw_setpoint_c)
-    sched.setName('Heat Pump Heating Temperature Setpoint')
-    sched.defaultDaySchedule.setName('Heat Pump Heating Temperature Setpoint Default')
-
     # Find all ng boilers in the hot water loop
-    whtrs = []
-    loops = model.getPlantLoops
-    loops.each do |l|
-      if l.name.get.to_s == 'Hot Water Loop'
-        l.supplyComponents.each do |supply_comp|
-          if supply_comp.to_BoilerHotWater.is_initialized
-            wheater = supply_comp.to_BoilerHotWater.get
-            if wheater.fuelType.to_s == 'NaturalGas'
-              whtrs << wheater
-            end
-          end
-        end
-      end
-    end
+    whtrs = gas_boilers(model)
 
     # don't apply this measure if no ng boiler exist in the hot water loop
     if whtrs.empty?
@@ -313,21 +578,32 @@ class ReplaceBoilerWithHeatPump < OpenStudio::Measure::ModelMeasure
       return true
     end
 
-    # get boilers capacity
-    tot_blr_cap = 0
-    cap_blr = []
-    whtrs.each do |whtr|
-      if whtr.nominalCapacity.is_initialized
-        cap_blr << whtr.nominalCapacity.get.to_f
-      elsif whtr.autosizedNominalCapacity.is_initialized
-        cap_blr << whtr.autosizedNominalCapacity.get.to_f
-      else
-        cap_blr << 0
+    hot_water_loop = whtrs.first.plantLoop.get
+    setpoint_managers = scheduled_setpoint_managers(runner, hot_water_loop)
+    return false if setpoint_managers.nil?
+
+    # keep the origional hot water setpoint, or assign a new one based on user input
+    hw_setpoint_c = keep_setpoint ? existing_setpoint_c(runner, hot_water_loop, setpoint_managers) : OpenStudio.convert(hw_setpoint_f, 'F', 'C').get
+    return false if hw_setpoint_c.nil?
+
+    # changing hardsized heating coil values by autosizing, only for a new setpoint and if user choose to
+    # TODO: with a new setpoint and autosize_hc false the design temperature of the hot water loop stays that of the old setpoint
+    resize = !keep_setpoint && autosize_hc
+    resized_loops = resize ? hot_water_loops(model) : []
+    if resize
+      # a coil is rated with the temperature difference of its loop
+      other_coils = model.getCoilHeatingWaters.select { |coil| coil.plantLoop.is_initialized && !resized_loops.map(&:handle).include?(coil.plantLoop.get.handle) }
+      unless other_coils.empty?
+        runner.registerError("#{other_coils.map(&:nameString).join(', ')}: on a loop that is not a Hot Water Loop, cannot size the heating coils for the new setpoint.")
+        return false
       end
     end
 
     # estimating total ng boilers heating capacity in the hot water loop
-    cap_blr.each { |val| tot_blr_cap += val }
+    tot_blr_cap = whtrs.sum do |whtr|
+      capacity = [whtr.nominalCapacity, whtr.autosizedNominalCapacity].find(&:is_initialized)
+      capacity.nil? ? 0 : capacity.get.to_f
+    end
 
     #### unitary systems consideration #####
     # if the model has unitary systems that are autosized without specifying the flow rate method during heating operation, running the 'autosizing' measure will crush with
@@ -352,7 +628,7 @@ class ReplaceBoilerWithHeatPump < OpenStudio::Measure::ModelMeasure
     end
 
     # perform autosizing to find boiler capacity if hard coded values don't exist in the model
-    if tot_blr_cap.nil? || tot_blr_cap == 0
+    if tot_blr_cap == 0
       # Make the standard applier
       standard = Standard.build('ComStock DOE Ref Pre-1980')
 
@@ -367,380 +643,47 @@ class ReplaceBoilerWithHeatPump < OpenStudio::Measure::ModelMeasure
       model.applySizingValues
     end
 
-    ##### main loop for adding of heat pump #########
+    ##### adding of heat pumps #########
+    # what each boiler gets, worked out for all of them before anything is changed
+    options = { sizing_method: sizing_method, hp_sizing_per: hp_sizing_per_100, hp_sizing_temp_c: hp_sizing_temp, cutoff_c: hpwh_cutoff_t, design_oat_f: hpwh_design_oat_f, cop: cop }
+    unit_w = hp_des_cap * 1000
+    upgrades = []
     whtrs.each do |whtr|
-      # updating hot water loop setpoint manager value
-      loops = model.getPlantLoops
-      loops.each do |l|
-        l.supplyComponents.each do |c|
-          if c.name.to_s == whtr.name.to_s
-            l.supplyOutletNode.setpointManagers.each do |spm|
-              sch = spm.to_SetpointManagerScheduled.get
-              sch.setSchedule(sched) # updating the setpoint manager to match the heatpump setpoint schedule
-            end
-          end
-        end
-      end
+      heat_pumps = heat_pumps_for(runner, model, whtr, hw_setpoint_c, options, unit_w)
+      return false if heat_pumps.nil?
 
-      # getting winter design day temperature for heat pump sizing application
-      hd_temps = []
-      dds = model.getDesignDays
-      dds.each do |dd|
-        dt = dd.dayType
-        dt_name = dd.name.get
-        if dt.include?('WinterDesignDay') && dt_name.include?('99.6% Condns DB')
-          hd_temps << dd.maximumDryBulbTemperature.to_f # heating design temperature
-          runner.registerInfo("Winter design day temperature is  #{dd.maximumDryBulbTemperature.to_f} oC")
-        end
-      end
+      # TODO: when one heat pump is enough for a boiler, its capacity takes the place of hp_des_cap for the boilers after it
+      unit_w = heat_pumps[:capacity_w]
+      upgrades << heat_pumps.merge(boiler: whtr)
+    end
 
-      if hd_temps.empty?
-        hd_temp = 0
-        runner.registerInfo('Winter design day temperature not found in the model. A default value of 32oF(0oC) is used')
-      else
-        hd_temp = hd_temps[0]
-      end
+    pipe_construction = add_pipe_construction(model)
+    spec = upgrade_spec(model, upgrades, setpoint_managers, resized_loops, hw_setpoint_c, options, pipe_construction.nameString)
+    begin
+      OpenstudioStandards::HVAC.apply_hvac(model, spec, strict: true, trial: false)
+    rescue ArgumentError => e
+      runner.registerError("Could not add the heat pumps: #{e.message}")
+      return false
+    end
 
-      if whtr.nominalCapacity.is_initialized
-        cap_blr = whtr.nominalCapacity.get.to_f
-      else
-        runner.registerError("For #{whtr.name} capacity is not available, cannot apply this measure.")
-        return true
-      end
-
-      # estimation of target heat pump capacity
-      if sizing_method.include? 'Percentage of Peak Load'
-        target_capacity = (hp_sizing_per_100 / 100) * cap_blr
-        # outdoor temperaute corresponding to the target capacity. 15.56oc(60oF) is assumed outdoor air temperature for enabling heating
-        target_capacity_oat = 15.56 - (target_capacity * (15.56 - hd_temp) / cap_blr)
-      else
-        target_capacity = (15.56 - hp_sizing_temp) * cap_blr / (15.56 - hd_temp)
-        target_capacity_oat = hp_sizing_temp # outdoor temperaute corresponding to the target capacity
-      end
-
-      # update the target capacity oat if it is below the heat pump cut off temperature
-      if target_capacity_oat < hpwh_cutoff_t
-        runner.registerInfo("The target outdoor temperature for sizing #{target_capacity_oat.round(2)} oC is lower than the cutoff point #{hpwh_cutoff_t.round(2)}oC. Sizing will be done based on the cut-off temperature. Only the backup heater will be used below the cut-off temperature.")
-        target_capacity_oat = hpwh_cutoff_t # the target capacity oat will be updated by the cutoff temp and the sing will be done at the cut off temp in this case
-        target_capacity = (15.56 - hpwh_cutoff_t) * cap_blr / (15.56 - hd_temp)
-      end
-
-      # update the target capacity oat if it is below the heating design temperature
-      if target_capacity_oat < hd_temp
-        runner.registerInfo("The target outdoor temperature for sizing #{target_capacity_oat.round(2)} oC is lower than heating design temperatuure #{hd_temp.round(2)}oC. Sizing will be done based on the heating design temperature")
-        target_capacity_oat = hd_temp # the target capacity oat will be updated by the cutoff temp and the sing will be done at the cut off temp in this case
-        target_capacity = (15.56 - hd_temp) * cap_blr / (15.56 - hd_temp)
-      end
-
-      # performance cuve output at the target oat and hot water setpoint
-      capft_target_oat = hpwh_cap_coefficient1constant +
-                         (hpwh_cap_coefficient2x * hw_setpoint_c) +
-                         (hpwh_cap_coefficient3xpow2 * (hw_setpoint_c**2)) +
-                         (hpwh_cap_coefficient4y * target_capacity_oat) +
-                         (hpwh_cap_coefficient5ypow2 * (target_capacity_oat**2)) +
-                         (hpwh_cap_coefficient6xtimesy * target_capacity_oat * hw_setpoint_c)
-
-      # heat pump design capacity at the rated OAT
-      tar_cap_at_des_oat = target_capacity / capft_target_oat # target capacity of the heat pump at the hp design operating (rated) conditions based on which the performance curve values are computed
-
-      # defrost consideration
-      # ref https://www.trane.com/content/dam/Trane/Commercial/global/products-systems/equipment/chillers/air-cooled/ascend/SYS-APG003A-EN_04252022.pdf
-      if hpwh_design_oat_f > 47
-        derate_factor = 1
-      elsif hpwh_design_oat_f > 35
-        derate_factor = ((0.03 / 12) * (hpwh_design_oat_f - 35)) + 0.95
-      elsif hpwh_design_oat_f > 20
-        derate_factor = ((0.05 / 14) * (hpwh_design_oat_f - 20)) + 0.90
-      elsif hpwh_design_oat_f > 5
-        derate_factor = ((0.05 / 15) * (hpwh_design_oat_f - 5)) + 0.85
-      else
-        derate_factor = max(((0.05 / 5) * (hpwh_design_oat_f - 0)) + 0.8, 0.8)
-      end
-      tar_cap_at_des_oat /= derate_factor # updated target capacity after application of derate factor due to defrosting
-
-      # Register info
-      runner.registerInfo("Boiler capacity is equal to #{cap_blr} W.")
-      runner.registerInfo("outdoor temperature corresponding to the target capacity is #{target_capacity_oat} ")
-      runner.registerInfo("The rated heat pump capacity at the design condition is #{tar_cap_at_des_oat} W.")
-      runner.registerInfo("Target heat pump capacity at the sizing OAT is #{target_capacity} W.")
-      runner.registerInfo("cutoff outdoor air temp is #{hpwh_cutoff_t} ")
-
+    whtrs.each do |whtr|
       # back up heater consideration
       # replace the ng boiler by electric resistance boiler is user wants to remove the existing ng boiler
       if bu_type.include? 'New Electric Resistance Heater'
         runner.registerInfo("#{whtr.name} ng boiler was replaced by electric resisance water heater")
+        # TODO: it keeps the efficiency curve and the name of the gas boiler
         whtr.setFuelType('Electricity')
         whtr.setNominalThermalEfficiency(1.0)
       else
         runner.registerInfo("#{whtr.name} ng boiler is used as backup water heater")
       end
-
-      inlet = whtr.inletModelObject.get.to_Node.get
-      outlet = whtr.outletModelObject.get.to_Node.get
-
-      ### Creating Heat Pump Loop #######
-      # Add HX to connect secondary and primary loop
-      heat_exchanger = OpenStudio::Model::HeatExchangerFluidToFluid.new(model)
-      heat_exchanger.setName('HX for heat pump')
-      heat_exchanger.setHeatExchangeModelType('Ideal')
-      heat_exchanger.setControlType('UncontrolledOn')
-      heat_exchanger.setHeatTransferMeteringEndUseType('LoopToLoop')
-      heat_exchanger.addToNode(inlet)
-
-      # create new hot water loop
-      hp_loop = OpenStudio::Model::PlantLoop.new(model)
       runner.registerInfo('Heat Pump Loop added.')
-      hp_loop.setName('Heat Pump Loop')
-      hp_loop.setMaximumLoopTemperature(100.0)
-      hp_loop.setMinimumLoopTemperature(10.0)
-      hp_loop.setLoadDistributionScheme('SequentialLoad')
-      hp_loop_sizing = hp_loop.sizingPlant
-      hp_loop_sizing.setLoopType('Heating')
-      hp_loop_sizing.setDesignLoopExitTemperature(hw_setpoint_c)
-
-      # create and add a pump to the loop
-      pump = OpenStudio::Model::PumpConstantSpeed.new(model)
-      pump.setName('Heat pump circulation Pump')
-      pump.setRatedPumpHead(44834.7) # 15 ft for primary pump for a priamry-secondary system based on Appendix G
-      pump.addToNode(hp_loop.supplyInletNode)
-
-      # create a scheduled setpoint manager
-      hp_temp_sch = OpenStudio::Model::ScheduleConstant.new(model)
-      hp_temp_sch.setName('HP Loop Supply Temp Schedule')
-      hp_temp_sch.setValue(hw_setpoint_c)
-      hp_setpoint_manager = OpenStudio::Model::SetpointManagerScheduled.new(model, hp_temp_sch)
-      hp_setpoint_manager.setName('HP Loop Supply Temp Setpoint Manager')
-      hp_setpoint_manager.addToNode(hp_loop.supplyOutletNode)
-
-      air_temp_surrounding_piping = 21.1111
-      # Service water heating piping heat loss scheduled air temperature
-      wh_piping_air_temp_c = air_temp_surrounding_piping
-      wh_piping_air_temp_f = OpenStudio.convert(wh_piping_air_temp_c, 'C', 'F').get
-      wh_piping_air_temp_sch = OpenStudio::Model::ScheduleRuleset.new(model)
-      wh_piping_air_temp_sch.setName('HP Pipe Ambient Schedule')
-      wh_piping_air_temp_sch.defaultDaySchedule.setName('HP Pipe Ambient Schedule Default')
-      wh_piping_air_temp_sch.defaultDaySchedule.addValue(OpenStudio::Time.new(0, 24, 0, 0), wh_piping_air_temp_c)
-
-      # Service water heating piping heat loss scheduled air velocity
-      wh_piping_air_velocity_m_per_s = 0.3
-      wh_piping_air_velocity_mph = OpenStudio.convert(wh_piping_air_velocity_m_per_s, 'm/s', 'mile/hr').get
-      wh_piping_air_velocity_sch = OpenStudio::Model::ScheduleRuleset.new(model)
-      wh_piping_air_velocity_sch.setName('HP Piping Air Velocity Schedule')
-      wh_piping_air_velocity_sch.defaultDaySchedule.setName("HP Piping Air Velocity Default - #{wh_piping_air_velocity_mph.round(2)}mph")
-      wh_piping_air_velocity_sch.defaultDaySchedule.addValue(OpenStudio::Time.new(0, 24, 0, 0), wh_piping_air_velocity_m_per_s)
-
-      # Construction for pipe
-      pipe_construction = OpenStudio::Model::Construction.new(model)
-      # Material for 3/4in type L (heavy duty) copper pipe
-      copper_pipe = OpenStudio::Model::StandardOpaqueMaterial.new(model)
-      copper_pipe.setName('Copper pipe 0.75in type L')
-      copper_pipe.setRoughness('Smooth')
-      copper_pipe.setThickness(OpenStudio.convert(0.045, 'in', 'm').get)
-      copper_pipe.setThermalConductivity(386.0)
-      copper_pipe.setDensity(OpenStudio.convert(556, 'lb/ft^3', 'kg/m^3').get)
-      copper_pipe.setSpecificHeat(OpenStudio.convert(0.092, 'Btu/lb*R', 'J/kg*K').get)
-      copper_pipe.setThermalAbsorptance(0.9) # @todo find reference for property
-      copper_pipe.setSolarAbsorptance(0.7) # @todo find reference for property
-      copper_pipe.setVisibleAbsorptance(0.7) # @todo find reference for property
-
-      # pipe_insulation_thickness = 0.0127, # 1/2in
-      pipe_insulation_thickness_in = OpenStudio.convert(0.0127, 'm', 'in').get
-      insulation = OpenStudio::Model::StandardOpaqueMaterial.new(model)
-      insulation.setName("Fiberglass batt #{pipe_insulation_thickness_in.round(2)}in")
-      insulation.setRoughness('Smooth')
-      insulation.setThickness(OpenStudio.convert(pipe_insulation_thickness_in, 'in', 'm').get)
-      insulation.setThermalConductivity(OpenStudio.convert(0.46, 'Btu*in/hr*ft^2*R', 'W/m*K').get)
-      insulation.setDensity(OpenStudio.convert(0.7, 'lb/ft^3', 'kg/m^3').get)
-      insulation.setSpecificHeat(OpenStudio.convert(0.2, 'Btu/lb*R', 'J/kg*K').get)
-      pipe_construction.setName("Copper pipe 0.75in type L with #{pipe_insulation_thickness_in.round(2)}in fiberglass batt")
-      pipe_construction.setLayers([insulation, copper_pipe])
-
-      # add pipes
-      hp_demand_outlet_pipe = OpenStudio::Model::PipeAdiabatic.new(model)
-      hp_supply_bypass_pipe = OpenStudio::Model::PipeAdiabatic.new(model)
-      hp_demand_bypass_pipe = OpenStudio::Model::PipeAdiabatic.new(model)
-
-      # heat loss pipe to avoid heat build up from pump operation due to adiabatic piping assumptions
-      hp_demand_inlet_pipe = OpenStudio::Model::PipeIndoor.new(model)
-      hp_demand_inlet_pipe.setConstruction(pipe_construction)
-      hp_demand_inlet_pipe.setEnvironmentType('Schedule')
-      hp_demand_inlet_pipe.setPointer(7, wh_piping_air_temp_sch.handle)
-      hp_demand_inlet_pipe.setPointer(8, wh_piping_air_velocity_sch.handle)
-
-      hp_loop.addSupplyBranchForComponent(hp_supply_bypass_pipe)
-      hp_loop.addDemandBranchForComponent(hp_demand_bypass_pipe)
-      hp_demand_inlet_pipe.addToNode(hp_loop.demandInletNode)
-      hp_demand_outlet_pipe.addToNode(hp_loop.demandOutletNode)
-
-      # add water connections to the loop
-      hp_loop.addDemandBranchForComponent(heat_exchanger)
-
-      # total number of heat pumps  needed based on a heat pump capacity of "hp_des_cap" per unit provided by users
-      no_hps = (tar_cap_at_des_oat / (hp_des_cap * 1000)).ceil
-
-      # if the tar_cap_at_des_oat is less than the hp_des_cap, the tar_cap_at_des_oat will be used for sizing.
-      if no_hps == 1
-        hp_des_cap = tar_cap_at_des_oat / 1000
-      end
-
-      # adding heat pumps to the loop
-      (1..no_hps).each do |hp|
-        # create air source heat pump object
-        heatpump = OpenStudio::Model::HeatPumpPlantLoopEIRHeating.new(model)
-        heatpump.setName("HeatPump #{hp}")
-        heatpump.autosizedLoadSideReferenceFlowRate
-        heatpump.autosizedSourceSideReferenceFlowRate
-        heatpump.setReferenceCapacity(hp_des_cap * 1000)
-        heatpump.setCondenserType('AirSource')
-        heatpump.setReferenceCoefficientofPerformance(cop)
-
-        # Updating heat pump performance curve coefficients
-        hpwh_cap = OpenStudio::Model::CurveBiquadratic.new(model)
-        hpwh_cap.setName('HPWH-Cap-fT')
-        hpwh_cap.setCoefficient1Constant(hpwh_cap_coefficient1constant)
-        hpwh_cap.setCoefficient2x(hpwh_cap_coefficient2x)
-        hpwh_cap.setCoefficient3xPOW2(hpwh_cap_coefficient3xpow2)
-        hpwh_cap.setCoefficient4y(hpwh_cap_coefficient4y)
-        hpwh_cap.setCoefficient5yPOW2(hpwh_cap_coefficient5ypow2)
-        hpwh_cap.setCoefficient6xTIMESY(hpwh_cap_coefficient6xtimesy)
-        hpwh_cap.setMinimumValueofx(-40.0)
-        hpwh_cap.setMaximumValueofx(100.0)
-        hpwh_cap.setMinimumValueofy(-40.0)
-        hpwh_cap.setMaximumValueofy(100.0)
-        hpwh_cap.setMaximumCurveOutput(10)
-        hpwh_cap.setMinimumCurveOutput(0.05)
-        hpwh_cap.setInputUnitTypeforX('Temperature')
-        hpwh_cap.setInputUnitTypeforY('Temperature')
-
-        hpwh_eir = OpenStudio::Model::CurveBiquadratic.new(model)
-        hpwh_eir.setName('HPWH-EIR-fT')
-        hpwh_eir.setCoefficient1Constant(hpwh_eir_coefficient1constant)
-        hpwh_eir.setCoefficient2x(hpwh_eir_coefficient2x)
-        hpwh_eir.setCoefficient3xPOW2(hpwh_eir_coefficient3xpow2)
-        hpwh_eir.setCoefficient4y(hpwh_eir_coefficient4y)
-        hpwh_eir.setCoefficient5yPOW2(hpwh_eir_coefficient5ypow2)
-        hpwh_eir.setCoefficient6xTIMESY(hpwh_eir_coefficient6xtimesy)
-        hpwh_eir.setMinimumValueofx(-40.0)
-        hpwh_eir.setMaximumValueofx(100.0)
-        hpwh_eir.setMinimumValueofy(-40.0)
-        hpwh_eir.setMaximumValueofy(100.0)
-        hpwh_eir.setMaximumCurveOutput(10)
-        hpwh_eir.setMinimumCurveOutput(0.05)
-        hpwh_eir.setInputUnitTypeforX('Temperature')
-        hpwh_eir.setInputUnitTypeforY('Temperature')
-
-        hpwh_eir_plr = OpenStudio::Model::CurveQuadratic.new(model)
-        hpwh_eir_plr.setName('HPWH-EIR-PLR')
-        hpwh_eir_plr.setCoefficient1Constant(hpwh_eir_plr_coefficient1constant)
-        hpwh_eir_plr.setCoefficient2x(hpwh_eir_plr_coefficient2x)
-        hpwh_eir_plr.setCoefficient3xPOW2(hpwh_eir_plr_coefficient3xpow2)
-
-        # assinging performance curves to the heat pump
-        heatpump.setCapacityModifierFunctionofTemperatureCurve(hpwh_cap)
-        heatpump.setElectricInputtoOutputRatioModifierFunctionofTemperatureCurve(hpwh_eir)
-        heatpump.setElectricInputtoOutputRatioModifierFunctionofPartLoadRatioCurve(hpwh_eir_plr)
-
-        # adding  the heat pump to the supply side of the heat pump loop
-        hp_loop.addSupplyBranchForComponent(heatpump)
-      end
-
-      # adding availability manager to heat pump loop. This is based on users cut-off temperature input
-      heat_pump_avail_sch = OpenStudio::Model::ScheduleConstant.new(model)
-      heat_pump_avail_sch.setValue(1.0)
-      low_temp_off = OpenStudio::Model::AvailabilityManagerScheduled.new(model)
-      low_temp_off.setSchedule(heat_pump_avail_sch)
-      heat_pump_avail_sch_var = OpenStudio::Model::OutputVariable.new('Schedule Value', model)
-      heat_pump_avail_sch_var.setKeyValue(heat_pump_avail_sch.name.to_s)
-      hp_loop.addAvailabilityManager(low_temp_off)
-
-      oat_db_c_sen = OpenStudio::Model::EnergyManagementSystemSensor.new(model, 'Site Outdoor Air Drybulb Temperature')
-      oat_db_c_sen.setName('OATVestibule')
-      oat_db_c_sen.setKeyName('Environment')
-
-      heat_pump_avail_sch_actuator = OpenStudio::Model::EnergyManagementSystemActuator.new(heat_pump_avail_sch, 'Schedule:Constant', 'Schedule Value')
-      heat_pump_avail_sch_prog = OpenStudio::Model::EnergyManagementSystemProgram.new(model)
-      heat_pump_avail_sch_prog.setName('Availability Schedule Program by Line')
-      # EMS code to turn of the heat pump if outdoor air temp is lower than the cut off temperature
-      heat_pump_avail_sch_prog_body = <<-EMS
-          IF #{oat_db_c_sen.handle} > #{hpwh_cutoff_t}
-            SET #{heat_pump_avail_sch_actuator.handle} = 1
-          ELSE
-            SET #{heat_pump_avail_sch_actuator.handle} = 0
-          ENDIF
-      EMS
-      heat_pump_avail_sch_prog.setBody(heat_pump_avail_sch_prog_body)
-      # List of EMS program manager objects
-      programs_at_beginning_of_timestep = OpenStudio::Model::EnergyManagementSystemProgramCallingManager.new(model)
-      programs_at_beginning_of_timestep.setName('Programs_At_Beginning_Of_Timestep')
-      programs_at_beginning_of_timestep.setCallingPoint('BeginZoneTimestepAfterInitHeatBalance')
-      programs_at_beginning_of_timestep.addProgram(heat_pump_avail_sch_prog)
-      ### End of creating Heat Pump Loop #######
-
-      # changing hardsized heating coil values by autosizing
-      # only change coil to autosize if user choose to autosize it
-      if (keep_setpoint != true) && (autosize_hc == true)
-        cls = []
-        loops = model.getPlantLoops
-
-        loops.each do |l|
-          loop_name = l.name.get
-          if loop_name.include?('Hot Water Loop')
-            # matching the hot water loop design exit temperature with the HP boiler setpoint
-            pl = l.sizingPlant
-            if pl.loopType.include?('Heating')
-              pl.setDesignLoopExitTemperature(hw_setpoint_c)
-              tempd = pl.loopDesignTemperatureDifference.to_f
-            end
-          end
-
-          # autosizing pump properties
-          l.supplyComponents.each do |supply_comp|
-            if supply_comp.to_PumpVariableSpeed.is_initialized
-              v_pump = supply_comp.to_PumpVariableSpeed.get
-              v_pump.autosizeRatedFlowRate
-              v_pump.autosizeRatedPowerConsumption
-            elsif supply_comp.to_PumpConstantSpeed.is_initialized
-              c_pump = supply_comp.to_PumpConstantSpeed.get
-              c_pump.autosizeRatedFlowRate
-              c_pump.autosizeRatedPowerConsumption
-            end
-          end
-
-          # autosizing coil properties and adjusting rated inlete water temperature to match the HP boiler setpoint
-          l.demandComponents.each do |dem_comp|
-            if dem_comp.to_CoilHeatingWater.is_initialized
-              h_coil = dem_comp.to_CoilHeatingWater.get
-              h_coil.autosizeUFactorTimesAreaValue
-              h_coil.autosizeMaximumWaterFlowRate
-              h_coil.autosizeRatedCapacity
-              h_coil.setRatedInletWaterTemperature(hw_setpoint_c)
-              h_coil.setRatedOutletWaterTemperature(hw_setpoint_c - tempd)
-            elsif dem_comp.to_CoilHeatingWaterBaseboard.is_initialized
-              h_coil = dem_comp.to_CoilHeatingWaterBaseboard.get
-              h_coil.autosizeUFactorTimesAreaValue
-              h_coil.autosizeMaximumWaterFlowRate
-              h_coil.autosizeHeatingDesignCapacity
-            end
-          end
-        end
-
-        sizings = model.getSizingSystems
-        sizings.each(&:autosizeHeatingDesignCapacity)
-
-        # autosizing the Maximum Hot Water/steam Flow Rate.
-        model.getAirTerminalSingleDuctVAVReheats.each(&:autosizeMaximumHotWaterOrSteamFlowRate)
-        # other terminals and zone equipment keep the flow hard-sized at the old setpoint; EnergyPlus sizes their coils to
-        # it and fails at 140F when loads drop (Package_3 fan coils: 'Autosizing of heating coil UA failed')
-        hw_coil = ->(coil) { coil.to_CoilHeatingWater.is_initialized }
-        (model.getZoneHVACFourPipeFanCoils + model.getZoneHVACUnitHeaters + model.getAirTerminalSingleDuctConstantVolumeFourPipeInductions).each do |e|
-          e.autosizeMaximumHotWaterFlowRate if hw_coil.call(e.heatingCoil)
-        end
-        (model.getAirTerminalSingleDuctConstantVolumeReheats + model.getAirTerminalSingleDuctParallelPIUReheats +
-         model.getAirTerminalSingleDuctSeriesPIUReheats + model.getAirTerminalSingleDuctVAVHeatAndCoolReheats).each do |t|
-          t.autosizeMaximumHotWaterorSteamFlowRate if hw_coil.call(t.reheatCoil)
-        end
-      end
     end
+
+    # report when the heat pumps can run
+    spec[:ems_info].first[:actuators].each { |actuator| OpenStudio::Model::OutputVariable.new('Schedule Value', model).setKeyValue(actuator[:component_name]) }
+
+    autosize_heating(model, hw_setpoint_c) if resize
 
     # Register final condition
     whs_ic = model.getBoilerHotWaters.size

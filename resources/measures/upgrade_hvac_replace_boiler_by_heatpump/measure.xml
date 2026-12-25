@@ -3,8 +3,8 @@
   <schema_version>3.1</schema_version>
   <name>replace_boiler_with_heat_pump</name>
   <uid>e5661219-4641-4140-8c83-a9d602e45ca7</uid>
-  <version_id>7c7fe317-e331-43d6-bb99-a84212d66f94</version_id>
-  <version_modified>2025-07-23T23:00:38Z</version_modified>
+  <version_id>4992f658-28eb-4e26-a34f-f81791453c95</version_id>
+  <version_modified>2026-12-25T04:24:42Z</version_modified>
   <xml_checksum>F0147A36</xml_checksum>
   <class_name>ReplaceBoilerWithHeatPump</class_name>
   <display_name>replace_boiler_by_heatpump</display_name>
@@ -221,7 +221,7 @@
       <filename>measure.rb</filename>
       <filetype>rb</filetype>
       <usage_type>script</usage_type>
-      <checksum>DDFCA550</checksum>
+      <checksum>DC4DB0AC</checksum>
     </file>
     <file>
       <filename>SmallHotel-2A.osm</filename>
@@ -233,7 +233,7 @@
       <filename>add_hpwh_test.rb</filename>
       <filetype>rb</filetype>
       <usage_type>test</usage_type>
-      <checksum>5C2289F4</checksum>
+      <checksum>8F5B2C70</checksum>
     </file>
   </files>
 </measure>

@@ -528,6 +528,16 @@ class ReplaceBoilerWithHeatPumpTest < Minitest::Test
     end
   end
 
+  # the original stopped with a NoMethodError here
+  def test_heat_pump_capacity_at_a_cold_rating_temperature
+    { 5.0 => 227_238.00, -10.0 => 241_440.38 }.each do |rating_temp_f, capacity_w|
+      model = boiler_model
+      result, = apply_measure(model, hp_des_cap: 1000.0, hpwh_Design_OAT: rating_temp_f)
+      assert_result('Success', result)
+      assert_units(heat_pump_loops(model).first, 1, capacity_w, delta: 0.5)
+    end
+  end
+
   def test_number_of_heat_pumps
     # 197.1 kW in units of the size asked for. One that is enough for all is no larger than needed
     { 40.0 => [5, 40_000.0], 100.0 => [2, 100_000.0], 197.0 => [2, 197_000.0], 198.0 => [1, 197_094.18] }.each do |unit_kw, (count, capacity_w)|
@@ -741,9 +751,39 @@ class ReplaceBoilerWithHeatPumpTest < Minitest::Test
     # one boiler has a capacity, so the measure makes no sizing run, and the other has none
     model = boiler_model(boilers: 2)
     model.getBoilerHotWaterByName('Boiler 2').get.autosizeNominalCapacity
-    result, = apply_measure(model)
+    before = model.numObjects
+    result, returned = apply_measure(model)
     assert_result('Fail', result)
+    refute(returned)
+    assert_equal(before, model.numObjects, 'the model is left as it was')
     assert(result.stepErrors.any? { |error| error.include?('For Boiler 2 capacity is not available') }, result.stepErrors.join(' | '))
+  end
+
+  # hot water loops the measure cannot give a setpoint, or sizes. The original stopped with a NoMethodError or a TypeError here
+  def test_setpoints_and_coils_it_cannot_change
+    reset = boiler_model
+    hot = hot_water_loop(reset)
+    hot.supplyOutletNode.setpointManagers.first.remove
+    assert(OpenStudio::Model::SetpointManagerOutdoorAirReset.new(reset).addToNode(hot.supplyOutletNode))
+    constant = boiler_model
+    schedule = OpenStudio::Model::ScheduleConstant.new(constant)
+    schedule.setValue(65.0)
+    hot_water_loop(constant).supplyOutletNode.setpointManagers.first.to_SetpointManagerScheduled.get.setSchedule(schedule)
+    other_coil = boiler_model
+    other = add_plant_loop(other_coil, 'Reheat Loop', 'Heating', 82.0, 11.0)
+    assert(other.addDemandBranchForComponent(OpenStudio::Model::CoilHeatingWater.new(other_coil, other_coil.alwaysOnDiscreteSchedule)))
+    [
+      [reset, {}, /setpoint of Hot Water Loop is not on a schedule/],
+      [constant, { keep_setpoint: true }, /setpoint of Hot Water Loop is not a schedule ruleset/],
+      [other_coil, {}, /on a loop that is not a Hot Water Loop/]
+    ].each do |model, arguments, message|
+      before = model.numObjects
+      result, returned = apply_measure(model, arguments)
+      assert_result('Fail', result)
+      refute(returned)
+      assert(result.stepErrors.any? { |error| error.match?(message) }, result.stepErrors.join(' | '))
+      assert_equal(before, model.numObjects, 'the model is left as it was')
+    end
   end
 
   def test_failed_sizing_run
