@@ -242,4 +242,50 @@ class HVACDCVTest < Minitest::Test
       assert_equal(set[:result].to_s, result.value.valueName.to_s)
     end
   end
+
+  # supporting method: the design specification outdoor air objects of the spaces of an air loop
+  def outdoor_air_objects(air_loop_hvac)
+    air_loop_hvac.thermalZones.flat_map(&:spaces).map(&:designSpecificationOutdoorAir).select(&:is_initialized).map(&:get)
+  end
+
+  # supporting method: the total outdoor air of a space per floor area, from its per-person and per-area rates
+  def space_outdoor_air_per_area(space)
+    dsn_oa = space.designSpecificationOutdoorAir
+    return nil if dsn_oa.empty?
+
+    (space.peoplePerFloorArea * dsn_oa.get.outdoorAirFlowperPerson) + dsn_oa.get.outdoorAirFlowperFloorArea
+  end
+
+  # the measure changes the model through an HVAC creator spec: every part of it has to be valid and have an effect
+  def test_spec_is_valid
+    ['LargeOffice_VAV_chiller_boiler', 'Outpatient_VAV_chiller_PFP_boxes'].each do |name|
+      model = load_model(models_for_tests.find { |path| File.basename(path, '.osm') == name })
+      runner = OpenStudio::Measure::OSRunner.new(OpenStudio::WorkflowJSON.new)
+      air_loops = model.getAirLoopHVACs.select { |air_loop_hvac| HVACDCV.air_loop_ineligibility(air_loop_hvac).nil? }
+      refute_empty(air_loops)
+
+      check = OpenstudioStandards::HVAC.check_hvac_spec(model, HVACDCV.dcv_spec(model, air_loops, runner))
+      assert(check[:valid], "#{name}: #{check[:errors].join("\n")}")
+      assert_empty(check[:warnings])
+    end
+  end
+
+  # other measures enable DCV on one air loop at a time: the others stay as they are, and no object is added or copied
+  def test_enable_dcv_on_one_air_loop
+    model = load_model(models_for_tests.find { |path| File.basename(path, '.osm') == 'Outpatient_VAV_chiller_PFP_boxes' })
+    runner = OpenStudio::Measure::OSRunner.new(OpenStudio::WorkflowJSON.new)
+    eligible = model.getAirLoopHVACs.select { |air_loop_hvac| HVACDCV.air_loop_ineligibility(air_loop_hvac).nil? }.sort_by { |air_loop_hvac| air_loop_hvac.name.to_s }
+    assert_operator(eligible.size, :>, 1)
+    count = model.getDesignSpecificationOutdoorAirs.size
+    total = eligible.first.thermalZones.flat_map(&:spaces).to_h { |space| [space, space_outdoor_air_per_area(space)] }.compact
+
+    HVACDCV.enable_dcv(model, eligible.first, nil, runner)
+    ventilation = eligible.map { |air_loop_hvac| air_loop_hvac.airLoopHVACOutdoorAirSystem.get.getControllerOutdoorAir.controllerMechanicalVentilation }
+    assert(ventilation.first.demandControlledVentilation)
+    assert_equal(model.alwaysOnDiscreteSchedule.handle, ventilation.first.availabilitySchedule.handle)
+    ventilation.drop(1).each { |controller| refute(controller.demandControlledVentilation) }
+    assert_equal(count, model.getDesignSpecificationOutdoorAirs.size)
+    outdoor_air_objects(eligible.first).each { |dsn_oa| assert_equal('Sum', dsn_oa.outdoorAirMethod) }
+    total.each { |space, before| assert_in_delta(before, space_outdoor_air_per_area(space), 1e-9, "#{space.name} has as much outdoor air as before") }
+  end
 end

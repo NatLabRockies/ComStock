@@ -63,60 +63,123 @@ class HVACExhaustAirEnergyOrHeatRecovery < OpenStudio::Measure::ModelMeasure
     return args
   end
 
-  # define what happens when the measure is run
+  # effectiveness at 100% air flow that the standards give an energy recovery wheel
+  STANDARDS_WHEEL_EFFECTIVENESS = { sens_eff_heat: 0.7, lat_eff_heat: 0.6, sens_eff_cool: 0.75, lat_eff_cool: 0.6 }.freeze
+
+  # design outdoor air flow rate of an air loop, used to size the wheel and to estimate wheel "fan" power
+  # design OA via the standards helper: it honours the Maximum method (Title 24 zones) and divides air changes
+  # per hour by 3600; the old hand sum always added per-area and per-person and divided air changes by 60
+  # @return [Double] flow rate m3/s
+  def design_outdoor_air_flow_m3_per_s(air_loop_hvac)
+    air_loop_hvac.thermalZones.sum { |z| OpenstudioStandards::ThermalZone.thermal_zone_get_outdoor_airflow_rate(z) * z.multiplier }
+  end
+
+  # wheel power that accounts for the added static pressure of the wheel
+  # fan efficiency ranges from 40-60% (Energy Modeling Guide for Very High Efficiency DOAS Final Report)
+  # @return [Double] power W
+  def wheel_power_w(oa_flow_m3_per_s, default_fan_efficiency = 0.55)
+    (oa_flow_m3_per_s * 174.188 / default_fan_efficiency) + ((oa_flow_m3_per_s * 0.9 * 124.42) / default_fan_efficiency)
+  end
+
+  # HVAC creator spec that gives air loops an energy recovery wheel in their outdoor air
   # Real energy recovery units stop the wheel and open bypass dampers when recovery would not help (90.1 section 6.5.6.1),
   # which removes the wheel's added fan pressure; EnergyPlus charges Nominal Electric Power whenever the HX is available.
   # An EMS program keeps the HX available only when it would warm or cool the outdoor air toward its outlet setpoint.
   # @param model [OpenStudio::Model::Model]
-  # @param hx [OpenStudio::Model::HeatExchangerAirToAirSensibleAndLatent] HX in the air loop's outdoor air system
-  # @param oa_sys [OpenStudio::Model::AirLoopHVACOutdoorAirSystem] the outdoor air system holding the HX
+  # @param air_loops [Array<OpenStudio::Model::AirLoopHVAC>] air loops with outdoor air and without energy recovery
+  # @param climate_zone [String] ASHRAE climate zone
+  # @param doas_type [String] 'ERV' for sensible and latent recovery, 'HRV' for sensible recovery alone
+  # @param std [Standard] the standard that names the type of the wheels
   # @param deadband_c [Double] temperature margin before the wheel runs, deg C
-  # @return [Boolean] true if the bypass control was added
-  def add_erv_bypass_control(model, hx, oa_sys, deadband_c = 0.5)
-    oa_node = oa_sys.outboardOANode
-    ra_node = oa_sys.returnAirModelObject
-    hx_out = hx.primaryAirOutletModelObject
-    return false unless oa_node.is_initialized && ra_node.is_initialized && hx_out.is_initialized
+  # @return [Hash] the spec
+  def energy_recovery_spec(model, air_loops, climate_zone, doas_type, std, deadband_c = 0.5)
+    spec = { schedules: [], air_system_info: [], retrofit_info: [], ems_info: [] }
+    first_tag = model.getEnergyManagementSystemPrograms.size + 1
+    air_loops.each_with_index do |air_loop_hvac, i|
+      air_loop_name = air_loop_hvac.name.to_s
+      hx_name = "#{air_loop_name} #{std.air_loop_hvac_energy_recovery_ventilator_type(air_loop_hvac, climate_zone)}"
+      bypass_schedule_name = "#{hx_name} Bypass Control"
+      spec[:schedules] << { name: bypass_schedule_name, value: 1.0, constant_object: true }
 
-    avail = OpenStudio::Model::ScheduleConstant.new(model)
-    avail.setName("#{hx.name} Bypass Control")
-    avail.setValue(1.0)
-    hx.setAvailabilitySchedule(avail)
+      # a system sized on all outdoor air bypasses the wheel only while economizing
+      sizing_system = air_loop_hvac.sizingSystem
+      bypass_type = sizing_system.allOutdoorAirinCooling && sizing_system.allOutdoorAirinHeating ? 'BypassWhenWithinEconomizerLimits' : 'BypassWhenOAFlowGreaterThanMinimum'
+      spec[:air_system_info] << { existing: true, name: air_loop_name, oa_control: { economizer: { heat_recovery_bypass_ctrl_type: bypass_type } } }
 
-    tag = "erv_bypass_#{model.getEnergyManagementSystemPrograms.size + 1}"
-    sensors = { 'toa' => ['System Node Temperature', oa_node.get.name.to_s],
-                'tra' => ['System Node Temperature', ra_node.get.name.to_s],
-                'tsp' => ['System Node Setpoint Temperature', hx_out.get.name.to_s] }
-    sensors.each do |var, (output, key)|
-      sensor = OpenStudio::Model::EnergyManagementSystemSensor.new(model, output)
-      sensor.setName("#{tag}_#{var}")
-      sensor.setKeyName(key)
+      hx = heat_exchanger_spec(hx_name, doas_type, design_outdoor_air_flow_m3_per_s(air_loop_hvac)).merge(schedule_name: bypass_schedule_name)
+      # setpoint manager OA pretreat, on the outlet of the wheel, to control it
+      spm = { spm_type: 'OAPretreat', min_setpt_c: -99.0, max_setpt_c: 99.0, min_setpt_hr_kgpkg: 0.00001, max_setpt_hr_kgpkg: 1.0 }
+      spec[:retrofit_info] << { operation: 'add_to', select: { what: 'air_loop', name: air_loop_name }, oa_components: [hx, spm] }
+
+      spec[:ems_info] << bypass_control_spec("erv_bypass_#{first_tag + i}", air_loop_name, hx_name, bypass_schedule_name, deadband_c)
     end
-    actuator = OpenStudio::Model::EnergyManagementSystemActuator.new(avail, 'Schedule:Constant', 'Schedule Value')
-    actuator.setName("#{tag}_avail")
-
-    # heating: outdoor air below both the return air and the HX outlet setpoint; cooling: above both
-    program = OpenStudio::Model::EnergyManagementSystemProgram.new(model)
-    program.setName("#{tag}_program")
-    program.setBody(<<~ERL)
-      IF (#{tag}_toa < (#{tag}_tra - #{deadband_c})) && (#{tag}_toa < (#{tag}_tsp - #{deadband_c}))
-        SET #{tag}_avail = 1
-      ELSEIF (#{tag}_toa > (#{tag}_tra + #{deadband_c})) && (#{tag}_toa > (#{tag}_tsp + #{deadband_c}))
-        SET #{tag}_avail = 1
-      ELSE
-        SET #{tag}_avail = 0
-      ENDIF
-    ERL
-    manager = model.getEnergyManagementSystemProgramCallingManagers.find { |m| m.name.to_s == 'ERV Bypass Control' }
-    if manager.nil?
-      manager = OpenStudio::Model::EnergyManagementSystemProgramCallingManager.new(model)
-      manager.setName('ERV Bypass Control')
-      manager.setCallingPoint('AfterPredictorAfterHVACManagers')
-    end
-    manager.addProgram(program)
-    true
+    spec
   end
 
+  # HVAC creator spec of an energy recovery wheel
+  def heat_exchanger_spec(name, doas_type, oa_flow_m3_per_s)
+    # rated effectiveness at 100% and 75% of the nominal air flow
+    rated =
+      case doas_type
+      when 'ERV'
+        { sens_eff_heat_100: 0.75, sens_eff_heat_75: 0.78, lat_eff_heat_100: 0.61, lat_eff_heat_75: 0.68,
+          sens_eff_cool_100: 0.75, sens_eff_cool_75: 0.78, lat_eff_cool_100: 0.55, lat_eff_cool_75: 0.60 }
+      when 'HRV'
+        { sens_eff_heat_100: 0.84, sens_eff_heat_75: 0.86, lat_eff_heat_100: 0.0, lat_eff_heat_75: 0.0,
+          sens_eff_cool_100: 0.83, sens_eff_cool_75: 0.84, lat_eff_cool_100: 0.0, lat_eff_cool_75: 0.0 }
+      end
+
+    # assumes 90% of airflow returned to the unit
+    effectiveness = rated.transform_values { |value| value * 0.9 }
+    # scale the values at 75% air flow so that the wheel performs as this measure has always had it: the values used to be set
+    # on a wheel with the curves of the standards, which stayed divided by the standards' effectiveness at 100% air flow
+    # TODO: the wheel should have the rated values at 75% air flow. EnergyPlus divides the air flow of a wheel by the part load ratio
+    # of a cycling fan, so it also sees many times the nominal air flow, where the sensible effectiveness of the HRV for heating falls
+    # to zero, which stops the wheel, and the effectiveness of the ERV for cooling rises above 1. eff_max_flow_frac: 1.0 prevents both
+    STANDARDS_WHEEL_EFFECTIVENESS.each { |type, default| effectiveness[:"#{type}_75"] *= effectiveness[:"#{type}_100"] / default }
+
+    spec = {
+      obj_type: 'HeatExchangerAirToAirSensibleAndLatent',
+      name: name,
+      hx_type: 'Rotary', # rotary is used for fan power modulation when bypass is active. Only affects supply temp control with bypass.
+      sa_temp_ctrl: true,
+      economizer_lockout: true,
+      frost_control_type: 'MinimumExhaustTemperature',
+      threshold_temp_c: 1.66667, # 35F, from E+ recommendation
+      initial_defrost_time_fraction: 0.167,
+      defrost_time_increase_rate: 1.44,
+      nom_elec_power_w: wheel_power_w(oa_flow_m3_per_s),
+      **effectiveness
+    }
+    # size the wheel to the outdoor air it handles; autosizing used the supply air flow, about 4x larger
+    spec[:nom_flow_m3s] = oa_flow_m3_per_s if oa_flow_m3_per_s > 0
+    spec
+  end
+
+  # HVAC creator spec of the EMS program that stops the wheel of an air loop
+  def bypass_control_spec(tag, air_loop_name, hx_name, schedule_name, deadband_c)
+    {
+      sensors: [
+        { name: "#{tag}_toa", variable: 'System Node Temperature', key_node: { air_loop_name: air_loop_name, node: 'outdoor_air' } },
+        { name: "#{tag}_tra", variable: 'System Node Temperature', key_node: { air_loop_name: air_loop_name, node: 'return_air' } },
+        { name: "#{tag}_tsp", variable: 'System Node Setpoint Temperature', key_node: { component_name: hx_name } }
+      ],
+      actuators: [{ name: "#{tag}_avail", component_name: schedule_name, component_type: 'Schedule:Constant', control_type: 'Schedule Value' }],
+      # heating: outdoor air below both the return air and the HX outlet setpoint; cooling: above both
+      programs: [{ name: "#{tag}_program", body: <<~ERL }],
+        IF (#{tag}_toa < (#{tag}_tra - #{deadband_c})) && (#{tag}_toa < (#{tag}_tsp - #{deadband_c}))
+          SET #{tag}_avail = 1
+        ELSEIF (#{tag}_toa > (#{tag}_tra + #{deadband_c})) && (#{tag}_toa > (#{tag}_tsp + #{deadband_c}))
+          SET #{tag}_avail = 1
+        ELSE
+          SET #{tag}_avail = 0
+        ENDIF
+      ERL
+      calling_managers: [{ name: 'ERV Bypass Control', calling_point: 'AfterPredictorAfterHVACManagers', program_names: ["#{tag}_program"] }]
+    }
+  end
+
+  # define what happens when the measure is run
   def run(model, runner, user_arguments)
     super(model, runner, user_arguments)
 
@@ -176,7 +239,7 @@ class HVACExhaustAirEnergyOrHeatRecovery < OpenStudio::Measure::ModelMeasure
       end
 
       # check to see if HX already exists
-      has_hx = std.air_loop_hvac_energy_recovery?(air_loop_hvac)
+      has_hx = OpenstudioStandards::HVAC.air_loop_hvac_energy_recovery?(air_loop_hvac)
       hx_initial += 1 if has_hx
       # check to see if airloop includes only non applicable thermal zones
       airloop_applicable_thermal_zones = []
@@ -232,106 +295,27 @@ class HVACExhaustAirEnergyOrHeatRecovery < OpenStudio::Measure::ModelMeasure
     climate_zone = OpenstudioStandards::Weather.model_get_climate_zone(model)
     climate_zone_classification = climate_zone.split('-')[-1]
 
-    # DOAS temperature supply settings - colder cooling discharge air for humid climates
-    doas_dat_clg_c, doas_dat_htg_c, doas_type =
-      if ['1A', '2A', '3A', '4A', '5A', '6A', '7', '7A', '8', '8A'].include?(climate_zone_classification)
-        [12.7778, 19.4444, 'ERV']
-      else
-        [15.5556, 19.4444, 'HRV']
-      end
+    # energy recovery in humid climates, heat recovery in all others
+    doas_type = ['1A', '2A', '3A', '4A', '5A', '6A', '7', '7A', '8', '8A'].include?(climate_zone_classification) ? 'ERV' : 'HRV'
+
+    # totals to report
+    oa_flows_m3_per_s = applicable_air_loops.map { |air_loop_hvac| design_outdoor_air_flow_m3_per_s(air_loop_hvac) }
+    hx_added = applicable_air_loops.size
+    hx_cfm_added = oa_flows_m3_per_s.sum { |flow| OpenStudio.convert(flow, 'm^3/s', 'cfm').get }
+    fan_power_added = oa_flows_m3_per_s.sum { |flow| wheel_power_w(flow) }
 
     # apply ERVs to applicable air loops in model
-    hx_added = 0
-    hx_cfm_added = 0
-    fan_power_added = 0
-    air_loops_affected = 0
-    applicable_air_loops.each do |air_loop_hvac|
-      oa_sys = air_loop_hvac.airLoopHVACOutdoorAirSystem
-      std.air_loop_hvac_apply_energy_recovery_ventilator(air_loop_hvac, climate_zone)
-      hx_added += 1
-      # set heat exchanger efficiency levels
-      # get outdoor airflow (which is used for sizing)
-      oa_sys = oa_sys.get
-      oa_controller = oa_sys.getControllerOutdoorAir
-      oa_sys_sizing = air_loop_hvac.sizingSystem
-      oa_flow_m3_per_s = nil
-      # get design outdoor air flow rate
-      # this is used to estimate wheel "fan" power
-      # loop through thermal zones
-      # design OA via the standards helper: it honours the Maximum method (Title 24 zones) and divides air changes
-      # per hour by 3600; the old hand sum always added per-area and per-person and divided air changes by 60
-      oa_flow_m3_per_s = air_loop_hvac.thermalZones.sum { |z| OpenstudioStandards::ThermalZone.thermal_zone_get_outdoor_airflow_rate(z) * z.multiplier }
-      hx_cfm_added += OpenStudio.convert(oa_flow_m3_per_s, 'm^3/s', 'cfm').get
-
-      # get HX object and set efficiency and controls
-      oa_sys.oaComponents.each do |oa_comp|
-        if oa_comp.to_HeatExchangerAirToAirSensibleAndLatent.is_initialized
-          hx = oa_comp.to_HeatExchangerAirToAirSensibleAndLatent.get
-          # set controls
-          hx.setSupplyAirOutletTemperatureControl(true)
-          hx.setFrostControlType('MinimumExhaustTemperature')
-          hx.setThresholdTemperature(1.66667) # 35F, from E+ recommendation
-          hx.setHeatExchangerType('Rotary') # rotary is used for fan power modulation when bypass is active. Only affects supply temp control with bypass.
-          # add setpoint manager to control recovery
-          # Add a setpoint manager OA pretreat to control the ERV
-          spm_oa_pretreat = OpenStudio::Model::SetpointManagerOutdoorAirPretreat.new(air_loop_hvac.model)
-          spm_oa_pretreat.setMinimumSetpointTemperature(-99.0)
-          spm_oa_pretreat.setMaximumSetpointTemperature(99.0)
-          spm_oa_pretreat.setMinimumSetpointHumidityRatio(0.00001)
-          spm_oa_pretreat.setMaximumSetpointHumidityRatio(1.0)
-          # Reference setpoint node and mixed air stream node are outlet node of the OA system
-          mixed_air_node = oa_sys.mixedAirModelObject.get.to_Node.get
-          spm_oa_pretreat.setReferenceSetpointNode(mixed_air_node)
-          spm_oa_pretreat.setMixedAirStreamNode(mixed_air_node)
-          # Outdoor air node is the outboard OA node of the OA system
-          spm_oa_pretreat.setOutdoorAirStreamNode(oa_sys.outboardOANode.get)
-          # Return air node is the inlet node of the OA system
-          return_air_node = oa_sys.returnAirModelObject.get.to_Node.get
-          spm_oa_pretreat.setReturnAirStreamNode(return_air_node)
-          # Attach to the outlet of the HX
-          hx_outlet = hx.primaryAirOutletModelObject.get.to_Node.get
-          spm_oa_pretreat.addToNode(hx_outlet)
-
-          case doas_type
-          when 'ERV'
-            # set parameters for ERV
-            # set efficiencies; assumed 90% airflow returned to unit
-            hx.setSensibleEffectivenessat100HeatingAirFlow(0.75 * 0.90)
-            hx.setSensibleEffectivenessat75HeatingAirFlow(0.78 * 0.90)
-            hx.setLatentEffectivenessat100HeatingAirFlow(0.61 * 0.90)
-            hx.setLatentEffectivenessat75HeatingAirFlow(0.68 * 0.90)
-            hx.setSensibleEffectivenessat100CoolingAirFlow(0.75 * 0.90)
-            hx.setSensibleEffectivenessat75CoolingAirFlow(0.78 * 0.90)
-            hx.setLatentEffectivenessat100CoolingAirFlow(0.55 * 0.90)
-            hx.setLatentEffectivenessat75CoolingAirFlow(0.60 * 0.90)
-          when 'HRV'
-            # set parameters for HRV
-            # set efficiencies; assumed 90% airflow returned to unit
-            hx.setSensibleEffectivenessat100HeatingAirFlow(0.84 * 0.90)
-            hx.setSensibleEffectivenessat75HeatingAirFlow(0.86 * 0.90)
-            hx.setLatentEffectivenessat100HeatingAirFlow(0)
-            hx.setLatentEffectivenessat75HeatingAirFlow(0)
-            hx.setSensibleEffectivenessat100CoolingAirFlow(0.83 * 0.90)
-            hx.setSensibleEffectivenessat75CoolingAirFlow(0.84 * 0.90)
-            hx.setLatentEffectivenessat100CoolingAirFlow(0)
-            hx.setLatentEffectivenessat75CoolingAirFlow(0)
-          end
-
-          # fan efficiency ranges from 40-60% (Energy Modeling Guide for Very High Efficiency DOAS Final Report)
-          default_fan_efficiency = 0.55
-          power = (oa_flow_m3_per_s * 174.188 / default_fan_efficiency) + ((oa_flow_m3_per_s * 0.9 * 124.42) / default_fan_efficiency)
-          fan_power_added += power
-          hx.setNominalElectricPower(power)
-          # size the wheel to the outdoor air it handles; autosizing used the supply air flow, about 4x larger
-          hx.setNominalSupplyAirFlowRate(oa_flow_m3_per_s) if oa_flow_m3_per_s > 0
-          add_erv_bypass_control(model, hx, oa_sys)
-        end
-      end
-      air_loops_affected += 1
+    begin
+      # strict, so that a part of the spec that would have no effect is an error too. No trial build in a copy of the model: a measure
+      # that fails stops the workflow, so the model need not be kept as it was
+      OpenstudioStandards::HVAC.apply_hvac(model, energy_recovery_spec(model, applicable_air_loops, climate_zone, doas_type, std), strict: true, trial: false)
+    rescue ArgumentError => e
+      runner.registerError("Could not add energy recovery: #{e.message}")
+      return false
     end
 
     # report final condition of model
-    runner.registerValue('hvac_number_of_loops_affected', air_loops_affected)
+    runner.registerValue('hvac_number_of_loops_affected', hx_added)
     runner.registerFinalCondition("Added #{hx_added} heat exchangers to air loops with #{hx_cfm_added.round(1)} total cfm and #{fan_power_added.round} watts added as rotary wheel power to account for added static pressure. The ASHRAE climate zone of the model is #{climate_zone_classification}, so an #{doas_type} is the recovery type added to applicable air loops.")
 
     return true

@@ -3,8 +3,8 @@
   <schema_version>3.1</schema_version>
   <name>add_heat_pump_rtu</name>
   <uid>f4567a68-27f2-4a15-ae91-ba0f35cd08c7</uid>
-  <version_id>38df5100-ff2a-4325-9b99-69c05a624782</version_id>
-  <version_modified>2026-11-20T16:23:16Z</version_modified>
+  <version_id>e1f9ef64-2459-4d17-8152-af5a49698354</version_id>
+  <version_modified>2026-12-24T20:45:15Z</version_modified>
   <xml_checksum>5E2576E4</xml_checksum>
   <class_name>AddHeatPumpRtu</class_name>
   <display_name>add_heat_pump_rtu</display_name>
@@ -358,7 +358,7 @@
       <filename>measure.rb</filename>
       <filetype>rb</filetype>
       <usage_type>script</usage_type>
-      <checksum>1D58A593</checksum>
+      <checksum>6D7D431E</checksum>
     </file>
     <file>
       <filename>call_other_measures.rb</filename>
@@ -382,7 +382,7 @@
       <filename>performance_maps_hprtu_lab_data.json</filename>
       <filetype>json</filetype>
       <usage_type>resource</usage_type>
-      <checksum>67114863</checksum>
+      <checksum>CC1FED35</checksum>
     </file>
     <file>
       <filename>performance_maps_hprtu_std.json</filename>
@@ -412,7 +412,7 @@
       <filename>measure_test.rb</filename>
       <filetype>rb</filetype>
       <usage_type>test</usage_type>
-      <checksum>3C72F9E3</checksum>
+      <checksum>BA945EA0</checksum>
     </file>
   </files>
 </measure>

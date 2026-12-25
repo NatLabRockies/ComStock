@@ -696,6 +696,92 @@ class UpgradeHvacChillerTest < Minitest::Test
     end
   end
 
+  # supporting method: a runner and the default arguments of the measure
+  def runner_and_arguments(measure, model)
+    [OpenStudio::Measure::OSRunner.new(OpenStudio::WorkflowJSON.new), OpenStudio::Measure.convertOSArgumentVectorToMap(measure.arguments(model))]
+  end
+
+  # supporting method: load a test model by name
+  def load_test_model(name)
+    load_model(models_for_tests.find { |path| File.basename(path, '.osm') == name })
+  end
+
+  # the measure changes the model through an HVAC creator spec: every part of it has to be valid and have an effect
+  def test_spec_is_valid
+    options = { upgrade_pump: true, chw_oat_reset: true, cw_oat_reset: true, debug_verbose: false }
+    ['380_doas_with_fan_coil_air_cooled_chiller_with_boiler', '380_vav_chiller_with_gas_boiler_reheat'].each do |name|
+      model = load_test_model(name)
+      measure = UpgradeHvacChiller.new
+      runner, = runner_and_arguments(measure, model)
+      std = Standard.build('ComStock 90.1-2019')
+      pumps = UpgradeHvacChiller.pump_specifications([], model.getPumpVariableSpeeds, std).first
+      spec = measure.upgrade_spec(model, runner, pumps, std, options)
+
+      check = OpenstudioStandards::HVAC.check_hvac_spec(model, spec)
+      assert(check[:valid], "#{name}: #{check[:errors].join("\n")}")
+      assert_empty(check[:warnings])
+      assert_equal(['change'], check[:retrofits].map { |record| record[:operation] }.uniq)
+      assert_equal(model.getChillerElectricEIRs.map { |chiller| chiller.name.to_s }.sort, check[:retrofits].first[:selected])
+    end
+  end
+
+  # each kind of chiller gets the curves of its own kind, though the curves of both have the same names in the data
+  def test_air_and_water_cooled_chillers_in_one_model
+    model = load_test_model('380_vav_chiller_with_gas_boiler_reheat')
+    water_cooled = model.getChillerElectricEIRs.first
+    air_cooled = OpenStudio::Model::ChillerElectricEIR.new(model)
+    air_cooled.setName('Air Cooled Chiller')
+    air_cooled.setReferenceCapacity(300_000.0)
+    air_cooled.setReferenceCOP(9.9)
+    assert(water_cooled.plantLoop.get.addSupplyBranchForComponent(air_cooled))
+
+    measure = UpgradeHvacChiller.new
+    runner, arguments = runner_and_arguments(measure, model)
+    measure.run(model, runner, arguments)
+    assert_equal('Success', runner.result.value.valueName)
+
+    { water_cooled => ['1500ton_centrifugal_variablespd_wcc', 6.83, 29.4], air_cooled => ['150ton_screw_variablespd_acc', 9.9, 35.0] }.each do |chiller, (data_set, cop, entering_temp_c)|
+      expected = measure.chiller_curve_specs(data_set)
+      assert_in_delta(expected[:cap_ft][:coefficients].first, chiller.coolingCapacityFunctionOfTemperature.to_CurveBiquadratic.get.coefficient1Constant, 1e-9)
+      assert_in_delta(expected[:eir_fplr][:coefficients].first, chiller.electricInputToCoolingOutputRatioFunctionOfPLR.to_CurveQuadratic.get.coefficient1Constant, 1e-9)
+      assert_in_delta(cop, chiller.referenceCOP)
+      assert_in_delta(entering_temp_c, chiller.referenceEnteringCondenserFluidTemperature)
+    end
+  end
+
+  # water-cooled chillers under 150 tons get the curves of the 100 ton chiller, larger ones those of the 1500 ton chiller
+  def test_water_cooled_curves_by_size
+    { 100.0 => '100ton_centrifugal_variablespd_wcc', 149.0 => '100ton_centrifugal_variablespd_wcc',
+      151.0 => '1500ton_centrifugal_variablespd_wcc', 1000.0 => '1500ton_centrifugal_variablespd_wcc' }.each do |tons, data_set|
+      model = load_test_model('380_vav_chiller_with_gas_boiler_reheat')
+      chiller = model.getChillerElectricEIRs.first
+      chiller.setReferenceCapacity(tons * 3516.85)
+
+      measure = UpgradeHvacChiller.new
+      runner, arguments = runner_and_arguments(measure, model)
+      measure.run(model, runner, arguments)
+      assert_equal('Success', runner.result.value.valueName)
+      expected = measure.chiller_curve_specs(data_set)
+      { cap_ft: chiller.coolingCapacityFunctionOfTemperature.to_CurveBiquadratic.get,
+        eir_ft: chiller.electricInputToCoolingOutputRatioFunctionOfTemperature.to_CurveBiquadratic.get,
+        eir_fplr: chiller.electricInputToCoolingOutputRatioFunctionOfPLR.to_CurveQuadratic.get }.each do |key, curve|
+        assert_in_delta(expected[key][:coefficients].first, curve.coefficient1Constant, 1e-9, "#{key} at #{tons} tons")
+      end
+    end
+  end
+
+  # a chiller without a capacity is an error, and the model is left as it was
+  def test_no_capacity_changes_nothing
+    model = load_test_model('380_vav_chiller_with_gas_boiler_reheat')
+    model.getChillerElectricEIRs.each(&:autosizeReferenceCapacity)
+    before = model.to_s
+    measure = UpgradeHvacChiller.new
+    runner, arguments = runner_and_arguments(measure, model)
+    refute(measure.run(model, runner, arguments))
+    assert_equal('Fail', runner.result.value.valueName)
+    assert_equal(before, model.to_s)
+  end
+
   # test 3: check model with simulation
   # this test is also used for single building model testing section in measure documentation
   def test_models_with_simulations

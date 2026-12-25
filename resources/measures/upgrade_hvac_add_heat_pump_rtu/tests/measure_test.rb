@@ -1922,6 +1922,148 @@ class AddHeatPumpRtuTest < Minitest::Test
     assert_in_delta(600, out_of_range.first.last, 1e-6)
   end
 
+  # run the measure on a sized model and collect the HVAC creator specs it applies to that model, each checked before it is applied
+  # @return [Array] specs, and the result of the measure
+  def specs_applied(model, arguments, check: true)
+    measure = AddHeatPumpRtu.new
+    specs = []
+    test = self
+    measure.define_singleton_method(:apply_spec) do |target, runner, spec|
+      if target.equal?(model)
+        specs << spec
+        if check
+          result = OpenstudioStandards::HVAC.check_hvac_spec(target, spec)
+          test.assert(result[:valid], "#{arguments}: #{result[:errors].join("\n")}")
+          test.assert_empty(result[:warnings], arguments.to_s)
+        end
+      end
+      super(target, runner, spec)
+    end
+    runner = OpenStudio::Measure::OSRunner.new(OpenStudio::WorkflowJSON.new)
+    measure.run(model, runner, build_argument_map(measure.arguments(model), arguments))
+    [specs, runner.result]
+  end
+
+  # hard size a model, so that the measure needs no sizing run
+  def load_hard_sized_model(osm_name)
+    model = load_model(model_input_path(osm_name))
+    model.getAirLoopHVACs.each do |air_loop_hvac|
+      air_loop_hvac.setDesignSupplyAirFlowRate(1.0)
+      air_loop_hvac.airLoopHVACOutdoorAirSystem.get.getControllerOutdoorAir.setMinimumOutdoorAirFlowRate(0.2)
+    end
+    model.getCoilCoolingDXSingleSpeeds.each { |coil| coil.setRatedTotalCoolingCapacity(18_000.0) }
+    model.getCoilHeatingGass.each { |coil| coil.setNominalCapacity(20_000.0) }
+    (model.getCoilHeatingElectrics.to_a + model.getFanOnOffs.to_a).each { |part| part.setNominalCapacity(0.0) if part.respond_to?(:setNominalCapacity) }
+    model
+  end
+
+  # the measure changes the equipment through HVAC creator specs: every part of them has to be valid and have an effect,
+  # for the data of every scenario
+  def test_specs_are_valid
+    announce_test('test_specs_are_valid')
+    AddHeatPumpRtu::SCENARIO_PERFORMANCE_JSON.each_key do |scenario|
+      model = load_hard_sized_model('380_small_office_psz_gas_coil_7A.osm')
+      num_air_loops = model.getAirLoopHVACs.size
+      specs, result = specs_applied(model, { 'hprtu_scenario' => scenario, 'hr' => true, 'dcv' => true, 'econ' => true, 'modify_setbacks' => false,
+                                             'backup_ht_fuel_scheme' => 'match_original_primary_heating_fuel' })
+      assert_equal('Success', result.value.valueName, "#{scenario}: #{result.errors.map(&:logMessage)}")
+      assert_equal(2, specs.size, "#{scenario}: one spec for the units and one for energy recovery")
+      replaced = specs.first[:retrofit_info].select { |entry| entry[:operation] == 'replace' }
+      assert_equal(2 * num_air_loops, replaced.size, "#{scenario}: a unit and a terminal for each air loop")
+      assert_equal(num_air_loops, model.getHeatExchangerAirToAirSensibleAndLatents.size, scenario)
+      # each curve is in the model once, however many units use it
+      curve_names = specs.first[:curves].map { |curve| curve[:name] }
+      in_model = model.getCurves.map { |curve| curve.name.to_s }
+      curve_names.each { |curve_name| assert_equal(1, in_model.count(curve_name), "#{scenario}: #{curve_name}") }
+    end
+  end
+
+  # the wheel has the effectiveness the measure states, and is not added beside one the air loop has
+  def test_energy_recovery_wheel
+    announce_test('test_energy_recovery_wheel')
+    model = load_hard_sized_model('380_small_office_psz_gas_coil_7A.osm')
+    existing = OpenStudio::Model::HeatExchangerAirToAirSensibleAndLatent.new(model)
+    existing.setName('Existing HRV')
+    air_loop_hvac = model.getAirLoopHVACs.min_by(&:nameString)
+    assert(existing.addToNode(air_loop_hvac.airLoopHVACOutdoorAirSystem.get.outboardOANode.get))
+    _, result = specs_applied(model, { 'hr' => true, 'modify_setbacks' => false }, check: false)
+    assert_equal('Success', result.value.valueName)
+
+    wheels = model.getHeatExchangerAirToAirSensibleAndLatents
+    assert_equal(model.getAirLoopHVACs.size, wheels.size)
+    wheels.each do |hx|
+      refute_equal('Existing HRV', hx.name.to_s)
+      # climate zone 7 is a humid one, so recovery is sensible and latent; 90% of the air flow returns to the unit
+      { sensibleEffectivenessat100HeatingAirFlow: 0.75, latentEffectivenessat100HeatingAirFlow: 0.61,
+        sensibleEffectivenessat100CoolingAirFlow: 0.75, latentEffectivenessat100CoolingAirFlow: 0.55 }.each do |getter, value|
+        assert_in_delta(value * 0.9, hx.public_send(getter), 1e-6, getter)
+      end
+      outlet = hx.primaryAirOutletModelObject.get.to_Node.get
+      assert_equal(1, outlet.setpointManagers.size)
+      assert(outlet.setpointManagers.first.to_SetpointManagerOutdoorAirPretreat.is_initialized)
+    end
+    assert_equal(wheels.size, model.getEnergyManagementSystemPrograms.count { |program| program.name.to_s.start_with?('erv_bypass_') })
+  end
+
+  # a spec that cannot be built, or a part of it that would have no effect, fails the measure, which stops the workflow
+  def test_a_wrong_spec_fails_the_measure
+    announce_test('test_a_wrong_spec_fails_the_measure')
+    { 'value OpenStudio refuses' => { vav: { min_flow_frac: -1.0 } }, 'key that nothing reads' => { min_flow_frac: 0.5 } }.each do |what, change|
+      model = load_hard_sized_model('380_small_office_psz_gas_coil_7A.osm')
+      measure = AddHeatPumpRtu.new
+      measure.define_singleton_method(:heat_pump_rtu_spec) do |*arguments|
+        spec = super(*arguments)
+        spec[:retrofit_info].last[:with].merge!(change)
+        spec
+      end
+      runner = OpenStudio::Measure::OSRunner.new(OpenStudio::WorkflowJSON.new)
+      refute(measure.run(model, runner, build_argument_map(measure.arguments(model), { 'modify_setbacks' => false })), what)
+      assert_equal('Fail', runner.result.value.valueName, what)
+      assert(runner.result.errors.any? { |error| error.logMessage.include?('Could not make the HVAC changes') }, what)
+    end
+  end
+
+  # effectiveness of a heat exchanger at a fraction of its nominal air flow, on the line through the values of its table and
+  # held outside the limits of the table, as EnergyPlus does
+  def wheel_effectiveness(heat_exchanger, type, mode, flow_fraction)
+    table = heat_exchanger.public_send("#{type}Effectivenessof#{mode}AirFlowCurve").get.to_TableLookup.get
+    limits = table.independentVariables.first
+    flow_fraction = flow_fraction.clamp(limits.minimumValue.get, limits.maximumValue.get)
+    at_75, at_100 = table.outputValues.map { |value| value / table.normalizationDivisor }
+    heat_exchanger.public_send("#{type}Effectivenessat100#{mode}AirFlow") * (at_100 + ((at_75 - at_100) * (1.0 - flow_fraction) / 0.25))
+  end
+
+  # the wheel has its rated effectiveness at 75% and 100% of the nominal air flow, and keeps the latter far above the nominal
+  # air flow, where EnergyPlus puts the wheel when the fan cycles: at zero effectiveness it would stop
+  def test_energy_recovery_wheel_effectiveness
+    announce_test('test_energy_recovery_wheel_effectiveness')
+    # effectiveness at 100% and 75% air flow
+    { 'ERV' => { ['sensible', 'Heating'] => [0.75, 0.78], ['latent', 'Heating'] => [0.61, 0.68], ['sensible', 'Cooling'] => [0.75, 0.78], ['latent', 'Cooling'] => [0.55, 0.60] },
+      'HRV' => { ['sensible', 'Heating'] => [0.84, 0.86], ['latent', 'Heating'] => [0, 0], ['sensible', 'Cooling'] => [0.83, 0.84], ['latent', 'Cooling'] => [0, 0] } }.each do |doas_type, rated|
+      model = OpenStudio::Model::Model.new
+      wheel = OpenstudioStandards::HVAC::ComponentFactory.build(AddHeatPumpRtu.new.heat_exchanger_spec('Wheel', doas_type, 0.5), OpenstudioStandards::HVAC::BuildContext.new(model))
+      rated.each do |(type, mode), (at_100, at_75)|
+        { 0.75 => at_75, 1.0 => at_100, 1.5 => at_100, 10.0 => at_100, 300.0 => at_100 }.each do |flow_fraction, value|
+          assert_in_delta(value * 0.9, wheel_effectiveness(wheel, type, mode, flow_fraction), 1e-6, "#{doas_type} #{type} #{mode} at #{flow_fraction} of the nominal air flow")
+        end
+      end
+    end
+  end
+
+  # a unit that cannot be replaced is an error, and the model is left as it was
+  def test_error_changes_nothing
+    announce_test('test_error_changes_nothing')
+    model = load_hard_sized_model('380_small_office_psz_gas_coil_7A.osm')
+    fan = model.getAirLoopHVACUnitarySystems.max_by(&:nameString).supplyFan.get
+    schedule = OpenStudio::Model::ScheduleCompact.new(model)
+    assert(fan.to_FanOnOff.get.setAvailabilitySchedule(schedule))
+    before = model.to_s
+    specs, result = specs_applied(model, { 'modify_setbacks' => true })
+    assert_equal('Fail', result.value.valueName)
+    assert_empty(specs)
+    assert_equal(before, model.to_s)
+  end
+
   # a backup coil matching the original fuel must burn the building's original fuel; fuel oil and propane coils are
   # CoilHeatingGas objects distinguished only by a fuelType field, so they were previously all rebuilt as natural gas
   def test_backup_coil_matches_original_fuel

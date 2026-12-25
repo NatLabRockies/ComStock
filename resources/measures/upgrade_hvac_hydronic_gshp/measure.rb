@@ -56,6 +56,12 @@ class HVACHydronicGSHP < OpenStudio::Measure::ModelMeasure
   # resource file modules
   include MakePerformanceCurves
 
+  # Stands in for the ground heat exchanger until that is sized
+  GROUND_TEMPERATURE_SOURCE = 'Ground Loop Temperature Source (Ground Heat Exchanger Placeholder)'.freeze
+
+  # openstudio-standards 'VSD DP Reset' curve (18.5% power at 50% flow; 90.1 allows at most 30%)
+  PUMP_PLR_COEFFICIENTS = [0.0, 0.0205, 0.4101, 0.5753].freeze
+
   # human readable name
   def name
     # Measure name should be the title case of the class name.
@@ -267,6 +273,573 @@ class HVACHydronicGSHP < OpenStudio::Measure::ModelMeasure
     restored
   end
 
+  # Data center CRAC and CRAH units stay as they are (same test as the other HVAC measures)
+  def data_center_air_loop?(air_loop_hvac)
+    air_loop_hvac.name.to_s.match?(/\b(CRAC|CRAH)\b/i) || air_loop_hvac.thermalZones.any? { |z| OpenstudioStandards::HVAC.thermal_zone_data_center?(z) }
+  end
+
+  # The name an object gets when it is called this: OpenStudio puts a number after a name that is taken.
+  def free_name(model, name)
+    return name if model.getObjectsByName(name, true).empty?
+
+    number = 1
+    number += 1 until model.getObjectsByName("#{name} #{number}", true).empty?
+    "#{name} #{number}"
+  end
+
+  # Names for new coils, numbered on from the last one that has the name OpenStudio gives by default
+  def default_names(name, objects, count)
+    last = objects.map { |object| object.nameString[/\A#{name} (\d+)\z/i, 1].to_i }.max || 0
+    (1..count).map { |number| "#{name} #{last + number}" }
+  end
+
+  # The capacities of the heat pumps that meet a load: as many as it takes of the largest size, or one of the size of
+  # the load. A load that is not known gets one of the largest size.
+  def heat_pump_capacities(load_w, max_capacity_w)
+    return [max_capacity_w] * (load_w / max_capacity_w).ceil if load_w > max_capacity_w
+
+    [load_w.positive? ? load_w : max_capacity_w]
+  end
+
+  # A water source heat pump for one of the intermediate loops, with a source pump of its own: EnergyPlus floors an EIR
+  # heat pump's source flow only at a pump on its own branch (without one it fell to ~1% and the loop ran away) and
+  # allows no pumps on both loop sides
+  def heat_pump_spec(mode, name, capacity_w)
+    performance = heat_pump_performance(mode, capacity_w)
+    source_flow = performance[:source_flow_m3s]
+    {
+      obj_type: "HeatPumpPlantLoopEIR#{mode.capitalize}",
+      name: name,
+      condenser_type: 'WaterSource',
+      condenser_loop_name: 'Condenser Loop',
+      condenser_inlet_components: [{
+        obj_type: 'PumpVariableSpeed',
+        name: "#{name} Source Pump",
+        pump_flow_m3s: source_flow,
+        min_flow_m3s: 0.3 * source_flow, # within the Carrier 30WG/61WG minimums and above the 90.1 25% floor
+        pump_head_pa: 44_834.7, # 15 ftf for primary pump for a primary-secondary system based on Appendix G
+        pump_ctrl_type: 'Intermittent',
+        plr_coeffs: PUMP_PLR_COEFFICIENTS
+      }],
+      **performance
+    }
+  end
+
+  # An ideal heat exchanger that joins a loop to the one that heats or cools it
+  def heat_exchanger_spec(name, source_loop_name)
+    { obj_type: 'HeatExchangerFluidToFluid', name: name, plant_loop_name: source_loop_name, hx_mode_type: 'Ideal',
+      control_type: 'UncontrolledOn', hx_end_use: 'LoopToLoop' }
+  end
+
+  # The ground loop, and the condenser loop of the heat pumps that draws on it. Initially, a PlantLoop:TemperatureSource
+  # object is on the ground loop. After a GHEDesigner simulation is run it is replaced with a vertical ground heat
+  # exchanger with borehole properties and G-functions per the GHEDesigner output (see borefield_spec).
+  #
+  # @param source_flow [Float] total source side flow of the heat pumps, m3/s. EnergyPlus registers each EIR heat pump's
+  #   source flow twice for loop sizing ('/ 0.5' where its comment says half, PlantLoopHeatPumpEIR.cc), so the condenser
+  #   and ground side design flows are set to it
+  def ground_loop_specs(source_flow)
+    low_c = 7.5 # deg c #45.5F
+    high_c = 30.0 # #AA modified for test 8/10 #26.6667 #deg C #80F
+    ground_loop = {
+      name: 'Ground Loop',
+      fluid_type: 'PropyleneGlycol',
+      glycol_percent: 0.2,
+      min_loop_temp_c: 10.0,
+      max_loop_temp_c: 100.0,
+      load_distribution_scheme: 'SequentialLoad',
+      loop_pipes: false,
+      design_info: { loop_type: 'Condenser', supply_temp_c: (low_c + high_c) / 2 }, # averaging the range
+      # Variable speed, as the measure documentation specifies for the ground loop. It runs continuously at no less than
+      # 30% of design flow. EnergyPlus requests ground-side flow through the UncontrolledOn heat exchanger only while it
+      # sees condenser-side flow, and a minimum-temperature trip clears both; a ground pump that stops (the earlier
+      # constant speed 'Intermittent' pump) then never restarts and the condenser loop runs away cold. The documented
+      # control to a 5-10 F differential across the heat exchanger has no EnergyPlus pump equivalent: flow is the heat
+      # exchanger's design flow while any heat pump runs, and the minimum otherwise.
+      supply_inlet_components: [{
+        obj_type: 'PumpVariableSpeed',
+        name: 'Ground loop circulation pump',
+        pump_head_pa: 66_955.1, # #Set this based on modified version of example in Table 6.15 in ASHRAE geothermal design guide (subtracted out heat pumps and headers to them)
+        pump_ctrl_type: 'Continuous',
+        # OpenStudio cannot autosize a variable speed pump's minimum flow, and the zero it writes would let the ground flow stop
+        min_flow_m3s: 0.3 * source_flow,
+        plr_coeffs: PUMP_PLR_COEFFICIENTS
+      }],
+      supply_branches: [[{
+        obj_type: 'PlantComponentTemperatureSource', name: GROUND_TEMPERATURE_SOURCE, temp_spec_type: 'Constant',
+        source_temp_c: (low_c + high_c) / 2 # average of temp range of loop
+      }]],
+      # TODO determine if a schedule that follows the monthly ground temperature
+      # would result in significantly different loads
+      controls: [{ spm_type: 'ScheduledDual', name: 'Ground Loop Supply Temp Setpoint Manager',
+                   spm_hi_sch_name: 'Ground Loop Supply High Temp Schedule', spm_lo_sch_name: 'Ground Loop Supply Low Temp Schedule' }]
+    }
+    condenser_loop = {
+      name: 'Condenser Loop',
+      # the heat pumps pull this loop below 0 C in cold climates; use the ground loop's 20% propylene glycol
+      fluid_type: 'PropyleneGlycol',
+      glycol_percent: 0.2,
+      min_loop_temp_c: 10.0,
+      max_loop_temp_c: 100.0,
+      max_loop_flow_m3s: source_flow,
+      loop_pipes: false,
+      # TODO: this should be a Condenser loop. The measure asked for the type 'Condenser Loop', which OpenStudio does not
+      # have, so the loop kept the default. The supply temperature is the middle of 6 C and 35 C rounded down, not 20.5 C.
+      design_info: { loop_type: 'Heating', supply_temp_c: 20.0 },
+      supply_branches: [[{
+        **heat_exchanger_spec('HX for heat pump', 'Ground Loop'),
+        # An inlet below the operation minimum temperature limit switches the ideal HX off and the condenser loop runs away
+        # cold. OpenStudio's 0 C default tripped it, and so did -6 C (above 20% propylene glycol's -7 C freeze point) on a
+        # momentary inlet dip during a sizing run. -40 C keeps the HX on; it does not model freeze protection.
+        min_operation_temp_c: -40.0,
+        supply_flow_m3s: source_flow,
+        demand_flow_m3s: source_flow
+      }]],
+      controls: [{ spm_type: 'ScheduledDual', name: 'Condenser Loop Supply Temp Setpoint Manager',
+                   spm_hi_sch_name: 'Cond Loop Supply Temp Schedule High', spm_lo_sch_name: 'Cond Loop Supply Temp Schedule Low' }]
+    }
+    { loops: [ground_loop, condenser_loop],
+      schedules: { 'Ground Loop Supply Low Temp Schedule' => low_c, 'Ground Loop Supply High Temp Schedule' => high_c,
+                   'Cond Loop Supply Temp Schedule Low' => 6.0, 'Cond Loop Supply Temp Schedule High' => 35.0 } } # deg C, 43F and 95F
+  end
+
+  # The borefield that GHEDesigner designed, in the place of the temperature source that stood in for it in the annual run.
+  # The fluid of the ground loop stays as it is.
+  #
+  # @param temperature_source_name [String] the PlantComponentTemperatureSource on the ground loop
+  # @param name [String] name for the ground heat exchanger
+  # @param ghe_sys [Hash] the 'ghe_system' part of GHEDesigner's SimulationSummary.json
+  # @param g_functions [CSV::Table] GHEDesigner's Gfunction.csv
+  # @param pipe_thermal_conductivity_w_per_m_k [Float] from the input of GHEDesigner, whose summary does not have it
+  # @return [Hash] the spec
+  def borefield_spec(temperature_source_name, name, ghe_sys, g_functions, pipe_thermal_conductivity_w_per_m_k)
+    # Check unit strings for all numeric values in case GHEDesigner changes units
+    number_of_boreholes = ghe_sys['number_of_boreholes']
+
+    throw 'Unexpected units' unless ghe_sys['fluid_mass_flow_rate_per_borehole']['units'] == 'kg/s'
+    fluid_mass_flow_rate_per_borehole_kg_per_s = ghe_sys['fluid_mass_flow_rate_per_borehole']['value']
+
+    throw 'Unexpected units' unless ghe_sys['fluid_density']['units'] == 'kg/m3'
+    fluid_density_kg_per_m3 = ghe_sys['fluid_density']['value']
+    fluid_vol_flow_rate_per_borehole_m3_per_s = fluid_mass_flow_rate_per_borehole_kg_per_s / fluid_density_kg_per_m3
+    fluid_vol_flow_rate_sum_all_boreholes_m3_per_s = fluid_vol_flow_rate_per_borehole_m3_per_s * number_of_boreholes
+
+    throw 'Unexpected units' unless ghe_sys['active_borehole_length']['units'] == 'm'
+    active_borehole_length_m = ghe_sys['active_borehole_length']['value']
+
+    throw 'Unexpected units' unless ghe_sys['soil_thermal_conductivity']['units'] == 'W/m-K'
+    soil_thermal_conductivity_w_per_m_k = ghe_sys['soil_thermal_conductivity']['value']
+
+    throw 'Unexpected units' unless ghe_sys['soil_volumetric_heat_capacity']['units'] == 'kJ/m3-K'
+    soil_volumetric_heat_capacity_kj_per_m3_k = ghe_sys['soil_volumetric_heat_capacity']['value']
+    soil_volumetric_heat_capacity_j_per_m3_k = OpenStudio.convert(soil_volumetric_heat_capacity_kj_per_m3_k,
+                                                                  'kJ/m^3*K', 'J/m^3*K').get
+
+    throw 'Unexpected units' unless ghe_sys['soil_undisturbed_ground_temp']['units'] == 'C'
+    soil_undisturbed_ground_temp_c = ghe_sys['soil_undisturbed_ground_temp']['value']
+
+    # TODO: remove W/mK once https://github.com/BETSRG/GHEDesigner/issues/76 is fixed
+    throw 'Unexpected units' unless ['W/mK', 'W/m-K'].include?(ghe_sys['grout_thermal_conductivity']['units'])
+    grout_thermal_conductivity_w_per_m_k = ghe_sys['grout_thermal_conductivity']['value']
+
+    throw 'Unexpected units' unless ghe_sys['pipe_geometry']['pipe_outer_diameter']['units'] == 'm'
+    pipe_outer_diameter_m = ghe_sys['pipe_geometry']['pipe_outer_diameter']['value']
+    throw 'Unexpected units' unless ghe_sys['pipe_geometry']['pipe_inner_diameter']['units'] == 'm'
+    pipe_inner_diameter_m = ghe_sys['pipe_geometry']['pipe_inner_diameter']['value']
+    pipe_thickness_m = (pipe_outer_diameter_m - pipe_inner_diameter_m) / 2.0
+
+    throw 'Unexpected units' unless ghe_sys['shank_spacing']['units'] == 'm'
+    u_tube_shank_spacing_m = ghe_sys['shank_spacing']['value']
+
+    {
+      retrofit_info: [{
+        operation: 'replace',
+        select: { what: 'component', name: temperature_source_name },
+        with: {
+          obj_type: 'GroundHeatExchangerVertical',
+          name: name,
+          design_flow_m3s: fluid_vol_flow_rate_sum_all_boreholes_m3_per_s, # total for borefield
+          num_boreholes: number_of_boreholes,
+          borehole_length_m: active_borehole_length_m, # Depth of 1 borehole ##AA confirm this is correct
+          ground_conductivity_w_per_mk: soil_thermal_conductivity_w_per_m_k,
+          ground_heat_capacity_j_per_m3k: soil_volumetric_heat_capacity_j_per_m3_k,
+          ground_temp_c: soil_undisturbed_ground_temp_c,
+          grout_conductivity_w_per_mk: grout_thermal_conductivity_w_per_m_k,
+          pipe_conductivity_w_per_mk: pipe_thermal_conductivity_w_per_m_k,
+          pipe_outer_diameter_m: pipe_outer_diameter_m,
+          pipe_thickness_m: pipe_thickness_m,
+          u_tube_distance_m: u_tube_shank_spacing_m,
+          # ratio of borehole radius to active length
+          g_function_reference_ratio: ghe_sys['borehole_diameter']['value'] / 2 / ghe_sys['active_borehole_length']['value'],
+          g_functions: g_functions.map { |r| [r['ln(t/ts)'].to_f, r[1].to_f] }
+        }
+      }]
+    }
+  end
+
+  # The loop between the heat pumps and the hot or chilled water loop, which keeps their flows apart. It would not
+  # actually exist, so its pump has a nominal head.
+  def intermediate_loop_spec(mode, supply_temp_c, setpoint_schedule, heat_pumps)
+    heating = mode == 'heating'
+    {
+      name: "Intermediate #{heating ? 'Htg' : 'Clg'} Condenser Loop",
+      min_loop_temp_c: heating ? 10.0 : 3.0, # appropriate for CHW supply temperature
+      max_loop_temp_c: 100.0,
+      load_distribution_scheme: 'SequentialLoad', # #AA could revisit this, consistent with original approach for hp loop
+      loop_pipes: false,
+      design_info: { loop_type: mode.capitalize, supply_temp_c: supply_temp_c },
+      supply_inlet_components: [{ obj_type: 'PumpConstantSpeed', name: "Intermediate #{mode} loop circulation Pump", pump_head_pa: 100.0, pump_ctrl_type: 'Continuous' }],
+      supply_branches: heat_pumps.map { |heat_pump| [heat_pump] },
+      controls: [{ spm_type: 'Scheduled', name: "Intermediate #{heating ? 'Htg' : 'Clg'} Cond Loop Supply Temp Setpoint Manager", spm_sch_name: setpoint_schedule }]
+    }
+  end
+
+  # The heat exchanger of an intermediate loop, on the loop it serves in place of the boilers or chillers
+  def join_loop_operation(loop_name, heat_exchanger)
+    { operation: 'add_to', select: { what: 'plant_loop', name: loop_name }, supply_branches: [[heat_exchanger]] }
+  end
+
+  def remove_operation(objects)
+    { operation: 'remove', select: { what: 'component', name: objects.map(&:nameString) } }
+  end
+
+  # What cools: the chillers, the DX coils that are replaced with chilled water coils, and the heat pumps for them.
+  #
+  # @return [Hash, nil] the parts of the spec, nil when an error was registered
+  def cooling_spec(model, runner, chw_setpoint_c, hp_des_cap_clg_w)
+    chillers = model.getChillerElectricEIRs.sort
+    # TODO: the loop is found by name, so a second one is made in a model that calls it something else
+    chw_loop_name = 'Chilled Water Loop'
+    new_loop = model.getPlantLoopByName(chw_loop_name).empty?
+    chw_schedule = free_name(model, 'Chilled Water Loop Setpoint')
+    coil = { obj_type: 'CoilCoolingWater', plant_loop_name: chw_loop_name, ewt_c: chw_setpoint_c }
+    retrofits = []
+    capacities = []
+
+    # single speed DX coils of unitary systems; the typical models also carry other unitary types
+    unitary_systems = model.getAirLoopHVACUnitarySystems.select do |sys|
+      next false if sys.airLoopHVAC.is_initialized && data_center_air_loop?(sys.airLoopHVAC.get)
+
+      sys.coolingCoil.is_initialized && sys.coolingCoil.get.to_CoilCoolingDXSingleSpeed.is_initialized
+    end
+    supplemental_coils = unitary_systems.map(&:supplementalHeatingCoil).select(&:is_initialized).map { |c| c.get.to_CoilHeatingElectric }.select(&:is_initialized).map(&:get)
+    retrofits << remove_operation(supplemental_coils) unless supplemental_coils.empty?
+    # TODO: a coil that was autosized before the sizing run has its capacity counted twice, once as the rated capacity the
+    # sizing run gave it and once as the autosized one
+    unitary_coils = unitary_systems.map { |sys| sys.coolingCoil.get.to_CoilCoolingDXSingleSpeed.get }
+    unitary_cap = unitary_coils.sum(0.0) { |c| [c.ratedTotalCoolingCapacity, c.autosizedRatedTotalCoolingCapacity].select(&:is_initialized).sum(0.0, &:get) }
+
+    # TODO: a model with any unitary system keeps its two speed DX coils
+    two_speed_coils = chillers.empty? && model.getAirLoopHVACUnitarySystems.empty? ? model.getCoilCoolingDXTwoSpeeds.to_a : []
+    two_speed_cap = two_speed_coils.map(&:autosizedRatedHighSpeedTotalCoolingCapacity).select(&:is_initialized).sum(0.0, &:get)
+
+    names = default_names('Coil Cooling Water', model.getCoilCoolingWaters, unitary_coils.size + two_speed_coils.size)
+    unitary_coils.each do |dx_coil|
+      retrofits << { operation: 'replace', select: { what: 'component', name: dx_coil.nameString }, with: { **coil, name: names.shift } }
+    end
+    two_speed_coils.each do |dx_coil|
+      first = first_component_after_mixed_air(dx_coil)
+      if first.nil?
+        runner.registerError("DX cooling coil '#{dx_coil.name}' is not on an air loop with a mixed air node; cannot replace it with a chilled water coil.")
+        return nil
+      end
+      # TODO: the new coil goes to the mixed air node, whatever is between that and the old one
+      retrofits << { operation: 'add_to', select: { what: 'air_loop', name: dx_coil.airLoopHVAC.get.nameString },
+                     before: { what: 'component', name: first.nameString }, supply_components: [{ **coil, name: names.shift }] }
+      retrofits << remove_operation([dx_coil])
+    end
+
+    heat_exchanger = heat_exchanger_spec('Intermediate heat ex--clg', 'Intermediate Clg Condenser Loop')
+    loop = nil
+    if new_loop
+      loop = {
+        name: chw_loop_name,
+        loop_pipes: false,
+        design_info: { loop_type: 'Cooling', supply_temp_c: chw_setpoint_c },
+        supply_inlet_components: [{ obj_type: 'PumpConstantSpeed', name: free_name(model, 'Chilled Water Loop Pump') }],
+        controls: [{ spm_type: 'Scheduled', name: free_name(model, 'CHW Loop Supply Temp Setpoint Manager'), spm_sch_name: chw_schedule }]
+      }
+    end
+
+    if chillers.empty?
+      new_loop ? loop[:supply_branches] = [[heat_exchanger]] : retrofits << join_loop_operation(chw_loop_name, heat_exchanger)
+      capacities = heat_pump_capacities(two_speed_cap + unitary_cap, hp_des_cap_clg_w)
+      hp_names = capacities.each_index.map { |i| i.zero? ? 'Cooling HeatPump' : "Cooling HeatPump #{i}" }
+    else
+      # TODO: the DX coils of unitary systems are not counted here
+      capacities = chillers.flat_map do |chiller|
+        load = chiller.autosizedReferenceCapacity
+        heat_pump_capacities(load.is_initialized ? load.get : 0.0, hp_des_cap_clg_w)
+      end
+      hp_names = capacities.each_index.map { |i| "Cooling HeatPump #{i + 1}" }
+      served = chillers.last.plantLoop.get
+      retrofits << remove_operation(chillers.select { |chiller| chiller.plantLoop.get.handle == served.handle })
+      retrofits.concat(condenser_loops(chillers).reject { |cw_loop| serves_others?(cw_loop) }.map { |cw_loop| { operation: 'remove', select: { what: 'plant_loop', name: cw_loop.nameString } } })
+      retrofits << join_loop_operation(served.nameString, heat_exchanger)
+    end
+
+    { schedules: { chw_schedule => chw_setpoint_c }, loop: loop, retrofits: retrofits,
+      heat_pumps: capacities.zip(hp_names).map { |capacity, name| heat_pump_spec('cooling', name, capacity) } }
+  end
+
+  # The component that follows the mixed air node of the air loop a coil is on
+  def first_component_after_mixed_air(coil)
+    return nil if coil.airLoopHVAC.empty? || coil.airLoopHVAC.get.mixedAirNode.empty?
+
+    after = coil.airLoopHVAC.get.mixedAirNode.get.outletModelObject
+    after.is_initialized ? after.get : nil
+  end
+
+  # The condenser water loops of water cooled chillers, which go with them
+  def condenser_loops(chillers)
+    chillers.select { |c| c.condenserType == 'WaterCooled' }.map { |c| c.condenserWaterLoop.get }.uniq(&:handle)
+  end
+
+  # Whether a condenser water loop has something else than chillers on it
+  def serves_others?(condenser_loop)
+    condenser_loop.demandComponents.any? { |c| !c.iddObjectType.valueName.match?(/\AOS_(?:Chiller|Node|Connector|Pipe|Pump|HeaderedPumps)/) }
+  end
+
+  # What the measure leaves without the plant it needs. A strict build refuses to do that, so it is done before.
+  def strand_other_equipment(model)
+    chillers = model.getChillerElectricEIRs.sort
+    # TODO: the condenser water loop goes also when it serves something else, a waterside economizer for one, which is left without it
+    condenser_loops(chillers).select { |loop| serves_others?(loop) }.each(&:remove)
+    # TODO: with boilers or chillers on more than one loop, the heat exchanger ends up on the loop of the last one and
+    # nothing heats or cools the others
+    [chillers, model.getBoilerHotWaters.sort].reject(&:empty?).each do |equipment|
+      served = equipment.last.plantLoop.get
+      equipment.reject { |object| object.plantLoop.get.handle == served.handle }.each(&:remove)
+    end
+  end
+
+  # What keeps the boilers and chillers of a model from being replaced
+  #
+  # @return [String, nil]
+  def loop_problem(model, keep_setpoint)
+    boilers = model.getBoilerHotWaters.to_a
+    without_loop = (boilers + model.getChillerElectricEIRs.to_a).select { |object| object.plantLoop.empty? }
+    return "#{without_loop.map(&:nameString).sort.join(', ')} not on a plant loop" unless without_loop.empty?
+
+    managers = boilers.flat_map { |boiler| boiler.plantLoop.get.supplyOutletNode.setpointManagers.to_a }
+    # TODO: keep_setpoint has only worked for a model without a boiler, where there is no setpoint to keep
+    return 'keep_setpoint cannot be used with a boiler: the measure has no other setpoint for the hot water loop' if keep_setpoint && !managers.empty?
+
+    other = managers.reject { |manager| manager.to_SetpointManagerScheduled.is_initialized }
+    "#{other.map(&:nameString).sort.join(', ')} of a hot water loop with a boiler not a scheduled setpoint manager" unless other.empty?
+  end
+
+  # What heats: the boilers, the electric coils that are replaced with hot water coils in a model without boilers, and
+  # the heat pumps for them.
+  #
+  # @param hw_schedule [String, nil] the new setpoint schedule of the hot water loops, nil to keep theirs
+  # @return [Hash, nil] the parts of the spec, nil when an error was registered
+  def heating_spec(model, runner, hw_setpoint_c, hw_schedule, hp_des_cap_htg_w)
+    heat_exchanger = heat_exchanger_spec('Intermediate heat ex--htg', 'Intermediate Htg Condenser Loop')
+    boilers = model.getBoilerHotWaters.sort
+    return electric_heating_spec(model, runner, hw_setpoint_c, hp_des_cap_htg_w, heat_exchanger) if boilers.empty?
+
+    capacities = boilers.flat_map do |boiler|
+      load = boiler.autosizedNominalCapacity
+      heat_pump_capacities(load.is_initialized ? load.get : 0.0, hp_des_cap_htg_w)
+    end
+    served = boilers.last.plantLoop.get
+    loops = boilers.map { |boiler| boiler.plantLoop.get }.uniq(&:handle).map do |loop|
+      entry = { existing: true, name: loop.nameString, design_info: { supply_temp_c: hw_setpoint_c, temp_delta_k: 11.1 } }
+      managers = loop.supplyOutletNode.setpointManagers
+      entry[:controls] = managers.map { |manager| { spm_type: 'Scheduled', name: manager.nameString, spm_sch_name: hw_schedule } } unless managers.empty?
+      entry
+    end
+    { schedules: {}, loops: loops, new_loop: nil,
+      retrofits: [remove_operation(boilers.select { |boiler| boiler.plantLoop.get.handle == served.handle }), join_loop_operation(served.nameString, heat_exchanger)],
+      heat_pumps: capacities.each_with_index.map { |capacity, i| heat_pump_spec('heating', "Heating HeatPump #{i + 1}", capacity) } }
+  end
+
+  # A model without boilers gets a hot water loop, with a coil behind each chilled water coil of an air loop and in each
+  # parallel fan powered terminal, for the capacity of its electric coils
+  def electric_heating_spec(model, runner, hw_setpoint_c, hp_des_cap_htg_w, heat_exchanger)
+    hw_loop_name = free_name(model, 'Hot Water Loop')
+    hw_schedule = free_name(model, 'Hot Water Loop Setpoint')
+    coil = { obj_type: 'CoilHeatingWater', plant_loop_name: hw_loop_name, ewt_c: hw_setpoint_c, lwt_c: hw_setpoint_c - 10 }
+
+    chw_coils = main_chilled_water_coils(model)
+    names = default_names('Coil Heating Water', model.getCoilHeatingWaters, chw_coils.size)
+    retrofits = chw_coils.zip(names).map do |chw_coil, name|
+      { operation: 'add_to', select: { what: 'air_loop', name: chw_coil.airLoopHVAC.get.nameString },
+        after: { what: 'component', name: chw_coil.nameString }, supply_components: [{ **coil, name: name }] }
+    end
+
+    # the supplemental coils of the unitary systems that change to chilled water go without a replacement (see cooling_spec)
+    electric_coils = model.getCoilHeatingElectrics.reject { |c| replaced_supplemental_coil?(model, c) }
+    unsized = electric_coils.select { |c| c.nominalCapacity.empty? }
+    unless unsized.empty?
+      runner.registerError("Electric heating coils without a capacity after the sizing run: #{unsized.map(&:nameString).sort.join(', ')}. Cannot size heat pumps for them.")
+      return nil
+    end
+    electric_cap = electric_coils.sum(0.0) { |c| c.nominalCapacity.get }
+    # TODO: the electric coils of unitary systems, VAV reheat terminals and zone units are counted, and stay
+    free_coils = electric_coils.select { |c| c.containingHVACComponent.empty? && c.containingZoneHVACComponent.empty? }
+    retrofits << remove_operation(free_coils) unless free_coils.empty?
+
+    model.getAirTerminalSingleDuctParallelPIUReheats.each_with_index do |term, i|
+      retrofits << { operation: 'replace', select: { what: 'component', name: term.reheatCoil.nameString }, with: { **coil, name: "reheat coil #{i + 1}" } }
+    end
+
+    { schedules: { hw_schedule => hw_setpoint_c }, loops: [], retrofits: retrofits,
+      new_loop: {
+        name: hw_loop_name,
+        loop_pipes: false,
+        design_info: { loop_type: 'Heating', supply_temp_c: hw_setpoint_c, temp_delta_k: 11.1 },
+        supply_inlet_components: [{ obj_type: 'PumpVariableSpeed', name: free_name(model, 'Hot Water Loop Pump') }],
+        supply_branches: [[heat_exchanger]],
+        controls: [{ spm_type: 'Scheduled', name: free_name(model, 'HHW Loop Supply Temp Setpoint Manager'), spm_sch_name: hw_schedule }]
+      },
+      heat_pumps: heat_pump_capacities(electric_cap, hp_des_cap_htg_w).each_with_index.map { |capacity, i| heat_pump_spec('heating', "Heating HeatPump #{i + 1}", capacity) } }
+  end
+
+  # The chilled water coils that sit directly on an air loop. Coils inside fan coil units, coil systems or data center
+  # CRAH units, and coils without a node outlet, are left alone.
+  def main_chilled_water_coils(model)
+    model.getCoilCoolingWaters.select do |coil|
+      next false if coil.containingZoneHVACComponent.is_initialized || coil.containingHVACComponent.is_initialized
+      next false if coil.airLoopHVAC.empty? || data_center_air_loop?(coil.airLoopHVAC.get)
+
+      coil.airOutletModelObject.is_initialized && coil.airOutletModelObject.get.to_Node.is_initialized
+    end
+  end
+
+  # Whether an electric coil is the supplemental coil of a unitary system that cooling_spec changes
+  def replaced_supplemental_coil?(model, coil)
+    model.getAirLoopHVACUnitarySystems.any? do |sys|
+      next false if sys.supplementalHeatingCoil.empty? || sys.supplementalHeatingCoil.get.handle != coil.handle
+      next false if sys.airLoopHVAC.is_initialized && data_center_air_loop?(sys.airLoopHVAC.get)
+
+      sys.coolingCoil.is_initialized && sys.coolingCoil.get.to_CoilCoolingDXSingleSpeed.is_initialized
+    end
+  end
+
+  # Reads the model and writes the spec of the change to its HVAC systems. Changes nothing.
+  #
+  # @param hw_schedule [String, nil] the new setpoint schedule of the hot water loops, nil to keep theirs
+  # @param intermediate_schedules [Array<String>] setpoint schedules of the intermediate heating and cooling loop
+  # @return [Hash, nil] the spec, nil when an error was registered
+  def upgrade_spec(model, runner, hw_setpoint_c:, chw_setpoint_c:, hw_schedule:, intermediate_schedules:, hp_des_cap_htg_w:, hp_des_cap_clg_w:)
+    cooling = cooling_spec(model, runner, chw_setpoint_c, hp_des_cap_clg_w)
+    heating = cooling && heating_spec(model, runner, hw_setpoint_c, hw_schedule, hp_des_cap_htg_w)
+    return nil if heating.nil?
+
+    ground = ground_loop_specs((heating[:heat_pumps] + cooling[:heat_pumps]).sum { |heat_pump| heat_pump[:source_flow_m3s] })
+    # slight offset from the setpoints of the loops they serve
+    intermediate = [intermediate_loop_spec('heating', hw_setpoint_c + 2, intermediate_schedules[0], heating[:heat_pumps]),
+                    intermediate_loop_spec('cooling', chw_setpoint_c - 2, intermediate_schedules[1], cooling[:heat_pumps])]
+    # the heat pumps are numbered, and are on the condenser loop, in this order
+    intermediate.reverse! if heating[:new_loop].nil?
+    {
+      schedules: ground[:schedules].merge(cooling[:schedules], heating[:schedules]).map { |name, value| { name: name, value: value, constant_object: true } },
+      plant_loop_info: ground[:loops] + intermediate + [cooling[:loop], heating[:new_loop]].compact + heating[:loops],
+      retrofit_info: cooling[:retrofits] + heating[:retrofits]
+    }
+  end
+
+  # Sizes again the pumps, coils and terminals that worked with the plant that was replaced.
+  # In Ruby: an HVAC creator spec cannot autosize a component the model has. Its autosize_flows for a plant loop autosizes
+  # less (no rated water temperatures) and more (baseboards) than this.
+  #
+  # @param chw_loops [Array<OpenStudio::Model::PlantLoop>] the loops that had chillers
+  # @param hw_loops [Array<OpenStudio::Model::PlantLoop>] the loops that had boilers
+  def autosize_for_new_plant(model, chw_loops, hw_loops, hw_setpoint_c, resize_heating_coils)
+    # TODO: the variable speed pumps of the chilled water loops keep their sizes
+    chw_loops.flat_map { |loop| loop.supplyComponents(OpenStudio::Model::PumpConstantSpeed.iddObjectType).to_a }.each do |component|
+      component.to_PumpConstantSpeed.get.autosizeRatedFlowRate
+      component.to_PumpConstantSpeed.get.autosizeRatedPowerConsumption
+    end
+    hw_loops.flat_map { |loop| loop.supplyComponents(OpenStudio::Model::PumpVariableSpeed.iddObjectType).to_a }.each do |component|
+      component.to_PumpVariableSpeed.get.autosizeRatedFlowRate
+      component.to_PumpVariableSpeed.get.autosizeRatedPowerConsumption
+    end
+    hw_loops.each { |loop| autosize_heating_coils(model, loop, hw_setpoint_c) } if resize_heating_coils
+    autosize_for_new_heating_coils(model) if hw_loops.empty?
+    model.getAirLoopHVACs.each { |air_loop| autosize_air_loop(air_loop) }
+  end
+
+  # The heating coils of a hot water loop that has a new temperature
+  def autosize_heating_coils(model, htg_loop, hw_setpoint_c)
+    delta_t_coil = 8 # deg C, slightly reduced from OS typical value of 10C for higher HHW supply water temps
+    htg_loop.demandComponents(OpenStudio::Model::CoilHeatingWater.iddObjectType).each do |dem_comp|
+      h_coil = dem_comp.to_CoilHeatingWater.get
+      h_coil.setRatedInletWaterTemperature(hw_setpoint_c) # AA added
+      h_coil.setRatedOutletWaterTemperature(hw_setpoint_c - delta_t_coil)
+      h_coil.autosizeUFactorTimesAreaValue
+      h_coil.autosizeMaximumWaterFlowRate
+      h_coil.autosizeRatedCapacity # #AA added 8/10
+    end
+    htg_loop.autosizeMaximumLoopFlowRate # #AA added 8/10
+    htg_loop.autocalculatePlantLoopVolume # #AA added 8/10
+    # zone equipment and terminals keep their hot water flow hard-sized from the baseline (180 F); EnergyPlus sizes each
+    # re-rated coil to that flow and fails ('Autosizing of heating coil UA failed', fan coils with the envelope options)
+    # once the load has dropped, so autosize those flows too, as the heat pump boiler measure does
+    on_htg_loop = lambda do |coil|
+      hw_coil = coil.to_CoilHeatingWater
+      hw_coil.is_initialized && hw_coil.get.plantLoop.is_initialized && hw_coil.get.plantLoop.get.handle.to_s == htg_loop.handle.to_s
+    end
+    (model.getZoneHVACFourPipeFanCoils + model.getZoneHVACUnitHeaters + model.getAirTerminalSingleDuctConstantVolumeFourPipeInductions).each do |equip|
+      equip.autosizeMaximumHotWaterFlowRate if on_htg_loop.call(equip.heatingCoil)
+    end
+    (model.getAirTerminalSingleDuctConstantVolumeReheats + model.getAirTerminalSingleDuctParallelPIUReheats +
+     model.getAirTerminalSingleDuctSeriesPIUReheats + model.getAirTerminalSingleDuctVAVHeatAndCoolReheats).each do |term|
+      term.autosizeMaximumHotWaterorSteamFlowRate if on_htg_loop.call(term.reheatCoil)
+    end
+  end
+
+  # The new heating coils, the chilled water coils and the fan powered terminals of a model whose heating was electric
+  def autosize_for_new_heating_coils(model)
+    hw_loop = model.getHeatExchangerFluidToFluidByName('Intermediate heat ex--htg').get.plantLoop.get
+    hw_loop.demandComponents(OpenStudio::Model::CoilHeatingWater.iddObjectType).each do |coil|
+      # leave the convergence tolerance to EnergyPlus, which finds it from the water flow; the HVAC creator gives 0.1 K
+      controller = coil.to_CoilHeatingWater.get.controllerWaterCoil
+      controller.get.resetControllerConvergenceTolerance if controller.is_initialized
+    end
+    main_chilled_water_coils(model).each do |coil|
+      coil.autosizeDesignWaterFlowRate
+      coil.autosizeDesignAirFlowRate
+    end
+    model.getAirTerminalSingleDuctParallelPIUReheats.each do |term|
+      term.autosizeMaximumPrimaryAirFlowRate
+      term.autosizeMaximumSecondaryAirFlowRate
+      term.autosizeMinimumPrimaryAirFlowFraction
+      term.autosizeFanOnFlowFraction
+      term.autosizeMaximumHotWaterorSteamFlowRate
+      fan = term.fan.to_FanConstantVolume
+      fan.get.autosizeMaximumFlowRate if fan.is_initialized
+    end
+  end
+
+  # resize flow rates in vav terminal and air loops generally
+  def autosize_air_loop(air_loop)
+    air_loop.autosizeDesignSupplyAirFlowRate
+    air_loop_sizing = air_loop.sizingSystem
+    air_loop_sizing.autosizeCoolingDesignCapacity
+    air_loop_sizing.autosizeHeatingDesignCapacity
+    air_loop.supplyComponents(OpenStudio::Model::FanVariableVolume.iddObjectType).each { |fan| fan.to_FanVariableVolume.get.autosizeMaximumFlowRate }
+    air_loop.demandComponents(OpenStudio::Model::AirTerminalSingleDuctVAVReheat.iddObjectType).each do |dem_comp|
+      term = dem_comp.to_AirTerminalSingleDuctVAVReheat.get
+      term.autosizeMaximumHotWaterOrSteamFlowRate
+      term.autosizeFixedMinimumAirFlowRate
+      term.autosizeMaximumAirFlowRate
+    end
+  end
+
+  # Applies a spec, and reports what it cannot do
+  #
+  # @return [Boolean]
+  def apply_spec(model, runner, spec, purpose)
+    OpenstudioStandards::HVAC.apply_hvac(model, spec, strict: true, trial: false)
+    true
+  rescue ArgumentError => e
+    runner.registerError("Could not #{purpose}: #{e.message}")
+    false
+  end
+
   # define what happens when the measure is run
   def run(model, runner, user_arguments)
     super(model, runner, user_arguments)
@@ -285,6 +858,7 @@ class HVACHydronicGSHP < OpenStudio::Measure::ModelMeasure
     autosize_hc = runner.getBoolArgumentValue('autosize_hc', user_arguments)
     hp_des_cap_htg = runner.getDoubleArgumentValue('hp_des_cap_htg', user_arguments)
     hp_des_cap_clg = runner.getDoubleArgumentValue('hp_des_cap_clg', user_arguments)
+    # TODO: the measure does not use this one, the heat pumps have the COP of their performance data
     runner.getDoubleArgumentValue('cop', user_arguments)
     walls = runner.getBoolArgumentValue('walls', user_arguments)
     roof = runner.getBoolArgumentValue('roof', user_arguments)
@@ -297,8 +871,6 @@ class HVACHydronicGSHP < OpenStudio::Measure::ModelMeasure
 
     # unit conversions
     tons_per_watt = 0.000284345 # m3/s per gpm
-
-    delta_t_coil = 8 # deg C, slightly reduced from OS typical value of 10C for higher HHW supply water temps
 
     # high level assumptions # per Mescher et al
 
@@ -313,14 +885,7 @@ class HVACHydronicGSHP < OpenStudio::Measure::ModelMeasure
     # use openstudio-standards utility methods, choice of standard does not impact results
     std = Standard.build('NREL ZNE Ready 2017')
 
-    hpwh_eir_plr_coefficient1constant = 1.25
-    hpwh_eir_plr_coefficient2x = -0.25
-    hpwh_eir_plr_coefficient3xpow2 = 0
-
-    cooling_hp_plr_coeff1constant = 0.5203969
-    cooling_hp_plr_coeff2x = -0.77759
-    cooling_hp_plr_coeff3xpow2 = 1.255394
-
+    # TODO: a model the measure turns out not to apply to is left with these two or three schedules
     if keep_setpoint == false
       # sched = OpenStudio::Model::ScheduleRuleset.new(model, hw_setpoint_c)
       # #AA revised to the below for purposes of use in a SetpointManagerScheduled
@@ -405,6 +970,7 @@ class HVACHydronicGSHP < OpenStudio::Measure::ModelMeasure
           end
         end
       # Screen out PSZ with hot water heating not modeled as unitary
+      # TODO: this finds single speed coils only, 'A' || 'B' is 'A', and does not look at what heats
       elsif (air_loop_hvac.thermalZones.length == 1) && !vav_terminals?(air_loop_hvac) # identify single zone systems with no VAV terminals
         if supply_comp.map do |x|
           x.iddObjectType.valueName.to_s
@@ -413,6 +979,7 @@ class HVACHydronicGSHP < OpenStudio::Measure::ModelMeasure
           return true
         end
       # Screen out packaged VAV with hot water heating and hot water reheat
+      # TODO: this finds two speed coils only, 'A' || 'B' is 'A'
       elsif vav_terminals?(air_loop_hvac)
         if supply_comp.map do |x|
           x.iddObjectType.valueName.to_s
@@ -421,6 +988,12 @@ class HVACHydronicGSHP < OpenStudio::Measure::ModelMeasure
           return true
         end
       end
+    end
+
+    problem = loop_problem(model, keep_setpoint)
+    unless problem.nil?
+      runner.registerError("Cannot replace the boilers and chillers: #{problem}.")
+      return false
     end
 
     # initialize variables for reporting
@@ -464,9 +1037,6 @@ class HVACHydronicGSHP < OpenStudio::Measure::ModelMeasure
     # #AA added this to refactor 7/24
 
     # runner.registerInfo("end time of first loop: #{Time.now()} ")
-
-    ground_loop_sp_c = 7.5 # deg c #45.5F
-    ground_loop_sp_h = 30 # #AA modified for test 8/10 #26.6667 #deg C #80F
 
     #### unitary systems consideration #####
     # if the model has unitary systems that are autosized without specifying the flow rate method during heating operation, running the 'autosizing' measure will crush with
@@ -524,893 +1094,31 @@ class HVACHydronicGSHP < OpenStudio::Measure::ModelMeasure
     # model.applySizingValues
     # end
 
-    ## Add new Ground Loop-------------------------------------------------------------------------------
-    # Create new loop connecting heat pump and ground heat exchanger.
-    # Initially, a PlantLoop:TemperatureSource object will be used.
-    # After a GHEDesigner simulation is run the PlantLoop:TemperatureSource
-    # object will be replaced with a vertical ground heat exchanger
-    # with borehole properties and G-functions per the GHEDesigner output.
-    ground_loop = OpenStudio::Model::PlantLoop.new(model)
-    # #AA tried moving up
-    ground_loop.setFluidType('PropyleneGlycol')
-    ground_loop.setGlycolConcentration(20)
+    # Replace the boilers and chillers with heat pumps on a ground loop
+    spec = upgrade_spec(model, runner,
+                        hw_setpoint_c: hw_setpoint_c, chw_setpoint_c: chw_setpoint_c, hw_schedule: sched&.nameString,
+                        intermediate_schedules: [sched_htg_intermed.nameString, sched_clg_intermed.nameString],
+                        hp_des_cap_htg_w: hp_des_cap_htg * 1000, hp_des_cap_clg_w: hp_des_cap_clg * 1000)
+    return false if spec.nil?
+
+    chw_loops = model.getChillerElectricEIRs.map { |chiller| chiller.plantLoop.get }.uniq(&:handle)
+    hw_loops = model.getBoilerHotWaters.map { |boiler| boiler.plantLoop.get }.uniq(&:handle)
+    strand_other_equipment(model)
+    return false unless apply_spec(model, runner, spec, 'replace the boilers and chillers with ground source heat pumps')
+
     runner.registerInfo('Ground Loop added.')
-    ground_loop.setName('Ground Loop')
-    ground_loop.setMaximumLoopTemperature(100.0)
-    ground_loop.setMinimumLoopTemperature(10.0)
-    ground_loop.setLoadDistributionScheme('SequentialLoad')
-    ground_loop_sizing = ground_loop.sizingPlant
-    ground_loop_sizing.setLoopType('Condenser')
-    ground_loop_sizing.setDesignLoopExitTemperature((ground_loop_sp_c + ground_loop_sp_h) / 2) # averaging the range
-
-
-    # Create and add a pump to the loop: variable speed, as the measure documentation specifies for the ground loop.
-    # It runs continuously at no less than 30% of design flow (set with the heat exchanger flows below). EnergyPlus
-    # requests ground-side flow through the UncontrolledOn heat exchanger only while it sees condenser-side flow, and
-    # a minimum-temperature trip clears both; a ground pump that stops (the earlier constant speed 'Intermittent' pump)
-    # then never restarts and the condenser loop runs away cold. The documented control to a 5-10 F differential
-    # across the heat exchanger has no EnergyPlus pump equivalent: flow is the heat exchanger's design flow while any
-    # heat pump runs, and the minimum otherwise.
-    ground_pump = OpenStudio::Model::PumpVariableSpeed.new(model)
-    ground_pump.setName('Ground loop circulation pump')
-    ground_pump.setRatedPumpHead(66_955.1) # #Set this based on modified version of example in Table 6.15 in ASHRAE geothermal design guide (subtracted out heat pumps and headers to them)
-    ground_pump.setPumpControlType('Continuous')
-    # openstudio-standards 'VSD DP Reset' curve, as on the heat pump source pumps
-    ground_pump.setCoefficient1ofthePartLoadPerformanceCurve(0.0)
-    ground_pump.setCoefficient2ofthePartLoadPerformanceCurve(0.0205)
-    ground_pump.setCoefficient3ofthePartLoadPerformanceCurve(0.4101)
-    ground_pump.setCoefficient4ofthePartLoadPerformanceCurve(0.5753)
-    ground_pump.addToNode(ground_loop.supplyInletNode)
-
-    # Create a scheduled setpoint manager
-    # TODO determine if a schedule that follows the monthly ground temperature
-    # would result in significantly different loads
-    ground_temp_sch_low = OpenStudio::Model::ScheduleConstant.new(model)
-    ground_temp_sch_low.setName('Ground Loop Supply Low Temp Schedule')
-    ground_temp_sch_low.setValue(ground_loop_sp_c) # AA updated
-
-    ground_temp_sch_high = OpenStudio::Model::ScheduleConstant.new(model)
-    ground_temp_sch_high.setName('Ground Loop Supply High Temp Schedule')
-    ground_temp_sch_high.setValue(ground_loop_sp_h) # AA updated
-
-    # ground_setpoint_manager = OpenStudio::Model::SetpointManagerScheduled.new(model, ground_temp_sch)
-    ground_setpoint_manager = OpenStudio::Model::SetpointManagerScheduledDualSetpoint.new(model) # , ground_temp_sch)
-    ground_setpoint_manager.setHighSetpointSchedule(ground_temp_sch_high)
-    ground_setpoint_manager.setLowSetpointSchedule(ground_temp_sch_low)
-    ground_setpoint_manager.setName('Ground Loop Supply Temp Setpoint Manager')
-    ground_setpoint_manager.addToNode(ground_loop.supplyOutletNode)
-
-    # Create and add a PlantComponent:TemperatureSource object to supply side of ground loop
-    ground_temp_source = OpenStudio::Model::PlantComponentTemperatureSource.new(model)
-    ground_temp_source.setName('Ground Loop Temperature Source (Ground Heat Exchanger Placeholder)')
-    ground_temp_source.autosizeDesignVolumeFlowRate
-    ground_temp_source.setTemperatureSpecificationType('Constant')
-    ground_temp_source.setSourceTemperature((ground_loop_sp_c + ground_loop_sp_h) / 2) # average of temp range of loop
-
-    # Add temp source to the supply side of the ground loop
-    ground_loop.addSupplyBranchForComponent(ground_temp_source)
-
-    # Set sp values
-    cond_loop_setpoint_low = 6 # deg C #43F
-    cond_loop_setpoint_high = 35 # deg C, 95F
-
-    # AA moved this chunk up from after the boiler inlet outlet node
-    ### Creating Heat Pump Loop #######
-    # Add HX to connect secondary and primary loop
-    heat_exchanger = OpenStudio::Model::HeatExchangerFluidToFluid.new(model)
-    heat_exchanger.setName('HX for heat pump')
-    heat_exchanger.setHeatExchangeModelType('Ideal')
-    heat_exchanger.setControlType('UncontrolledOn')
-    heat_exchanger.setHeatTransferMeteringEndUseType('LoopToLoop')
-    # An inlet below the operation minimum temperature limit switches the ideal HX off and the condenser loop runs away
-    # cold. OpenStudio's 0 C default tripped it, and so did -6 C (above 20% propylene glycol's -7 C freeze point) on a
-    # momentary inlet dip during a sizing run. -40 C keeps the HX on; it does not model freeze protection.
-    heat_exchanger.setOperationMinimumTemperatureLimit(-40.0) # C
-    # heat_exchanger.addToNode(inlet) ##AA commented this out and added line below 7/12
-    ground_loop.addDemandBranchForComponent(heat_exchanger) # #AA added this 7/13
-
-    # create a scheduled setpoint manager
-    # print out time before and after each loop
-    # check if optional is empty--is(object)initialized, use instead of not
-    # AA commented out
-    cond_loop_temp_sch_low = OpenStudio::Model::ScheduleConstant.new(model)
-    cond_loop_temp_sch_low.setName('Cond Loop Supply Temp Schedule Low')
-    cond_loop_temp_sch_low.setValue(cond_loop_setpoint_low)
-
-    cond_loop_temp_sch_high = OpenStudio::Model::ScheduleConstant.new(model)
-    cond_loop_temp_sch_high.setName('Cond Loop Supply Temp Schedule High')
-    cond_loop_temp_sch_high.setValue(cond_loop_setpoint_high)
-
-    # #AA added this
-    # create a condenser loop for the heat pumps
-    cond_loop = OpenStudio::Model::PlantLoop.new(model)
     runner.registerInfo('Condenser Loop added.')
-    cond_loop.setName('Condenser Loop')
-    cond_loop.setMaximumLoopTemperature(100.0)
-    cond_loop.setMinimumLoopTemperature(10.0)
-    # cond_loop.setLoadDistributionScheme('SequentialLoad') ##AA need to revisit this
-    cond_loop_sizing = cond_loop.sizingPlant
-    cond_loop_sizing.setLoopType('Condenser Loop')
-    cond_loop_sizing.setDesignLoopExitTemperature((cond_loop_setpoint_high + cond_loop_setpoint_low) / 2) # #AA updated this, averaging the range
-    # the heat pumps pull this loop below 0 C in cold climates; use the ground loop's 20% propylene glycol
-    cond_loop.setFluidType('PropyleneGlycol')
-    cond_loop.setGlycolConcentration(20)
-    cond_loop.addSupplyBranchForComponent(heat_exchanger) # #AA will need to refine this
-    cond_loop_setpoint_manager = OpenStudio::Model::SetpointManagerScheduledDualSetpoint.new(model) # , cond_loop_temp_sch)
-
-    cond_loop_setpoint_manager.setHighSetpointSchedule(cond_loop_temp_sch_high)
-    cond_loop_setpoint_manager.setLowSetpointSchedule(cond_loop_temp_sch_low)
-    cond_loop_setpoint_manager.setName('Condenser Loop Supply Temp Setpoint Manager')
-    cond_loop_setpoint_manager.addToNode(cond_loop.supplyOutletNode)
-
-    # #Add intermediate heating condenser loop
-    intermed_htg_cond_loop = OpenStudio::Model::PlantLoop.new(model)
     runner.registerInfo('Intermediate Condenser Loop added.')
-    intermed_htg_cond_loop.setName('Intermediate Htg Condenser Loop')
-    intermed_htg_cond_loop.setLoadDistributionScheme('SequentialLoad') # #AA could revisit this, consistent with original approach for hp loop
-    intermed_htg_cond_loop.setMaximumLoopTemperature(100.0)
-    intermed_htg_cond_loop.setMinimumLoopTemperature(10.0)
-    # cond_loop.setLoadDistributionScheme('SequentialLoad') ##AA need to revisit this
-    intermed_htg_cond_loop_sizing = intermed_htg_cond_loop.sizingPlant
-    intermed_htg_cond_loop_sizing.setLoopType('Heating')
-    intermed_htg_cond_loop_sizing.setDesignLoopExitTemperature((hw_setpoint_c + 2)) # #slight offset from heating loop setpoint
-    intermed_htg_cond_loop_setpoint_manager = OpenStudio::Model::SetpointManagerScheduled.new(model, sched_htg_intermed) # , sched) #same value as htg loop for now
-    # intermed_htg_cond_loop_setpoint_manager.setSchedule(sched)
-
-    intermed_htg_cond_loop_setpoint_manager.setName('Intermediate Htg Cond Loop Supply Temp Setpoint Manager')
-    intermed_htg_cond_loop_setpoint_manager.addToNode(intermed_htg_cond_loop.supplyOutletNode)
-
-    # Add HX to connect cond loop and intermediate loop
-    inter_htg_heat_exchanger = OpenStudio::Model::HeatExchangerFluidToFluid.new(model)
-    inter_htg_heat_exchanger.setName('Intermediate heat ex--htg')
-    inter_htg_heat_exchanger.setHeatExchangeModelType('Ideal')
-    inter_htg_heat_exchanger.setControlType('UncontrolledOn')
-    inter_htg_heat_exchanger.setHeatTransferMeteringEndUseType('LoopToLoop')
-    # heat_exchanger.addToNode(inlet) ##AA commented this out and added line below 7/12
-    intermed_htg_cond_loop.addDemandBranchForComponent(inter_htg_heat_exchanger) # #AA added this 7/13
-
-
-    # #Add intermediate cooling condenser loop
-    intermed_clg_cond_loop = OpenStudio::Model::PlantLoop.new(model)
     runner.registerInfo('Intermediate Cooling Condenser Loop added.')
-    intermed_clg_cond_loop.setName('Intermediate Clg Condenser Loop')
-    intermed_clg_cond_loop.setLoadDistributionScheme('SequentialLoad') # #AA could revisit this, consistent with original approach for hp loop
-    intermed_clg_cond_loop.setMaximumLoopTemperature(100.0)
-    intermed_clg_cond_loop.setMinimumLoopTemperature(3.0) # appropriate for CHW supply temperature
-    # cond_loop.setLoadDistributionScheme('SequentialLoad') ##AA need to revisit this
-    intermed_clg_cond_loop_sizing = intermed_clg_cond_loop.sizingPlant
-    intermed_clg_cond_loop_sizing.setLoopType('Cooling')
-    intermed_clg_cond_loop_sizing.setDesignLoopExitTemperature((chw_setpoint_c - 2)) # #slight offset from clg loop setpoint
-    intermed_clg_cond_loop_setpoint_manager = OpenStudio::Model::SetpointManagerScheduled.new(model, sched_clg_intermed) # , sched) #same value as htg loop for now
-    # intermed_htg_cond_loop_setpoint_manager.setSchedule(sched)
-
-    intermed_clg_cond_loop_setpoint_manager.setName('Intermediate Clg Cond Loop Supply Temp Setpoint Manager')
-    intermed_clg_cond_loop_setpoint_manager.addToNode(intermed_clg_cond_loop.supplyOutletNode)
-
-
-    # Add HX to connect clg loop and intermediate loop
-    inter_clg_heat_exchanger = OpenStudio::Model::HeatExchangerFluidToFluid.new(model)
-    inter_clg_heat_exchanger.setName('Intermediate heat ex--clg')
-    inter_clg_heat_exchanger.setHeatExchangeModelType('Ideal')
-    inter_clg_heat_exchanger.setControlType('UncontrolledOn')
-    inter_clg_heat_exchanger.setHeatTransferMeteringEndUseType('LoopToLoop')
-    # heat_exchanger.addToNode(inlet) ##AA commented this out and added line below 7/12
-    intermed_clg_cond_loop.addDemandBranchForComponent(inter_clg_heat_exchanger) # #AA added this 7/13
-
-
-    # add a pump to the intermediate clg condenser loop
-    pump_clg_intermed_loop = OpenStudio::Model::PumpConstantSpeed.new(model)
-    # pump = OpenStudio::Model::PumpConstantSpeed.new(model) ##AA trying constant speed pump for now based on HP object
-    pump_clg_intermed_loop.setName('Intermediate cooling loop circulation Pump')
-    pump_clg_intermed_loop.setRatedPumpHead(100) # setting head to a nominal value since this loop wouldn't actually exist
-    # pump.addToNode(hp_loop.supplyInletNode) ##AA commented out
-    pump_clg_intermed_loop.addToNode(intermed_clg_cond_loop.supplyInletNode)
-    pump_clg_intermed_loop.setPumpControlType('Continuous')
-
-    # add a pump to the intermediate htg condenser loop
-    pump_htg_intermed_loop = OpenStudio::Model::PumpConstantSpeed.new(model)
-    # pump = OpenStudio::Model::PumpConstantSpeed.new(model) ##AA trying constant speed pump for now based on HP object
-    pump_htg_intermed_loop.setName('Intermediate heating loop circulation Pump')
-    pump_htg_intermed_loop.setRatedPumpHead(100) # setting head to a nominal value since this loop wouldn't actually exist
-    # pump.addToNode(hp_loop.supplyInletNode) ##AA commented out
-    pump_htg_intermed_loop.addToNode(intermed_htg_cond_loop.supplyInletNode)
-    pump_htg_intermed_loop.setPumpControlType('Continuous')
-
-    # create and add a pump to the condenser loop
-    pump = OpenStudio::Model::PumpVariableSpeed.new(model)
-    # pump = OpenStudio::Model::PumpConstantSpeed.new(model) ##AA trying constant speed pump for now based on HP object
-    pump.setName('Heat pump circulation Pump')
-    pump.setRatedPumpHead(44_834.7) # 15 ftf for primary pump for a primary-secondary system based on Appendix G
-    # pump.addToNode(hp_loop.supplyInletNode) ##AA commented out
-    pump.addToNode(cond_loop.supplyInletNode)
-    pump.setPumpControlType('Continuous')
-
-
-    # #AA added below for case where no CHW loop present
-
-    chw_loops = []
-
-    model.getPlantLoops.each do |plant_loop|
-      next unless plant_loop.name.get.to_s == 'Chilled Water Loop'
-
-      chw_loops.append(plant_loop) # #AA added
-    end
-
-    # create schedule for chw loop #AA: make sure this isn't duplicated elsewhere
-    chw_loop_setpoint_sched = OpenStudio::Model::ScheduleConstant.new(model) # , hw_setpoint_c)
-    chw_loop_setpoint_sched.setValue(chw_setpoint_c)
-    chw_loop_setpoint_sched.setName('Chilled Water Loop Setpoint')
-
-    # create CHW loop if one doesn't exist
-    if chw_loops.empty?
-      chw_loop = OpenStudio::Model::PlantLoop.new(model) # Create new chw loop
-      chw_loop.setName('Chilled Water Loop')
-
-      chw_loop_sizing = chw_loop.sizingPlant
-      chw_loop_sizing.setLoopType('Cooling')
-
-      chw_loop_sizing.setDesignLoopExitTemperature(chw_setpoint_c) # #AA updated this, averaging the range
-      chw_loop_setpoint_manager = OpenStudio::Model::SetpointManagerScheduled.new(model, chw_loop_setpoint_sched) # , cond_loop_temp_sch)#need to add a schedule here
-
-      chw_loop_setpoint_manager.setName('CHW Loop Supply Temp Setpoint Manager')
-      chw_loop_setpoint_manager.addToNode(chw_loop.supplyOutletNode)
-
-      # #add pump to loop
-
-      pump_chw_loop = OpenStudio::Model::PumpConstantSpeed.new(model)
-      pump_chw_loop.setName('Chilled Water Loop Pump')
-      # pump_clg_intermed_loop.setRatedPumpHead(44834.7) # 15 ftf for primary pump for a primary-secondary system based on Appendix G
-      pump_chw_loop.addToNode(chw_loop.supplyInletNode)
-
-    else
-      # the coil conversion below needs the loop; the typical models have one and unitary systems
-      chw_loop = chw_loops.first
-    end
-
-    # go thru air loops and replace DX coils with chw coils
-
-    # model.getAirLoopHVACs.each do |air_loop|
-    # mixed_air_node = air_loop.mixedAirNode()
-    # runner.registerInfo("mixed air node #{mixed_air_node}")
-    # end
-
-    cap_coils = 0
-    # check for unitary systems
-    no_unit_sys = model.getAirLoopHVACUnitarySystems.empty?
-
-    # handling of unitary systems
-
-    # track cooling capacity of unitary systems
-    unitary_cap = 0
-
-    if no_unit_sys == false
-      # iterate thru unitary sys
-      model.getAirLoopHVACUnitarySystems.each do |sys|
-        # data center CRAC/CRAH units stay as they are (same test as the other HVAC measures)
-        if sys.airLoopHVAC.is_initialized
-          crac_loop = sys.airLoopHVAC.get
-          next if crac_loop.name.to_s.match?(/\b(CRAC|CRAH)\b/i) || crac_loop.thermalZones.any? { |z| OpenstudioStandards::HVAC.respond_to?(:thermal_zone_data_center?) && OpenstudioStandards::HVAC.thermal_zone_data_center?(z) }
-        end
-        # only single-speed DX units are converted; the typical models also carry other unitary types
-        next unless sys.coolingCoil.is_initialized && sys.coolingCoil.get.to_CoilCoolingDXSingleSpeed.is_initialized
-        coil = sys.coolingCoil.get.to_CoilCoolingDXSingleSpeed.get
-        if sys.supplementalHeatingCoil.is_initialized && sys.supplementalHeatingCoil.get.to_CoilHeatingElectric.is_initialized
-          sup_htg_coil = sys.supplementalHeatingCoil.get.to_CoilHeatingElectric.get
-          sys.resetSupplementalHeatingCoil
-          sup_htg_coil.remove
-        end
-        # deal with clg coil
-        if coil.to_CoilCoolingDXSingleSpeed.is_initialized # check for autosized capacity, too--should this be autosized?
-          unitary_cap += coil.ratedTotalCoolingCapacity.get.to_f if coil.ratedTotalCoolingCapacity.is_initialized
-          if coil.autosizedRatedTotalCoolingCapacity.is_initialized
-            unitary_cap += coil.autosizedRatedTotalCoolingCapacity.get.to_f
-          end
-        end
-        # runner.registerInfo("unitary coil capacity: #{unitary_cap}")
-        # unitary_cap = unitary_cap + coil_cap
-        chw_coil = OpenStudio::Model::CoilCoolingWater.new(model)
-        chw_coil.autosizeDesignAirFlowRate
-        chw_coil.autosizeDesignWaterFlowRate
-        chw_coil.setDesignInletWaterTemperature(chw_setpoint_c)
-        chw_loop.addDemandBranchForComponent(chw_coil)
-        air_loop = sys.airLoopHVAC.get
-        air_loop.mixedAirNode.get # didnt work to_Node.get()
-        # runner.registerInfo("unitary mixed air node #{mixed_air_node}")
-        # remove existing system
-        sys.resetCoolingCoil
-        coil.remove
-        # coil.to_CoilCoolingDXSingleSpeed.remove()##AA this casued an error
-        # add coil
-        # chw_coil.addToNode(mixed_air_node) ##AA commetning out 9/25 to try the below instead
-        sys.setCoolingCoil(chw_coil)
-        # autosize components of the air loop
-        air_loop.autosizeDesignSupplyAirFlowRate
-        air_loop_sizing = air_loop.sizingSystem
-        air_loop_sizing.autosizeCoolingDesignCapacity
-        air_loop_sizing.autosizeHeatingDesignCapacity
-      end
-    end
-
-    if no_chillers == 0 && no_unit_sys
-      model.getCoilCoolingDXTwoSpeeds.each do |coil|
-        # tally up coil capacity
-        if coil.autosizedRatedHighSpeedTotalCoolingCapacity.is_initialized # #AA moved up, 7/12
-          # runner.registerInfo("coil name:  #{coil.name} and #{coil.autosizedRatedHighSpeedTotalCoolingCapacity.get.to_f}") # boiler capacity #{boiler.nominalCapacity.get.to_f}")
-          # runner.registerInfo("#{coil.autosizedRatedHighSpeedTotalCoolingCapacity.get.to_f.class}")
-          cap_coils += coil.autosizedRatedHighSpeedTotalCoolingCapacity.get.to_f # sum up capacity across boilers on loop
-        end
-        # runner.registerInfo("dx coil: #{coil}")
-        # inlet_node_name = coil.airInletNodeName()
-        # need to get inlet and outlet air side nodes and add CHW coil there
-        chw_coil = OpenStudio::Model::CoilCoolingWater.new(model)
-        chw_coil.autosizeDesignAirFlowRate
-        chw_coil.autosizeDesignWaterFlowRate
-        chw_coil.setDesignInletWaterTemperature(chw_setpoint_c)
-        chw_loop.addDemandBranchForComponent(chw_coil)
-        air_loop = coil.airLoopHVAC.get
-        mixed_air_node = air_loop.mixedAirNode.get # didnt work to_Node.get()
-        # runner.registerInfo("mixed air node #{mixed_air_node}")
-        coil.remove
-        chw_coil.addToNode(mixed_air_node)
-        # autosize components of the air loop
-        air_loop.autosizeDesignSupplyAirFlowRate
-        air_loop_sizing = air_loop.sizingSystem
-        air_loop_sizing.autosizeCoolingDesignCapacity
-        air_loop_sizing.autosizeHeatingDesignCapacity
-      end
-    end
-
-    cap_coils_comb = cap_coils + unitary_cap
-
-
-    ### end of additions for no chw loop case
-    # get chw coil's air outlet node
-
-    elec_htg_cap = 0 # track elec htg capacity
-
-    if no_boilers == 0
-      hhw_loop_setpoint_sched = OpenStudio::Model::ScheduleConstant.new(model) # , hw_setpoint_c)
-      hhw_loop_setpoint_sched.setValue(hw_setpoint_c)
-      hhw_loop_setpoint_sched.setName('Hot Water Loop Setpoint')
-      # Create HHW loop
-      hhw_loop = OpenStudio::Model::PlantLoop.new(model)
-      hhw_loop.setName('Hot Water Loop')
-      hhw_loop_sizing = hhw_loop.sizingPlant
-      hhw_loop_sizing.setLoopType('Heating')
-
-      hhw_loop_sizing.setDesignLoopExitTemperature(hw_setpoint_c) # #AA updated this, averaging the range
-      hhw_loop_setpoint_manager = OpenStudio::Model::SetpointManagerScheduled.new(model, hhw_loop_setpoint_sched) # , cond_loop_temp_sch)#need to add a schedule here
-
-      hhw_loop_setpoint_manager.setName('HHW Loop Supply Temp Setpoint Manager')
-      hhw_loop_setpoint_manager.addToNode(hhw_loop.supplyOutletNode)
-      # #add pump to loop
-      pump_hhw_loop = OpenStudio::Model::PumpVariableSpeed.new(model)
-      pump_hhw_loop.setName('Hot Water Loop Pump')
-      # pump_clg_intermed_loop.setRatedPumpHead(44834.7) # 15 ftf for primary pump for a primary-secondary system based on Appendix G
-      pump_hhw_loop.addToNode(hhw_loop.supplyInletNode)
-      # set design attributes of HHW loop
-      htg_loop_sizing = hhw_loop.sizingPlant
-      htg_loop_sizing.setDesignLoopExitTemperature(hw_setpoint_c)
-      htg_loop_sizing.setLoopDesignTemperatureDifference(11.1) # AA updated this 9/14
-      # create HHW coils in main air loops
-      model.getCoilCoolingWaters.each do |coil|
-        # only coils sitting directly on an air loop get a hot water coil behind them; coils inside fan coil
-        # units, coil systems or data center CRAH units, and coils without a node outlet, are left alone
-        next if coil.containingZoneHVACComponent.is_initialized || coil.containingHVACComponent.is_initialized
-        next unless coil.airLoopHVAC.is_initialized
-        coil_loop = coil.airLoopHVAC.get
-        next if coil_loop.name.to_s.match?(/\b(CRAC|CRAH)\b/i) || coil_loop.thermalZones.any? { |z| OpenstudioStandards::HVAC.respond_to?(:thermal_zone_data_center?) && OpenstudioStandards::HVAC.thermal_zone_data_center?(z) }
-        next unless coil.airOutletModelObject.is_initialized && coil.airOutletModelObject.get.to_Node.is_initialized
-        # autosize water and air flow rates
-        coil.autosizeDesignWaterFlowRate
-        coil.autosizeDesignAirFlowRate
-        outlet_node = coil.airOutletModelObject.get.to_Node.get
-        # runner.registerInfo("coil outlet node #{outlet_node}")
-        hhw_coil = OpenStudio::Model::CoilHeatingWater.new(model)
-        # hhw_coil.autosizeDesignAirFlowRate()
-        hhw_coil.autosizeMaximumWaterFlowRate
-        hhw_coil.autosizeUFactorTimesAreaValue
-        hhw_coil.setRatedInletWaterTemperature(hw_setpoint_c)
-        hhw_coil.setRatedOutletWaterTemperature(hw_setpoint_c - 10)
-        hhw_loop.addDemandBranchForComponent(hhw_coil)
-        hhw_coil.addToNode(outlet_node)
-      end
-
-      model.getCoilHeatingElectrics.each do |coil|
-        elec_htg_cap += coil.nominalCapacity.get.to_f
-        coil.remove
-      end
-
-      i = 0
-      model.getAirTerminalSingleDuctParallelPIUReheats.each do |term|
-        i += 1
-        hhw_coil = OpenStudio::Model::CoilHeatingWater.new(model)
-        hhw_coil.setName("reheat coil #{i}")
-        # hhw_coil.autosizeDesignAirFlowRate()
-        hhw_coil.autosizeMaximumWaterFlowRate
-        hhw_coil.autosizeUFactorTimesAreaValue
-        hhw_coil.setRatedInletWaterTemperature(hw_setpoint_c)
-        hhw_coil.setRatedOutletWaterTemperature(hw_setpoint_c - 10)
-        hhw_loop.addDemandBranchForComponent(hhw_coil)
-        term.setReheatCoil(hhw_coil)
-        term.autosizeMaximumPrimaryAirFlowRate
-        term.autosizeMaximumSecondaryAirFlowRate
-        term.autosizeMinimumPrimaryAirFlowFraction
-        term.autosizeFanOnFlowFraction
-        term.autosizeMaximumHotWaterorSteamFlowRate
-        fan = term.fan
-        fan = fan.to_FanConstantVolume.get
-        fan.autosizeMaximumFlowRate
-        # term.setReheatCoilObjectType('Coil:Heating:Water')
-      end
-
-      # model.getAirTerminalSingleDuctParallelPIUReheats.each do |term|
-      # runner.registerInfo("term #{term}")
-
-      # end
-      heating_heatpumps = []
-
-
-      # calculate # of hps required
-      working_des_cap_htg = [hp_des_cap_htg * 1000, elec_htg_cap].max
-
-      # compare in W; the kW argument made this always true, so every heat pump was hp_des_cap_htg
-      if working_des_cap_htg > hp_des_cap_htg * 1000
-        no_hps = (working_des_cap_htg / (hp_des_cap_htg * 1000)).to_f.ceil
-        # no_hps = (working_des_cap/(hp_des_cap_htg*1000)).round(0)
-        working_hp_cap_htg = hp_des_cap_htg * 1000
-      else
-        no_hps = 1
-        working_hp_cap_htg = elec_htg_cap.positive? ? elec_htg_cap : hp_des_cap_htg * 1000
-      end
-
-
-      (1..no_hps).each do |hp| # adding heat pumps to the loop
-        # create water source heat pump object
-        heatpump = OpenStudio::Model::HeatPumpPlantLoopEIRHeating.new(model)
-        heatpump.setName("Heating HeatPump #{hp}")
-        # if cooling_heatpumps.length() > 0
-        # heatpump.setCompanionCoolingHeatPump(cooling_heatpumps[0])
-        # cooling_heatpumps[0].setCompanionHeatingHeatPump(heatpump) ##AA revise this for multiple heat pumps
-        # end
-        heatpump.autosizeLoadSideReferenceFlowRate
-        heatpump.autosizeSourceSideReferenceFlowRate
-        # AA added the below to auotsize
-        # heatpump.autosizeReferenceCapacity
-        # heatpump.setReferenceCapacity(hp_des_cap_htg*1000)
-        # setting hp capacity
-        heatpump.setReferenceCapacity(working_hp_cap_htg)
-        # heatpump.setReferenceCoefficientofPerformance(cop)
-
-        hpwh_eir_plr = OpenStudio::Model::CurveQuadratic.new(model)
-        hpwh_eir_plr.setName('HPWH-EIR-PLR')
-        hpwh_eir_plr.setCoefficient1Constant(hpwh_eir_plr_coefficient1constant)
-        hpwh_eir_plr.setCoefficient2x(hpwh_eir_plr_coefficient2x)
-        hpwh_eir_plr.setCoefficient3xPOW2(hpwh_eir_plr_coefficient3xpow2)
-
-        # assigning performance curves to the heat pump
-        # heatpump.setCapacityModifierFunctionofTemperatureCurve(hpwh_cap)
-        # heatpump.setElectricInputtoOutputRatioModifierFunctionofTemperatureCurve(hpwh_eir)
-        heatpump.setElectricInputtoOutputRatioModifierFunctionofPartLoadRatioCurve(hpwh_eir_plr)
-        add_lookup_performance_data(model, heatpump, 'hydronic_gshp', 'Carrier_61WG_Glycol_90kW', runner)
-
-
-        # adding the heat pump to the supply side of the heat pump loop
-        # hp_loop.addSupplyBranchForComponent(heatpump) ##AA commented out
-        cond_loop.addDemandBranchForComponent(heatpump) # #AA added
-        heatpump.setCondenserType('WaterSource')
-
-        # adding the heat pump to the demand side of the ground loop
-        # ground_loop.addDemandBranchForComponent(heatpump) ##AA commented out
-        # #AA added the below, can refine this later on
-        # htg_loop.addSupplyBranchForComponent(heatpump)  ##AA added, assuming only one HHW loop
-        intermed_htg_cond_loop.addSupplyBranchForComponent(heatpump) # add heat pump to intermediate loop
-        hhw_loop.addSupplyBranchForComponent(inter_htg_heat_exchanger) # #adding intermediate heat exchanger to supply side of heating loop
-        heating_heatpumps.append(heatpump)
-        # #AA commented out hte below for now
-        # model.getPlantLoops.each do |plant_loop|
-        # next unless plant_loop.name.get.to_s == 'Hot Water Loop'
-        # plant_loop.addSupplyBranchForComponent(heatpump) ##AA added
-
-        # end
-      end
-    end
-    cooling_heatpumps = []
-
-    # deal with electric VAV coils
-    # model.getCoilHeatingElectric.each do |coil|
-    # runner.registerInfo("coil outlet node#{coil.get.outletNode}")
-
-    # end
-
-
-
-
-    # if no_chillers == 0 && no_unit_sys == false
-    # runner.registerAsNotApplicable('No chillers in model and unitary systems present--measure will not be applied.')
-    # return true
-    # end
-
-    # no chiller case, calculating # of heat pumps required
-    working_des_cap_clg = [hp_des_cap_clg * 1000, cap_coils_comb].max
-    # runner.registerInfo("cap coils comb: #{cap_coils_comb}")
-
-    # compare in W; the kW argument made this always true, so every heat pump was hp_des_cap_clg
-    if working_des_cap_clg > hp_des_cap_clg * 1000
-      no_hps = (working_des_cap_clg / (hp_des_cap_clg * 1000)).to_f.ceil
-      # runner.registerInfo("no. hps: #{no_hps}")
-      # no_hps = (working_des_cap_clg/(hp_des_cap_clg*1000)).round(0)
-      working_hp_cap_clg = hp_des_cap_clg * 1000
-    else
-      no_hps = 1
-      working_hp_cap_clg = cap_coils_comb.positive? ? cap_coils_comb : hp_des_cap_clg * 1000
-    end
-
-    # runner.registerInfo("working_hp_cap_clg: #{working_hp_cap_clg}")
-    # runner.registerInfo("no_hps: #{no_hps}")
-
-    if no_chillers == 0 # && no_unit_sys
-      # add heat pump to new CHW loop and source side loop
-      # AA added the below to auotsize
-      # heatpump.autosizeReferenceCapacity
-      (1..no_hps).each do |_hp|
-        # Set up curves
-        heatpump = OpenStudio::Model::HeatPumpPlantLoopEIRCooling.new(model)
-        heatpump.setName('Cooling HeatPump') # #AA modify this later on if using more than one +hp.to_s)
-        cooling_heatpumps.append(heatpump)
-        # heatpump.setCompanionHeatingHeatPump("Heating HeatPump" +hp.to_s)  ##AA comment this back in later
-        heatpump.autosizeLoadSideReferenceFlowRate
-        heatpump.autosizeSourceSideReferenceFlowRate
-        hpwh_eir_plr = OpenStudio::Model::CurveQuadratic.new(model)
-        hpwh_eir_plr.setName('HPWH-EIR-PLR')
-        hpwh_eir_plr.setCoefficient1Constant(cooling_hp_plr_coeff1constant)
-        hpwh_eir_plr.setCoefficient2x(cooling_hp_plr_coeff2x)
-        hpwh_eir_plr.setCoefficient3xPOW2(cooling_hp_plr_coeff3xpow2)
-        heatpump.setReferenceCapacity(working_hp_cap_clg) # (working_hp_cap_clg) ##AA revisit this
-        heatpump.setElectricInputtoOutputRatioModifierFunctionofPartLoadRatioCurve(hpwh_eir_plr)
-        add_lookup_performance_data(model, heatpump, 'hydronic_gshp', 'Carrier_30WG_90kW', runner)
-        # adding the heat pump to the supply side of the heat pump loop
-        # hp_loop.addSupplyBranchForComponent(heatpump) ##AA commented out
-        heatpump.setCondenserType('WaterSource')
-        # adding the heat pump to the demand side of the ground loop
-        # ground_loop.addDemandBranchForComponent(heatpump) ##AA commented out
-        # #AA added the below, can refine this later on
-        chw_loop.addSupplyBranchForComponent(inter_clg_heat_exchanger) # #may need to modify if multiple heat pumps
-        intermed_clg_cond_loop.addSupplyBranchForComponent(heatpump)
-        # #AA will need to set this later on
-        cond_loop.addDemandBranchForComponent(heatpump) # #AA added
-      end
-    end
-    # end
-
-    # iterate thru CHW loops
-    # #AA commented out for now to test HHW side
-
-    # #AA modifying this to iterate thru based on chillers
-    # ch_water_loops.each do |loop|
-    # loop.supplyComponents.each do |c|
-    # cooling_heatpumps = [] #commenting out since defining earlier
-
-    # if no_chillers > 0
-
-    model.getChillerElectricEIRs.sort.each do |chiller|
-      cap_chiller = 0
-      # if not c.to_ChillerElectricEIR.empty?
-      # chiller = c.to_ChillerElectricEIR.get
-      # if boiler.nominalCapacity.is_initialized ##AA moved up, 7/12
-      # runner.registerInfo("nominal name:  #{chiller.name}") # boiler capacity #{boiler.nominalCapacity.get.to_f}")
-      # cap_blr += boiler.nominalCapacity.get.to_f #sum up capacity across boilers on loop
-      chiller.supplyInletModelObject.get.to_Node.get # #AA need to modify this approach for multiple boilers
-      chiller.supplyInletModelObject.get.to_Node.get # #AA need to modify this approach for multiple boilers \
-      chw_loop = chiller.plantLoop.get
-      if chiller.autosizedReferenceCapacity.is_initialized # #AA moved up, 7/12
-        # runner.registerInfo("nominal name:  #{chiller.name} and #{chiller.autosizedReferenceCapacity.get.to_f}") # boiler capacity #{boiler.nominalCapacity.get.to_f}")
-        # runner.registerInfo("#{chiller.autosizedReferenceCapacity.get.to_f.class}")
-        cap_chiller += chiller.autosizedReferenceCapacity.get.to_f # sum up capacity across boilers on loop
-        # runner.registerInfo("capacity:  #{cap_chiller}")
-      end
-      # deal with water-cooled chillers
-      # runner.registerInfo("condenser type #{chiller.condenserType}")
-      if chiller.condenserType == 'WaterCooled'
-        chiller_cond_loop = chiller.condenserWaterLoop.get
-        # runner.registerInfo("chiller cond loop#{chiller_cond_loop}")
-        chiller_cond_loop.remove
-      end
-      chiller.remove
-
-      chw_loop.supplyComponents.each do |sup_comp|
-        next unless sup_comp.to_PumpConstantSpeed.is_initialized
-
-        pump = sup_comp.to_PumpConstantSpeed.get # may need to adjust this for different pump types
-        # runner.registerInfo('at chw pump')
-        pump.autosizeRatedFlowRate
-        pump.autosizeRatedPowerConsumption
-      end
-
-
-      working_des_cap_clg = [hp_des_cap_clg * 1000, cap_chiller].max
-      # runner.registerInfo("cap chiller: #{cap_chiller}")
-
-      # compare in W; the kW argument made this always true, so every heat pump was hp_des_cap_clg
-      if working_des_cap_clg > hp_des_cap_clg * 1000
-        no_hps = (working_des_cap_clg / (hp_des_cap_clg * 1000)).to_f.ceil
-        # runner.registerInfo("no. hps: #{no_hps}")
-        # no_hps = (working_des_cap_clg/(hp_des_cap_clg*1000)).round(0)
-        working_hp_cap_clg = hp_des_cap_clg * 1000
-      else
-        no_hps = 1
-        working_hp_cap_clg = cap_chiller.positive? ? cap_chiller : hp_des_cap_clg * 1000
-      end
-      (1..no_hps).each do |hp| # adding heat pumps to the loop
-        # create water source heat pump object
-        heatpump = OpenStudio::Model::HeatPumpPlantLoopEIRCooling.new(model)
-        heatpump.setName("Cooling HeatPump #{hp}")
-        cooling_heatpumps.append(heatpump)
-        # heatpump.setCompanionHeatingHeatPump("Heating HeatPump" +hp.to_s)
-        heatpump.autosizeLoadSideReferenceFlowRate
-        heatpump.autosizeSourceSideReferenceFlowRate
-        # AA added the below to auotsize
-        # heatpump.autosizeReferenceCapacity
-        heatpump.setReferenceCapacity(working_hp_cap_clg)
-        # heatpump.setReferenceCapacity(hp_des_cap_htg*1000)
-        # heatpump.setReferenceCoefficientofPerformance(cop)
-
-
-        hpwh_eir_plr = OpenStudio::Model::CurveQuadratic.new(model)
-        hpwh_eir_plr.setName('HPWH-EIR-PLR')
-        hpwh_eir_plr.setCoefficient1Constant(cooling_hp_plr_coeff1constant)
-        hpwh_eir_plr.setCoefficient2x(cooling_hp_plr_coeff2x)
-        hpwh_eir_plr.setCoefficient3xPOW2(cooling_hp_plr_coeff3xpow2)
-
-        # assigning performance curves to the heat pump
-        # heatpump.setCapacityModifierFunctionofTemperatureCurve(hpwh_cap)
-        # heatpump.setElectricInputtoOutputRatioModifierFunctionofTemperatureCurve(hpwh_eir)
-        heatpump.setElectricInputtoOutputRatioModifierFunctionofPartLoadRatioCurve(hpwh_eir_plr)
-        add_lookup_performance_data(model, heatpump, 'hydronic_gshp', 'Carrier_30WG_90kW', runner)
-
-        # adding the heat pump to the supply side of the heat pump loop
-        # hp_loop.addSupplyBranchForComponent(heatpump) ##AA commented out
-        cond_loop.addDemandBranchForComponent(heatpump) # #AA added
-        heatpump.setCondenserType('WaterSource')
-
-        # adding the heat pump to the demand side of the ground loop
-        # ground_loop.addDemandBranchForComponent(heatpump) ##AA commented out
-        # #AA added the below, can refine this later on
-        chw_loop.addSupplyBranchForComponent(inter_clg_heat_exchanger) # #may need to modify if multiple heat pumps
-        intermed_clg_cond_loop.addSupplyBranchForComponent(heatpump)
-      end
-
-      # Add in heat pump
-    end
-
-    # end
-
-
-    model.getBoilerHotWaters.sort.each do |boiler|
-      # runner.registerInfo("starting hot water loop #{Time.now}")
-
-      cap_boiler = 0
-
-      # get boilers and then nodes
-      # model.getBoilerHotWater.each.do boiler
-      # boiler.plantLoop =>optional plant loop
-      # runner.registerInfo("inside boiler loop #{Time.now} ")
-      boiler.inletModelObject.get.to_Node.get # #AA need to modify this approach for multiple boilers
-      boiler.outletModelObject.get.to_Node.get # #AA need to modify this approach for multiple boilers
-      htg_loop = boiler.plantLoop.get
-      htg_loop_sizing = htg_loop.sizingPlant
-      htg_loop_sizing.setDesignLoopExitTemperature(hw_setpoint_c)
-      htg_loop_sizing.setLoopDesignTemperatureDifference(11.1) # AA updated this 9/14
-      # set new setpoint for loop
-      htg_loop.supplyOutletNode.setpointManagers.each do |spm|
-        spm.to_SetpointManagerScheduled.get.setSchedule(sched)
-      end
-      if boiler.autosizedNominalCapacity.is_initialized # #AA moved up, 7/12
-        # runner.registerInfo("nominal name:  #{boiler.name} and #{boiler.autosizedNominalCapacity.get.to_f}") # boiler capacity #{boiler.nominalCapacity.get.to_f}")
-        # runner.registerInfo("#{boiler.autosizedNominalCapacity.get.to_f.class}")
-        cap_boiler += boiler.autosizedNominalCapacity.get.to_f # sum up capacity across boilers on loop
-        # runner.registerInfo("capacity:  #{cap_boiler}")
-      end
-      boiler.remove
-
-      # make pump on HHW loop auto-sized
-
-      htg_loop.supplyComponents.each do |sup_comp|
-        next unless sup_comp.to_PumpVariableSpeed.is_initialized
-
-        pump = sup_comp.to_PumpVariableSpeed.get
-        # runner.registerInfo('at pump')
-        pump.autosizeRatedFlowRate
-        pump.autosizeRatedPowerConsumption
-      end
-
-      # runner.registerInfo("starting hp loop #{Time.now} ")
-
-      working_des_cap_htg = [hp_des_cap_htg * 1000, cap_boiler].max
-
-      # compare in W; the kW argument made this always true, so every heat pump was hp_des_cap_htg
-      if working_des_cap_htg > hp_des_cap_htg * 1000
-        no_hps = (working_des_cap_htg / (hp_des_cap_htg * 1000)).to_f.ceil
-        # no_hps = (working_des_cap/(hp_des_cap_htg*1000)).round(0)
-        working_hp_cap_htg = hp_des_cap_htg * 1000
-      else
-        no_hps = 1
-        working_hp_cap_htg = cap_boiler.positive? ? cap_boiler : hp_des_cap_htg * 1000
-      end
-
-      # no_hps = 1 ##AA setting it this way for now
-      # Ruby time.now() =>print at begining and end of sectoin
-      # require Time
-      heating_heatpumps = []
-
-      (1..no_hps).each do |hp| # adding heat pumps to the loop
-        # create water source heat pump object
-        heatpump = OpenStudio::Model::HeatPumpPlantLoopEIRHeating.new(model)
-        heatpump.setName("Heating HeatPump #{hp}")
-        # if cooling_heatpumps.length() > 0
-        # heatpump.setCompanionCoolingHeatPump(cooling_heatpumps[0])
-        # cooling_heatpumps[0].setCompanionHeatingHeatPump(heatpump) ##AA revise this for multiple heat pumps
-        # end
-        heatpump.autosizeLoadSideReferenceFlowRate
-        heatpump.autosizeSourceSideReferenceFlowRate
-        # AA added the below to auotsize
-        # heatpump.autosizeReferenceCapacity
-        # heatpump.setReferenceCapacity(hp_des_cap_htg*1000)
-        # setting hp capacity
-        heatpump.setReferenceCapacity(working_hp_cap_htg)
-        # heatpump.setReferenceCoefficientofPerformance(cop)
-
-        hpwh_eir_plr = OpenStudio::Model::CurveQuadratic.new(model)
-        hpwh_eir_plr.setName('HPWH-EIR-PLR')
-        hpwh_eir_plr.setCoefficient1Constant(hpwh_eir_plr_coefficient1constant)
-        hpwh_eir_plr.setCoefficient2x(hpwh_eir_plr_coefficient2x)
-        hpwh_eir_plr.setCoefficient3xPOW2(hpwh_eir_plr_coefficient3xpow2)
-
-        # assigning performance curves to the heat pump
-        # heatpump.setCapacityModifierFunctionofTemperatureCurve(hpwh_cap)
-        # heatpump.setElectricInputtoOutputRatioModifierFunctionofTemperatureCurve(hpwh_eir)
-        heatpump.setElectricInputtoOutputRatioModifierFunctionofPartLoadRatioCurve(hpwh_eir_plr)
-        add_lookup_performance_data(model, heatpump, 'hydronic_gshp', 'Carrier_61WG_Glycol_90kW', runner)
-
-
-        # adding the heat pump to the supply side of the heat pump loop
-        # hp_loop.addSupplyBranchForComponent(heatpump) ##AA commented out
-        cond_loop.addDemandBranchForComponent(heatpump) # #AA added
-        heatpump.setCondenserType('WaterSource')
-
-        # adding the heat pump to the demand side of the ground loop
-        # ground_loop.addDemandBranchForComponent(heatpump) ##AA commented out
-        # #AA added the below, can refine this later on
-        # htg_loop.addSupplyBranchForComponent(heatpump)  ##AA added, assuming only one HHW loop
-        intermed_htg_cond_loop.addSupplyBranchForComponent(heatpump) # add heat pump to intermediate loop
-        htg_loop.addSupplyBranchForComponent(inter_htg_heat_exchanger) # #adding intermediate heat exchanger to supply side of heating loop
-        heating_heatpumps.append(heatpump)
-        # #AA commented out hte below for now
-        # model.getPlantLoops.each do |plant_loop|
-        # next unless plant_loop.name.get.to_s == 'Hot Water Loop'
-        # plant_loop.addSupplyBranchForComponent(heatpump) ##AA added
-
-        # end
-      end
-      # runner.registerInfo("end of hp loop #{Time.now} ")
-      # adding availability manager to heat pump loop. This is based on users cut-off temperature input
-      # AA commented this out
-      # low_temp_off = OpenStudio::Model::AvailabilityManagerLowTemperatureTurnOff.new(model)
-      # # low_temp_off.setTemperature(hpwh_cutoff_T)
-      # low_temp_off.setSensorNode(oa_nodes[0])
-      # hp_loop.addAvailabilityManager(low_temp_off) ##AA commented out
-
-      ## End of creating Heat Pump Loop #######
-      # AA commenting out the below to deal with later on
-
-      next unless keep_setpoint != true
-
-      # changing hardsized heating coil values by autosizing
-
-      # AA don't need to repeat for cooling, since only heating temp changing
-      # runner.registerInfo("start of autosizing #{Time.now} ")
-      next unless autosize_hc == true # only change coil to autosize if user choose to autosize it
-
-      # model.getPlantLoops.each do |plant_loop| ##AA commented out since this is now in a loop thru the heating loops
-      htg_loop.demandComponents.each do |dem_comp| # #AA revised since now in a loop of heating loops
-        next unless dem_comp.to_CoilHeatingWater.is_initialized
-
-        h_coil = dem_comp.to_CoilHeatingWater.get
-        h_coil.setRatedInletWaterTemperature(hw_setpoint_c) # AA added
-        h_coil.setRatedOutletWaterTemperature(hw_setpoint_c - delta_t_coil)
-        h_coil.autosizeUFactorTimesAreaValue
-        h_coil.autosizeMaximumWaterFlowRate
-        h_coil.autosizeRatedCapacity # #AA added 8/10
-      end
-      htg_loop.autosizeMaximumLoopFlowRate # #AA added 8/10
-      htg_loop.autocalculatePlantLoopVolume # #AA added 8/10
-      # zone equipment and terminals keep their hot water flow hard-sized from the baseline (180 F); EnergyPlus sizes each
-      # re-rated coil to that flow and fails ('Autosizing of heating coil UA failed', fan coils with the envelope options)
-      # once the load has dropped, so autosize those flows too, as the heat pump boiler measure does
-      on_htg_loop = lambda do |coil|
-        hw_coil = coil.to_CoilHeatingWater
-        hw_coil.is_initialized && hw_coil.get.plantLoop.is_initialized && hw_coil.get.plantLoop.get.handle.to_s == htg_loop.handle.to_s
-      end
-      (model.getZoneHVACFourPipeFanCoils + model.getZoneHVACUnitHeaters + model.getAirTerminalSingleDuctConstantVolumeFourPipeInductions).each do |equip|
-        equip.autosizeMaximumHotWaterFlowRate if on_htg_loop.call(equip.heatingCoil)
-      end
-      (model.getAirTerminalSingleDuctConstantVolumeReheats + model.getAirTerminalSingleDuctParallelPIUReheats +
-       model.getAirTerminalSingleDuctSeriesPIUReheats + model.getAirTerminalSingleDuctVAVHeatAndCoolReheats).each do |term|
-        term.autosizeMaximumHotWaterorSteamFlowRate if on_htg_loop.call(term.reheatCoil)
-      end
-      # end ##AA commented out, getting rid of this loop
-      # end
-      # resize flow rates in vav terminal and autosize airflow rates
-      # resize flow rates in vav terminal and air loops generally
-      # boiler.remove() ##AA added 7/12
-    end
-
-    model.getAirLoopHVACs.each do |air_loop|
-      # perform autosizing again after changes to coils
-      # resize flow rates in vav terminal and air loops generally
-      air_loop.autosizeDesignSupplyAirFlowRate
-      air_loop_sizing = air_loop.sizingSystem
-      air_loop_sizing.autosizeCoolingDesignCapacity
-      air_loop_sizing.autosizeHeatingDesignCapacity
-      air_loop.supplyComponents.each do |sup_comp|
-        if sup_comp.to_FanVariableVolume.is_initialized
-          fan = sup_comp.to_FanVariableVolume.get
-          fan.autosizeMaximumFlowRate
-        end
-      end
-      air_loop.demandComponents.each do |dem_comp|
-        next unless dem_comp.to_AirTerminalSingleDuctVAVReheat.is_initialized
-
-        term = dem_comp.to_AirTerminalSingleDuctVAVReheat.get
-        term.autosizeMaximumHotWaterOrSteamFlowRate
-        term.autosizeFixedMinimumAirFlowRate
-        term.autosizeMaximumAirFlowRate
-      end
-    end
-    # runner.registerInfo("end of autosizing #{Time.now} ")
-    # END HARDWARE ----------------------------------------------------------------------------------------------------
-
-    # EnergyPlus registers each EIR heat pump's source flow twice for loop sizing ('/ 0.5' where its comment says half,
-    # PlantLoopHeatPumpEIR.cc), so set the condenser and ground side design flows to the heat pumps' total
-    heat_pumps = cond_loop.demandComponents(OpenStudio::Model::HeatPumpPlantLoopEIRHeating.iddObjectType).map { |c| c.to_HeatPumpPlantLoopEIRHeating.get } +
-                 cond_loop.demandComponents(OpenStudio::Model::HeatPumpPlantLoopEIRCooling.iddObjectType).map { |c| c.to_HeatPumpPlantLoopEIRCooling.get }
-    src_flows = heat_pumps.map(&:sourceSideReferenceFlowRate)
-    if !src_flows.empty? && src_flows.all?(&:is_initialized)
-      total_src_flow = src_flows.sum(&:get)
-      cond_loop.setMaximumLoopFlowRate(total_src_flow)
-      heat_exchanger.setLoopSupplySideDesignFlowRate(total_src_flow)
-      heat_exchanger.setLoopDemandSideDesignFlowRate(total_src_flow)
-      # hold the ground pump at no less than 30% of the heat exchanger's ground-side design flow: OpenStudio cannot
-      # autosize a variable speed pump's minimum flow, and the zero it writes would let the ground flow stop
-      ground_pump.setMinimumFlowRate(0.3 * total_src_flow)
-
-      # a source pump per heat pump, as documented; EnergyPlus floors an EIR heat pump's source flow only at a pump on its
-      # own branch (without one it fell to ~1% and the loop ran away) and allows no pumps on both loop sides
-      cond_loop.supplyComponents(OpenStudio::Model::PumpVariableSpeed.iddObjectType).each { |p| p.to_PumpVariableSpeed.get.remove }
-      heat_pumps.each do |hp|
-        src_flow = hp.sourceSideReferenceFlowRate.get
-        hp_pump = OpenStudio::Model::PumpVariableSpeed.new(model)
-        hp_pump.setName("#{hp.name} Source Pump")
-        hp_pump.addToNode(hp.sourceSideWaterInletNode.get)
-        hp_pump.setRatedFlowRate(src_flow)
-        hp_pump.setMinimumFlowRate(0.3 * src_flow) # within the Carrier 30WG/61WG minimums and above the 90.1 25% floor
-        hp_pump.setRatedPumpHead(44_834.7) # the removed loop pump's 15 ft
-        hp_pump.setPumpControlType('Intermittent')
-        # openstudio-standards 'VSD DP Reset' curve (18.5% power at 50% flow; 90.1 allows at most 30%)
-        hp_pump.setCoefficient1ofthePartLoadPerformanceCurve(0.0)
-        hp_pump.setCoefficient2ofthePartLoadPerformanceCurve(0.0205)
-        hp_pump.setCoefficient3ofthePartLoadPerformanceCurve(0.4101)
-        hp_pump.setCoefficient4ofthePartLoadPerformanceCurve(0.5753)
-      end
-
-      # EnergyPlus 25.1 updates an EIR heating heat pump's source outlet with the wrong sign (fixed in 26.1); at the default
-      # 2-8 plant iterations 9-51% of the condenser loop's heat went unbalanced, at 10-20 it closes within the pump heat
-      convergence = model.getConvergenceLimits
-      convergence.setMinimumSystemTimestep(1) # blank would mean the zone timestep and switch off HVAC sub-stepping
-      convergence.setMaximumHVACIterations(20)
-      convergence.setMinimumPlantIterations(10)
-      convergence.setMaximumPlantIterations(20)
-    end
+    autosize_for_new_plant(model, chw_loops, hw_loops, hw_setpoint_c, !keep_setpoint && autosize_hc)
+
+    # EnergyPlus 25.1 updates an EIR heating heat pump's source outlet with the wrong sign (fixed in 26.1); at the default
+    # 2-8 plant iterations 9-51% of the condenser loop's heat went unbalanced, at 10-20 it closes within the pump heat
+    convergence = model.getConvergenceLimits
+    convergence.setMinimumSystemTimestep(1) # blank would mean the zone timestep and switch off HVAC sub-stepping
+    convergence.setMaximumHVACIterations(20)
+    convergence.setMinimumPlantIterations(10)
+    convergence.setMaximumPlantIterations(20)
 
     # Register final condition
     # move down
@@ -1462,7 +1170,7 @@ class HVACHydronicGSHP < OpenStudio::Measure::ModelMeasure
 
     # add timeseries ground loads to array
     ground_loads_ts = sql.timeSeries(ann_env_pd, 'Hourly', 'Plant Temperature Source Component Heat Transfer Rate',
-                                     'Ground Loop Temperature Source (Ground Heat Exchanger Placeholder)')
+                                     GROUND_TEMPERATURE_SOURCE)
     runner.registerInfo("Ground loads = #{ground_loads_ts}")
     if ground_loads_ts.is_initialized
       ground_loads = []
@@ -1473,6 +1181,7 @@ class HVACHydronicGSHP < OpenStudio::Measure::ModelMeasure
     end
 
 
+    # TODO: without the series (ground_loads is nil then) this is a crash, not an error message
     # Calculate maximum load on ground loop
     ground_loads_abs = ground_loads.map(&:abs)
     max_ground_loop_load = ground_loads_abs.max
@@ -1517,9 +1226,7 @@ class HVACHydronicGSHP < OpenStudio::Measure::ModelMeasure
 
     # design the borefield at 0.2 L/s per borehole, or at the heat pumps' flow where that carries more: at 0.2 L/s small
     # fields starved the condenser loop through the heat exchanger, at the full flow large fields went laminar
-    ghx_design_flow = cond_loop.maximumLoopFlowRate
-    ghx_design_flow = cond_loop.autosizedMaximumLoopFlowRate if ghx_design_flow.empty?
-    ghx_design_flow = ghx_design_flow.is_initialized ? ghx_design_flow.get : 0.0
+    ghx_design_flow = model.getPlantLoopByName('Condenser Loop').get.maximumLoopFlowRate.get
 
     # add timeseries ground loads to json file
     borefield_defaults['loads'] = {}
@@ -1547,6 +1254,7 @@ class HVACHydronicGSHP < OpenStudio::Measure::ModelMeasure
         # runner.registerError("stdout: #{stdout_str}")
         # runner.registerError("stderr: #{stderr_str}")
         # return false
+        # TODO: the model has the heat pumps by now, and a temperature source in place of a borefield, so this should be an error
         runner.registerAsNotApplicable("Error running ghedesigner: #{command}. Measure will be logged as not applicable.")
         return true
       end
@@ -1565,85 +1273,20 @@ class HVACHydronicGSHP < OpenStudio::Measure::ModelMeasure
     pipe_thermal_conductivity_w_per_m_k = borefield_defaults['pipe']['conductivity']
 
     # Read GHEDesigner simulation summary file
-    # Check unit strings for all numeric values in case GHEDesigner changes units
     sim_summary = JSON.parse(File.read("#{ghedesigner_run_dir}/SimulationSummary.json"))
     ghe_sys = sim_summary['ghe_system']
 
     number_of_boreholes = ghe_sys['number_of_boreholes']
     runner.registerInfo("Number of boreholes = #{number_of_boreholes}")
 
-    throw 'Unexpected units' unless ghe_sys['fluid_mass_flow_rate_per_borehole']['units'] == 'kg/s'
-    fluid_mass_flow_rate_per_borehole_kg_per_s = ghe_sys['fluid_mass_flow_rate_per_borehole']['value']
-
-    throw 'Unexpected units' unless ghe_sys['fluid_density']['units'] == 'kg/m3'
-    fluid_density_kg_per_m3 = ghe_sys['fluid_density']['value']
-    fluid_vol_flow_rate_per_borehole_m3_per_s = fluid_mass_flow_rate_per_borehole_kg_per_s / fluid_density_kg_per_m3
-    fluid_vol_flow_rate_sum_all_boreholes_m3_per_s = fluid_vol_flow_rate_per_borehole_m3_per_s * number_of_boreholes
-
-    throw 'Unexpected units' unless ghe_sys['active_borehole_length']['units'] == 'm'
-    active_borehole_length_m = ghe_sys['active_borehole_length']['value']
-
-    throw 'Unexpected units' unless ghe_sys['soil_thermal_conductivity']['units'] == 'W/m-K'
-    soil_thermal_conductivity_w_per_m_k = ghe_sys['soil_thermal_conductivity']['value']
-
-    throw 'Unexpected units' unless ghe_sys['soil_volumetric_heat_capacity']['units'] == 'kJ/m3-K'
-    soil_volumetric_heat_capacity_kj_per_m3_k = ghe_sys['soil_volumetric_heat_capacity']['value']
-    soil_volumetric_heat_capacity_j_per_m3_k = OpenStudio.convert(soil_volumetric_heat_capacity_kj_per_m3_k,
-                                                                  'kJ/m^3*K', 'J/m^3*K').get
-
-    throw 'Unexpected units' unless ghe_sys['soil_undisturbed_ground_temp']['units'] == 'C'
-    soil_undisturbed_ground_temp_c = ghe_sys['soil_undisturbed_ground_temp']['value']
-
-    # TODO: remove W/mK once https://github.com/BETSRG/GHEDesigner/issues/76 is fixed
-    throw 'Unexpected units' unless ['W/mK', 'W/m-K'].include?(ghe_sys['grout_thermal_conductivity']['units'])
-    grout_thermal_conductivity_w_per_m_k = ghe_sys['grout_thermal_conductivity']['value']
-
-    throw 'Unexpected units' unless ghe_sys['pipe_geometry']['pipe_outer_diameter']['units'] == 'm'
-    pipe_outer_diameter_m = ghe_sys['pipe_geometry']['pipe_outer_diameter']['value']
-    throw 'Unexpected units' unless ghe_sys['pipe_geometry']['pipe_inner_diameter']['units'] == 'm'
-    pipe_inner_diameter_m = ghe_sys['pipe_geometry']['pipe_inner_diameter']['value']
-    pipe_thickness_m = (pipe_outer_diameter_m - pipe_inner_diameter_m) / 2.0
-
-    throw 'Unexpected units' unless ghe_sys['shank_spacing']['units'] == 'm'
-    u_tube_shank_spacing_m = ghe_sys['shank_spacing']['value']
-
-    # Create ground heat exchanger and set properties based on GHEDesigner simulation
-    ghx = OpenStudio::Model::GroundHeatExchangerVertical.new(model)
-    ghx.setDesignFlowRate(fluid_vol_flow_rate_sum_all_boreholes_m3_per_s) # total for borefield m^3/s
-    ghx.setNumberofBoreHoles(number_of_boreholes)
-    ghx.setBoreHoleLength(active_borehole_length_m) # Depth of 1 borehole ##AA confirm this is correct
-    ghx.setGroundThermalConductivity(soil_thermal_conductivity_w_per_m_k) # W/m-K
-    ghx.setGroundThermalHeatCapacity(soil_volumetric_heat_capacity_j_per_m3_k) # J/m3-K
-    ghx.setGroundTemperature(soil_undisturbed_ground_temp_c) # C
-    # setGroundTemperature only fills a legacy field; EnergyPlus reads the undisturbed ground temperature model
-    kusuda = ghx.undisturbedGroundTemperatureModel.to_SiteGroundTemperatureUndisturbedKusudaAchenbach
-    kusuda.get.setAverageSoilSurfaceTemperature(soil_undisturbed_ground_temp_c) if kusuda.is_initialized
-    ghx.setGroutThermalConductivity(grout_thermal_conductivity_w_per_m_k) # W/m-K
-    ghx.setPipeThermalConductivity(pipe_thermal_conductivity_w_per_m_k) # W/m-K
-    ghx.setPipeOutDiameter(pipe_outer_diameter_m) # m
-    ghx.setUTubeDistance(u_tube_shank_spacing_m) # m
-    ghx.setPipeThickness(pipe_thickness_m) # m
-    reference_ratio = ghe_sys['borehole_diameter']['value'] / 2 / ghe_sys['active_borehole_length']['value']
-    ghx.setGFunctionReferenceRatio(reference_ratio)
-    # ghx.setMaximumLengthofSimulation() # TODO
-
-
-    # ratio of borehole radius (mm) to active length(m)
-
-    # G function
-    ghx.removeAllGFunctions # Rempve the default gfunction inputs
     gfunc_data = CSV.read("#{ghedesigner_run_dir}/Gfunction.csv", headers: true)
-    gfunc_data.each do |r|
-      # ghx.addGFunction(r['ln(t/ts)'].to_f, r['H:79.59'].to_f)    # addGFunction(double gFunctionLN, double gFunctionGValue) ##AA adjust to use csv output
-      ghx.addGFunction(r['ln(t/ts)'].to_f, r[1].to_f) # #AA adde dthis
-    end
 
-    # Replace temperature source with ground heat exchanger
-    ground_loop.addSupplyBranchForComponent(ghx)
-    ground_loop.removeSupplyBranchWithComponent(ground_temp_source)
-    # adding the vertical ground heat exchanger resets the loop fluid to Water; restore the 20% propylene glycol
-    ground_loop.setFluidType('PropyleneGlycol')
-    ground_loop.setGlycolConcentration(20)
+    # Replace temperature source with a ground heat exchanger with properties based on GHEDesigner simulation
+    ghx_name = default_names('Ground Heat Exchanger Vertical', model.getGroundHeatExchangerVerticals, 1).first
+    spec = borefield_spec(GROUND_TEMPERATURE_SOURCE, ghx_name, ghe_sys, gfunc_data, pipe_thermal_conductivity_w_per_m_k)
+    return false unless apply_spec(model, runner, spec, 'put the ground heat exchanger on the ground loop')
+
+    ghx = model.getGroundHeatExchangerVerticalByName(ghx_name).get
     runner.registerInfo("Replaced temporary ground temperature source with vertical ground heat exchanger #{ghx}.")
 
     runner.registerInfo("end of ghx measure #{Time.now} ")

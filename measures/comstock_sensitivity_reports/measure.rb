@@ -692,9 +692,6 @@ class ComStockSensitivityReports < OpenStudio::Measure::ReportingMeasure
       gas = 'NaturalGas'
     end
 
-    # build standard to access methods
-    std = Standard.build('ComStock 90.1-2013')
-
     standard_air_density = 1.225 #kg/m3, using standard air density since need a single value
 
     # get building floor area properties
@@ -1094,7 +1091,7 @@ class ComStockSensitivityReports < OpenStudio::Measure::ReportingMeasure
     economizer_statistics = []
     model.getAirLoopHVACs.sort.each do |air_loop_hvac|
       # check if unitary system
-      if std.air_loop_hvac_unitary_system?(air_loop_hvac)
+      if OpenstudioStandards::HVAC.air_loop_hvac_unitary_system?(air_loop_hvac)
         runner.registerWarning("Air loop hvac '#{air_loop_hvac.name}' is a unitary system; fan properties recorded under zone hvac.")
       end
 
@@ -1141,7 +1138,7 @@ class ComStockSensitivityReports < OpenStudio::Measure::ReportingMeasure
           runner.registerWarning("Supply Fan type not recognized for air loop hvac '#{air_loop_hvac.name}'.")
         end
       else
-        runner.registerWarning("Supply Fan not available for air loop hvac '#{air_loop_hvac.name}'.") unless std.air_loop_hvac_unitary_system?(air_loop_hvac)
+        runner.registerWarning("Supply Fan not available for air loop hvac '#{air_loop_hvac.name}'.") unless OpenstudioStandards::HVAC.air_loop_hvac_unitary_system?(air_loop_hvac)
       end
 
       # record economizer details
@@ -1666,7 +1663,7 @@ class ComStockSensitivityReports < OpenStudio::Measure::ReportingMeasure
       has_motorized_oa_damper = false
 
       # fraction with heat recovery
-      has_heat_recovery = std.air_loop_hvac_energy_recovery?(air_loop_hvac)
+      has_heat_recovery = OpenstudioStandards::HVAC.air_loop_hvac_energy_recovery?(air_loop_hvac)
 
       # fraction with DCV and economizer
       if air_loop_hvac.airLoopHVACOutdoorAirSystem.is_initialized
@@ -1681,7 +1678,7 @@ class ComStockSensitivityReports < OpenStudio::Measure::ReportingMeasure
           min_oa_sch = controller_oa.minimumOutdoorAirSchedule.get
           has_motorized_oa_damper = true unless min_oa_sch == model.alwaysOnDiscreteSchedule
         end
-        if std.air_loop_hvac_multizone_vav_system?(air_loop_hvac)
+        if OpenstudioStandards::HVAC.air_loop_hvac_multizone_vav_system?(air_loop_hvac)
           oa_method = controller_mv.systemOutdoorAirMethod
           has_mz_vav_optimization = true if oa_method.include?('VentilationRateProcedure')
         end

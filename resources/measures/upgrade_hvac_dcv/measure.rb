@@ -121,91 +121,93 @@ class HVACDCV < OpenStudio::Measure::ModelMeasure
 
   # Enable DCV on one air loop as this measure does: per-person outdoor air where the spaces need it, the outdoor air
   # controller minimum zeroed, and the zone-sum controller switched back on (hardsize_model can switch it off)
-  def self.enable_dcv(model, air_loop_hvac, std, runner)
-    air_loop_hvac.thermalZones.sort.each do |zone|
-      zone.spaces.each do |space|
-        dsn_oa = space.designSpecificationOutdoorAir
-        next if dsn_oa.empty?
+  #
+  # @param std [Standard] not used; kept for the measures that call this
+  def self.enable_dcv(model, air_loop_hvac, _std, runner)
+    # strict, so that a part of the spec that would have no effect is an error too. No trial build in a copy of the model: a measure
+    # that fails stops the workflow, so the model need not be kept as it was
+    OpenstudioStandards::HVAC.apply_hvac(model, dcv_spec(model, [air_loop_hvac], runner), strict: true, trial: false)
+  end
 
-        dsn_oa = dsn_oa.get
+  # The HVAC creator spec that enables DCV on air loops. See OpenstudioStandards::HVAC.apply_hvac, and
+  # docs/HVACCreator.md of comstock-typical, for what it can hold.
+  #
+  # @param model [OpenStudio::Model::Model] the model, which this only reads
+  # @param air_loops [Array<OpenStudio::Model::AirLoopHVAC>] the air loops
+  # @return [Hash] the spec
+  def self.dcv_spec(model, air_loops, runner)
+    {
+      air_system_info: [
+        { existing: true, select: { what: 'air_loop', name: air_loops.map { |air_loop_hvac| air_loop_hvac.name.to_s } },
+          oa_control: { ventilation: { dcv: true, min_oa_flow_m3s: 0.0, controller_mv_sch_name: 'AlwaysOn' } } }
+      ],
+      retrofit_info: outdoor_air_operations(model, air_loops, runner)
+    }
+  end
 
-        # set design specification outdoor air objects to sum
-        dsn_oa.setOutdoorAirMethod('Sum')
+  # The operations that give the spaces of air loops the outdoor air rates DCV needs. Spaces share their design
+  # specification outdoor air objects, so the rates are worked out for each object, going through the spaces that use it
+  # in turn: once one of them has given it a per-person and a per-area rate, the others leave it alone.
+  #
+  # @return [Array<Hash>] retrofit_info entries
+  def self.outdoor_air_operations(model, air_loops, runner)
+    rates = {}
+    air_loops.each do |air_loop_hvac|
+      air_loop_hvac.thermalZones.sort.each do |zone|
+        zone.spaces.each do |space|
+          dsn_oa = space.designSpecificationOutdoorAir
+          next if dsn_oa.empty?
 
-        # Get the space properties
-        floor_area = space.floorArea * space.multiplier
-        number_of_people = space.numberOfPeople * space.multiplier
-        people_per_m2 = space.peoplePerFloorArea
-
-        # Sum up the total OA from all sources
-        oa_for_people_per_m2 = people_per_m2 * dsn_oa.outdoorAirFlowperPerson
-        oa_for_floor_area_per_m2 = dsn_oa.outdoorAirFlowperFloorArea
-        tot_oa_per_m2 = oa_for_people_per_m2 + oa_for_floor_area_per_m2
-        tot_oa_cfm_per_ft2 = OpenStudio.convert(OpenStudio.convert(tot_oa_per_m2, 'm^3/s', 'cfm').get, '1/m^2', '1/ft^2').get
-        tot_oa_cfm = floor_area * tot_oa_cfm_per_ft2
-
-        # if space is ineligible type, convert all OA to per-area to avoid DCV being applied
-        if OpenstudioStandards::SpaceType.space_matches?(space, SPACE_TYPES_NO_DCV) & !dsn_oa.outdoorAirFlowperPerson.zero?
-          runner.registerInfo("Space '#{space.name}' is an ineligable space type but is on an air loop that serves other DCV-eligible spaces. Converting all outdoor air to per-area.")
-          dsn_oa.setOutdoorAirFlowperPerson(0.0)
-          dsn_oa.setOutdoorAirFlowperFloorArea(tot_oa_per_m2)
-          next
+          dsn_oa = dsn_oa.get
+          rate = rates[dsn_oa.handle.to_s] ||= { per_person: dsn_oa.outdoorAirFlowperPerson, per_area: dsn_oa.outdoorAirFlowperFloorArea }
+          rate.update(dcv_outdoor_air_rates(space, rate[:per_person], rate[:per_area], runner))
         end
-
-        # if both per-area and per-person are present, does not need to be modified
-        if !dsn_oa.outdoorAirFlowperPerson.zero? & !dsn_oa.outdoorAirFlowperFloorArea.zero?
-          next
-
-        # if both are zero, skip space
-        elsif dsn_oa.outdoorAirFlowperPerson.zero? & dsn_oa.outdoorAirFlowperFloorArea.zero?
-          runner.registerInfo("Space '#{space.name}' has 0 outdoor air per-person and per-area rates. DCV may be still be applied to this air loop, but it will not function on this space.")
-          next
-
-        # if per-person or per-area values are zero, set to 10 cfm / person and allocate the rest to per-area
-        elsif dsn_oa.outdoorAirFlowperPerson.zero? || dsn_oa.outdoorAirFlowperFloorArea.zero?
-          # puts "========Before Per Person========="
-          # puts "Per-person", dsn_oa.outdoorAirFlowperPerson * people_per_m2
-          # puts "Per-area", dsn_oa.outdoorAirFlowperFloorArea
-          # puts "Total OA", tot_oa_per_m2
-
-          if dsn_oa.outdoorAirFlowperPerson.zero?
-            runner.registerInfo("Space '#{space.name}' per-person outdoor air rate is 0. Using a minimum of 10 cfm / person and assigning the remaining space outdoor air requirement to per-area.")
-          elsif dsn_oa.outdoorAirFlowperFloorArea.zero?
-            runner.registerInfo("Space '#{space.name}' per-area outdoor air rate is 0. Using a minimum of 10 cfm / person and assigning the remaining space outdoor air requirement to per-area.")
-          end
-
-          # default ventilation is 10 cfm / person
-          per_person_ventilation_rate = OpenStudio.convert(10, 'ft^3/min', 'm^3/s').get
-
-          # assign remaining oa to per-area
-          new_oa_for_people_per_m2 = people_per_m2 * per_person_ventilation_rate
-          new_oa_for_people_cfm_per_f2 = OpenStudio.convert(OpenStudio.convert(new_oa_for_people_per_m2, 'm^3/s', 'cfm').get, '1/m^2', '1/ft^2').get
-          new_oa_for_people_cfm = number_of_people * new_oa_for_people_cfm_per_f2
-          remaining_oa_per_m2 = tot_oa_per_m2 - new_oa_for_people_per_m2
-          if remaining_oa_per_m2 <= 0
-            runner.registerInfo("Space '#{space.name}' has #{number_of_people.round(1)} people which corresponds to a ventilation minimum requirement of #{new_oa_for_people_cfm.round(0)} cfm at 10 cfm / person, but total zone outdoor air is only #{tot_oa_cfm.round(0)} cfm. Setting all outdoor air as per-person.")
-            per_person_ventilation_rate = tot_oa_per_m2 / people_per_m2
-            dsn_oa.setOutdoorAirFlowperFloorArea(0.0)
-          else
-            oa_per_area_per_m2 = remaining_oa_per_m2
-            dsn_oa.setOutdoorAirFlowperFloorArea(oa_per_area_per_m2)
-          end
-          dsn_oa.setOutdoorAirFlowperPerson(per_person_ventilation_rate)
-
-          # puts "========After Per Person========="
-          # puts "Per-person", dsn_oa.outdoorAirFlowperPerson * people_per_m2
-          # puts "Per-area", dsn_oa.outdoorAirFlowperFloorArea
-          # puts "Total OA", dsn_oa.outdoorAirFlowperPerson * people_per_m2 + dsn_oa.outdoorAirFlowperFloorArea
-        end
-
-        # zero-out the ACH, and flow requirements
-        # dsn_oa.setOutdoorAirFlowAirChangesperHour(0.0)
-        # dsn_oa.setOutdoorAirFlowRate(0.0)
       end
     end
 
-    std.air_loop_hvac_enable_demand_control_ventilation(air_loop_hvac, '')
-    air_loop_hvac.airLoopHVACOutdoorAirSystem.get.getControllerOutdoorAir.controllerMechanicalVentilation.setAvailabilitySchedule(model.alwaysOnDiscreteSchedule)
+    # every space that uses the object, on whichever air loop, so that the object itself is changed
+    users = model.getSpaces.select { |space| space.designSpecificationOutdoorAir.is_initialized }.group_by { |space| space.designSpecificationOutdoorAir.get.handle.to_s }
+    rates.map do |handle, rate|
+      { operation: 'change', select: { what: 'space', name: users[handle].map { |space| space.name.to_s } },
+        set: { outdoor_air: { method: 'Sum', per_person_m3s: rate[:per_person], per_area_m3s_per_m2: rate[:per_area] } } }
+    end
+  end
+
+  # The outdoor air rates a space needs for DCV, which add up to what it has
+  #
+  # @param per_person [Float] the outdoor air per person it has, in m3/s
+  # @param per_area [Float] the outdoor air per floor area it has, in m3/s-m2
+  # @return [Hash] per_person and per_area; empty when they stay as they are
+  def self.dcv_outdoor_air_rates(space, per_person, per_area, runner)
+    # Sum up the total OA from all sources
+    people_per_m2 = space.peoplePerFloorArea
+    tot_oa_per_m2 = (people_per_m2 * per_person) + per_area
+
+    # if space is ineligible type, convert all OA to per-area to avoid DCV being applied
+    if OpenstudioStandards::SpaceType.space_matches?(space, SPACE_TYPES_NO_DCV) && !per_person.zero?
+      runner.registerInfo("Space '#{space.name}' is an ineligable space type but is on an air loop that serves other DCV-eligible spaces. Converting all outdoor air to per-area.")
+      return { per_person: 0.0, per_area: tot_oa_per_m2 }
+    end
+
+    # if both per-area and per-person are present, does not need to be modified
+    return {} if !per_person.zero? && !per_area.zero?
+
+    # if both are zero, skip space
+    if per_person.zero? && per_area.zero?
+      runner.registerInfo("Space '#{space.name}' has 0 outdoor air per-person and per-area rates. DCV may be still be applied to this air loop, but it will not function on this space.")
+      return {}
+    end
+
+    # if per-person or per-area values are zero, set to 10 cfm / person and allocate the rest to per-area
+    runner.registerInfo("Space '#{space.name}' #{per_person.zero? ? 'per-person' : 'per-area'} outdoor air rate is 0. Using a minimum of 10 cfm / person and assigning the remaining space outdoor air requirement to per-area.")
+    default_per_person = OpenStudio.convert(10, 'ft^3/min', 'm^3/s').get
+    remaining_oa_per_m2 = tot_oa_per_m2 - (people_per_m2 * default_per_person)
+    return { per_person: default_per_person, per_area: remaining_oa_per_m2 } if remaining_oa_per_m2 > 0
+
+    number_of_people = space.numberOfPeople * space.multiplier
+    tot_oa_cfm = OpenStudio.convert(tot_oa_per_m2 * space.floorArea * space.multiplier, 'm^3/s', 'cfm').get
+    runner.registerInfo("Space '#{space.name}' has #{number_of_people.round(1)} people which corresponds to a ventilation minimum requirement of #{(number_of_people * 10).round(0)} cfm at 10 cfm / person, but total zone outdoor air is only #{tot_oa_cfm.round(0)} cfm. Setting all outdoor air as per-person.")
+    { per_person: tot_oa_per_m2 / people_per_m2, per_area: 0.0 }
   end
 
   # define what happens when the measure is run
@@ -225,11 +227,6 @@ class HVACDCV < OpenStudio::Measure::ModelMeasure
       runner.registerAsNotApplicable("Model building type '#{model.getBuilding.name}' is a restaurant and not eligable for DCV. This measure is not applicable.")
       return true
     end
-
-    # # build standard to access methods
-    orig_hvac_code_comstock = model.getBuilding.additionalProperties.getFeatureAsString('hvac_as_constructed_template')
-    std = Standard.build(orig_hvac_code_comstock.to_s)
-
 
     no_outdoor_air_loops = 0
     no_per_person_rates_loops = 0
@@ -292,16 +289,15 @@ class HVACDCV < OpenStudio::Measure::ModelMeasure
     end
 
     # enable DCV on selected air loops
-    enabled_dcv = 0
-    total_cooling_capacity_w = 0
-    total_airflow_m3_s = 0
-    selected_air_loops.each do |air_loop_hvac|
-      HVACDCV.enable_dcv(model, air_loop_hvac, std, runner)
-      enabled_dcv += 1
+    begin
+      OpenstudioStandards::HVAC.apply_hvac(model, HVACDCV.dcv_spec(model, selected_air_loops, runner), strict: true, trial: false)
+    rescue ArgumentError => e
+      runner.registerError("Could not enable demand control ventilation: #{e.message}")
+      return false
     end
 
     # report final condition of model
-    runner.registerFinalCondition("Enabled DCV for #{enabled_dcv} air loops in the model.")
+    runner.registerFinalCondition("Enabled DCV for #{selected_air_loops.size} air loops in the model.")
 
     return true
   end

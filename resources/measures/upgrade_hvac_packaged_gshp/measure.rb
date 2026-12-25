@@ -47,6 +47,17 @@ class AddPackagedGSHP < OpenStudio::Measure::ModelMeasure
   # resource file modules
   include MakePerformanceCurves
 
+  # Stands in for the ground heat exchanger until that is sized
+  GROUND_TEMPERATURE_SOURCE = 'Ground Loop Temperature Source (Ground Heat Exchanger Placeholder)'.freeze
+
+  # openstudio-standards 'VSD DP Reset' curve (18.5% power at 50% flow; 90.1 6.5.4.5.2 allows at most 30% for water-loop
+  # heat pumps); the default linear curve gave 50%
+  PUMP_PLR_COEFFICIENTS = [0.0, 0.0205, 0.4101, 0.5753].freeze
+
+  # Zone sizing that keeps a cooling design airflow of 1.2 L/s or more, above the least flow of an air loop in EnergyPlus
+  COOLING_AIRFLOW_FLOOR = { clg_dsgn_airflow_method: 'DesignDayWithLimit', clg_min_airflow_per_area_m3s_per_m2: 0.0,
+                            clg_min_airflow_fraction: 0.0, clg_min_airflow_m3s: 0.0012 }.freeze
+
   # human readable name
   def name
     # Measure name should be the title case of the class name.
@@ -408,6 +419,332 @@ class AddPackagedGSHP < OpenStudio::Measure::ModelMeasure
     false
   end
 
+  # The name an object gets when it is called this: OpenStudio puts a number after a name that is taken.
+  #
+  # @param given [Array<String>] names the spec gives already; the new one is added
+  def free_name(model, name, given = [])
+    taken = ->(candidate) { given.any? { |other| other.casecmp?(candidate) } || !model.getObjectsByName(candidate, true).empty? }
+    free = name
+    number = 0
+    free = "#{name} #{number += 1}" while taken.call(free)
+    given << free
+    free
+  end
+
+  # The ground loop, and the condenser loop of the heat pumps that draws on it through a heat exchanger. At first a
+  # PlantComponent:TemperatureSource stands in for the borefield. After a GHEDesigner simulation it is replaced with a
+  # vertical ground heat exchanger with borehole properties and G-functions per the GHEDesigner output (see borefield_spec).
+  #
+  # @param names [Hash] the names of the loops and of what is on them, as ground_source_names gives them
+  # @return [Hash] the plant_loop_info and the schedules of the spec
+  def ground_source_plant_spec(names)
+    condenser_low_c = 4.44
+    condenser_high_c = 29.44
+    ground_low_c = 12.78
+    ground_high_c = 24.0
+    common = {
+      # the heat pumps pull the loops below 0 C in cold climates, so they have 20% propylene glycol
+      fluid_type: 'PropyleneGlycol',
+      glycol_percent: 0.2,
+      min_loop_temp_c: 10.0,
+      max_loop_temp_c: 100.0,
+      load_distribution_scheme: 'SequentialLoad',
+      loop_pipes: false
+    }
+    pump = {
+      obj_type: 'PumpVariableSpeed',
+      pump_head_pa: 44_834.7, # 15 ft for primary pump for a primary-secondary system based on Appendix G; does this need to change?
+      plr_coeffs: PUMP_PLR_COEFFICIENTS
+    }
+    ground_loop = {
+      name: names[:ground_loop],
+      **common,
+      design_info: { loop_type: 'Condenser', supply_temp_c: 18.33 }, # is this right? does this need to change to ~140F?
+      # Variable speed, as the measure documentation specifies for the ground loop. It runs continuously at no less than
+      # 30% of design flow (set after sizing). EnergyPlus requests ground-side flow through the UncontrolledOn heat
+      # exchanger only while it sees condenser-side flow, and a minimum-temperature trip clears both; a ground pump that
+      # stops (the earlier constant speed pump, 'Intermittent' by default) then never restarts and the condenser loop runs
+      # away cold. The documented control to a 5-10 F differential across the heat exchanger has no EnergyPlus pump
+      # equivalent: flow is the heat exchanger's design flow while any heat pump runs, and the minimum otherwise.
+      supply_inlet_components: [{ **pump, name: names[:ground_pump], pump_ctrl_type: 'Continuous' }],
+      supply_branches: [[{ obj_type: 'PlantComponentTemperatureSource', name: names[:temperature_source], temp_spec_type: 'Constant',
+                           source_temp_c: ground_low_c }]],
+      # TODO determine if a schedule that follows the monthly ground temperature
+      # would result in significantly different loads
+      controls: [{ spm_type: 'ScheduledDual', name: names[:ground_setpoint_manager],
+                   spm_hi_sch_name: names[:ground_high_schedule], spm_lo_sch_name: names[:ground_low_schedule] }]
+    }
+    condenser_loop = {
+      name: names[:condenser_loop],
+      **common,
+      # EnergyPlus sizes the heat pump water flow as heating capacity / (delta T rho cp), with heating sized to cooling;
+      # 4.9 K gives the Trane rated flow (30 gpm at 124.4 kBtu/h cooling, 20% propylene glycol), about 3 gpm/ton
+      design_info: { loop_type: 'Condenser', supply_temp_c: 18.3, temp_delta_k: 4.9 }, # 65F
+      supply_inlet_components: [{ **pump, name: names[:condenser_pump], pump_ctrl_type: 'Continuous' }],
+      supply_branches: [[{
+        obj_type: 'HeatExchangerFluidToFluid', name: names[:heat_exchanger], plant_loop_name: names[:ground_loop],
+        hx_mode_type: 'Ideal', control_type: 'UncontrolledOn', hx_end_use: 'LoopToLoop',
+        # An inlet below the operation minimum temperature limit switches the ideal HX off and the condenser loop runs away
+        # cold. OpenStudio's 0 C default tripped it, and so did -6 C (above 20% propylene glycol's -7 C freeze point) on a
+        # momentary inlet dip during a sizing run. -40 C keeps the HX on; it does not model freeze protection.
+        min_operation_temp_c: -40.0
+      }]],
+      controls: [{ spm_type: 'ScheduledDual', name: names[:condenser_setpoint_manager],
+                   spm_hi_sch_name: names[:condenser_high_schedule], spm_lo_sch_name: names[:condenser_low_schedule] }]
+    }
+    schedules = { condenser_high_schedule: condenser_high_c, condenser_low_schedule: condenser_low_c,
+                  ground_high_schedule: ground_high_c, ground_low_schedule: ground_low_c }
+    { plant_loop_info: [ground_loop, condenser_loop],
+      schedules: schedules.map { |name, value| { name: names[name], value: value, constant_object: true } } }
+  end
+
+  # Names for the loops between the heat pumps and the ground. Another ground source measure can have run on the model
+  # before and have left its schedules.
+  def ground_source_names(model, given)
+    {
+      condenser_loop: 'Condenser Loop', condenser_pump: 'Condenser loop circulation pump', condenser_setpoint_manager: 'Condenser Loop Setpoint Manager',
+      condenser_high_schedule: 'Condenser Loop High Temp Schedule', condenser_low_schedule: 'Condenser Loop Low Temp Schedule',
+      heat_exchanger: 'HX for heat pump',
+      ground_loop: 'Ground Loop', ground_pump: 'Ground loop circulation pump', ground_setpoint_manager: 'Ground Loop Setpoint Manager',
+      ground_high_schedule: 'Ground Loop High Temp Schedule', ground_low_schedule: 'Ground Loop Low Temp Schedule',
+      temperature_source: GROUND_TEMPERATURE_SOURCE
+    }.transform_values { |name| free_name(model, name, given) }
+  end
+
+  # The parts of a packaged heat pump unit, for the supply_components of an air loop in an HVAC creator spec: an electric
+  # preheat coil, the unit, and the setpoint managers of the two
+  #
+  # @param names [Hash] the names of what the unit is made of
+  # @param fan [Hash] what the unit before the change says of the fan and its schedules
+  # @param operation_schedule [String] name of the availability schedule of the zone's system
+  # @param performance [Hash] what catalog_performance gives
+  # @return [Array<Hash>]
+  def packaged_unit_components(zone_name, names, condenser_loop_name:, fan:, operation_schedule:, performance:)
+    # A unit that replaces a PSZ unitary system runs as that unit did: its fan availability (always on in the
+    # baselines) and its fan operating mode schedule, so in the sampled night fan-cycling modes it runs its
+    # fan continuously while the loop's schedule is on and cycles on load otherwise, holding the setback setpoints
+    # as the baseline unit does; fan-on baselines stay continuous. With the fan available only on the occupancy
+    # schedule and an always-on operating mode, the night cycle manager held zones about 1 C below their setpoints
+    # and zones with no occupancy (storage, restrooms) never got occupied operation.
+    # A unit that replaces a PVAV is available on the PVAV's availability schedule, as the PVAV supply fan was, and
+    # runs continuously while available; outside it the PVAV's night cycle (or optimum start) manager turns it on.
+    baseline_fan_op_sched = fan['baseline_fan_op_sched']
+    fan_spec = {
+      obj_type: 'FanVariableVolume',
+      name: names[:fan],
+      schedule_name: baseline_fan_op_sched.nil? ? operation_schedule : fan['baseline_fan_avail_sched'].nameString,
+      # The old 'Single Zone VAV Fan ' string matched nothing (no-op through 2025R3); 'Single Zone VAV' applies the intended
+      # curve. Leave it out for 2025R3 parity.
+      # TODO: the least flow of the fan's power is that of the curve (10%), and not the turndown of the unit (min_fan_flow_ratio)
+      curve_type: 'Single Zone VAV'
+    }
+    # set pressure rise based on previous fan, since assuming distribution system characteristics remain basically the same
+    # check for a similar fan in the baseline to set these parameters based on--otherwise, will do so after sizing
+    unless fan['pressure_rise'].nil?
+      # Set fan motor eff and fan total eff based on current standards applied to previous fan sizing, assuming sizing will be similar and new fan being installed
+      fan_spec.merge!(pressure_rise_pa: fan['pressure_rise'], motor_eff: fan['fan_motor_eff'], fan_total_eff: fan['fan_eff'] * fan['fan_motor_eff'])
+    end
+    unit = {
+      obj_type: 'AirLoopHVACUnitarySystem',
+      name: names[:unit],
+      control_type: 'Load',
+      control_zone_name: zone_name,
+      # the replaced PSZ unit's fan operating mode schedule (see the fan above); continuous for PVAV replacements
+      fan_operation: { placement: 'DrawThrough', op_mode_sch_name: baseline_fan_op_sched.nil? ? 'AlwaysOn' : baseline_fan_op_sched.nameString },
+      # the flow without a load is set after sizing
+      operating_airflows: { autosize: true, no_load_m3s: 0.0 },
+      # Supplemental electric heating for heating loads above what the heat pump, sized to the cooling load, can meet
+      # (measure documentation sec. 3.2.1). It is autosized in the sizing run and raised to the zone's heating design
+      # load after sizing below; Load control runs it only after the heat pump. Its outlet is capped by the maximum
+      # supply air temperature, 50 C: the zone heating design supply air temperature the sizing uses (122 F below) and
+      # the HP setpoint manager's maximum, so the units can deliver the heating airflow they are sized for. A
+      # ground-source unit has no air-source low-temperature lockout, so the 4.4 C (40 F) limit is raised to 21 C, as in
+      # the console measure.
+      max_supply_air_temp_c: 50.0,
+      supplemental_max_oat_c: 21.0,
+      # The coils have the catalog performance tables and rating conditions before the sizing run, so EnergyPlus sizes
+      # them with these instead of OpenStudio's default curves
+      components: [
+        fan_spec,
+        { obj_type: 'CoilCoolingWaterToAirHeatPump', name: names[:cooling_coil], plant_loop_name: condenser_loop_name, **performance[:cooling_coil] },
+        { obj_type: 'CoilHeatingWaterToAirHeatPump', name: names[:heating_coil], plant_loop_name: condenser_loop_name, **performance[:heating_coil] },
+        { obj_type: 'CoilHeatingElectric', name: names[:supplemental_coil], role: 'supplemental', efficiency: 1.0 }
+      ]
+    }
+    [
+      # electric preheat coil to temper ventilation air
+      { obj_type: 'CoilHeatingElectric', name: names[:preheat_coil], efficiency: 0.95 },
+      unit,
+      { spm_type: 'SingleZoneReheat', name: names[:supply_setpoint_manager], control_zone_name: zone_name, min_setpt_c: 12.78, max_setpt_c: 50.0 },
+      { spm_type: 'Scheduled', name: names[:preheat_setpoint_manager], spm_node: names[:preheat_coil], spm_sch_name: names[:preheat_schedule] }
+    ]
+  end
+
+  # The air loop and the zone of a unit that takes the place of a PVAV system in a zone, as parts of the HVAC creator spec
+  #
+  # @param oa_settings [Hash, nil] the outdoor air and sizing settings of the PVAV system, from pvav_outdoor_air_settings
+  # @param terminal_name [String] name for the terminal
+  # @param operation_schedule [String] name of the availability schedule of the PVAV system
+  # @param min_flow_ratio [Float] the least air flow of the unit, as a fraction of its design air flow
+  # @param exhaust_flow [Float, nil] the exhaust of the zone the unit has to be sized for, if any (all copies of the zone)
+  # @param zone_oa_flow [Float] design outdoor air of the zone (one copy)
+  # @return [Array<Hash>] the air_system_info entry, without its supply components, and the zone_info entry
+  def packaged_air_loop_specs(thermal_zone, air_loop_name, terminal_name:, oa_settings:, operation_schedule:, min_flow_ratio:, exhaust_flow:, zone_oa_flow:)
+    # OpenStudio's Sizing:System defaults for a new loop are 100% outdoor air in cooling and heating and a 16.7 C
+    # central heating supply air temperature, which sized the heat pumps and preheat coil as if they supplied only
+    # outdoor air at design; take the PVAV loop's settings (mixed air, 12.8 C, the 55 F preheat target of the doc)
+    design_info = {}
+    unless oa_settings.nil?
+      design_info = { all_oa_in_cooling: oa_settings['sizing']['all_oa_cooling'], all_oa_in_heating: oa_settings['sizing']['all_oa_heating'],
+                      des_cool_sat_c: oa_settings['sizing']['cooling_sat'], des_heat_sat_c: oa_settings['sizing']['heating_sat'] }
+    end
+    # A loop that replaces a PVAV keeps the PVAV's outdoor air controls: its minimum outdoor air
+    # schedule (occupancy, or constant 1 where the baseline ventilates during night cycling), minimum limit type and
+    # its mechanical ventilation controller (off for a fixed-damper baseline); its minimum outdoor air flow is
+    # autosized to the zone's own design outdoor air (see above). OpenStudio writes the minimum outdoor air schedule
+    # into an always-on mechanical ventilation availability, and the economizer measure's EMS reads it. The dcv and
+    # econ options then change it on purpose.
+    ventilation = { min_oa_sch_name: 'AlwaysOn' }
+    unless oa_settings.nil? || oa_settings['min_limit_type'].nil?
+      ventilation[:min_oa_sch_name] = oa_settings['min_oa_sched'].nameString unless oa_settings['min_oa_sched'].nil?
+      ventilation[:min_oa_flow_m3s] = oa_settings['min_oa_flow'] unless oa_settings['min_oa_flow'].nil?
+      ventilation.merge!(min_limit_type: oa_settings['min_limit_type'], controller_mv_sch_name: oa_settings['mv_avail_sched'].nameString,
+                         dcv: oa_settings['mv_dcv'], sys_oa_method: oa_settings['mv_method'])
+    end
+    # Floor the zone's cooling design airflow at 1.2 L/s. A sliver zone on a PVAV (e.g. a 1.8 m2 data closet) gets its
+    # own loop here; sized on mixed air its design flow fell below EnergyPlus's 1 L/s branch minimum and the sizing
+    # run failed (NaN flows). Only the absolute minimum applies (no per-area or fractional minimum), so zones that
+    # size above 1.2 L/s are unchanged; the system and unit airflows follow the larger cooling design flow.
+    zone_sizing = {
+      # adjusted zone design temperatures for ptac
+      clg_dsgn_sup_air_temp_c: OpenStudio.convert(57.0, 'F', 'C').get, htg_dsgn_sup_air_temp_c: OpenStudio.convert(122.0, 'F', 'C').get,
+      clg_dsgn_sup_air_humidity_ratio_kgpkg: 0.008, htg_dsgn_sup_air_humidity_ratio_kgpkg: 0.008, **COOLING_AIRFLOW_FLOOR
+    }
+    # A zone whose exhaust the PVAV's outdoor air made up (restrooms) now gets that make-up air from its own unit:
+    # EnergyPlus holds a loop's outdoor air at no less than its zones' exhaust. Size the unit for it, as the baseline
+    # PVAV conditioned it: the zone's cooling design airflow is at least the exhaust and the loop's design outdoor
+    # air is the exhaust, so the coils are sized for that outdoor air. The minimum outdoor air stays the zone's own,
+    # which an autosized minimum would not (EnergyPlus raises the outdoor air to the
+    # exhaust while the exhaust fan runs), and the airflows after sizing stay at or above the exhaust. The exhaust flow covers all
+    # copies of a multiplied zone, as the loop's flows do; Sizing:Zone's absolute minimum is for one copy (EnergyPlus
+    # multiplies it by the zone multiplier), as are the 1.2 L/s floor and the zone's design outdoor air.
+    unless exhaust_flow.nil?
+      zone_sizing[:clg_min_airflow_m3s] = exhaust_flow / thermal_zone.multiplier
+      design_info[:des_outdoor_airflow_m3s] = exhaust_flow
+      ventilation[:min_oa_flow_m3s] ||= zone_oa_flow * thermal_zone.multiplier
+    end
+    # TODO: a zone with more outdoor air than its terminal had air gets no minimum; OpenStudio refuses a fraction over 1, which should be 1
+    terminal = { air_terminal_type: 'AirTerminalSingleDuctVAVHeatAndCoolNoReheat', name: terminal_name }
+    terminal[:vav] = { min_flow_frac: min_flow_ratio } if min_flow_ratio <= 1.0
+    air_loop = {
+      name: air_loop_name,
+      design_info: design_info,
+      oa_control: { ventilation: ventilation, economizer: { reset_min_db: true } },
+      # Set schedule based on that zone's previous schedule
+      availability: { schedule_name: operation_schedule }
+    }
+    [air_loop, { zone_name: thermal_zone.nameString, air_loop_name: air_loop_name, air_terminal_info: terminal, zone_sizing: zone_sizing }]
+  end
+
+  # Names for the parts of a unit on an air loop. Those without the name of the loop in them are the same for every unit,
+  # and get the numbers OpenStudio would give them.
+  def packaged_unit_names(model, air_loop_name, given)
+    {
+      unit: "#{air_loop_name} Unitary HP", fan: "#{air_loop_name} Fan",
+      cooling_coil: "#{air_loop_name} Heat Pump Cooling Coil", heating_coil: "#{air_loop_name} Heat Pump Heating Coil",
+      supplemental_coil: 'Supplemental Heating Coil', preheat_coil: 'Electric Preheat Coil',
+      supply_setpoint_manager: 'HP Supply Temp Setpoint Manager', preheat_setpoint_manager: 'OA Preheat Coil Setpoint Manager',
+      preheat_schedule: 'Preheat Coil Temp Schedule'
+    }.transform_values { |name| free_name(model, name, given) }
+  end
+
+  # Applies a spec, and reports what it cannot do
+  #
+  # @return [Boolean]
+  def apply_spec(model, runner, spec, purpose)
+    OpenstudioStandards::HVAC.apply_hvac(model, spec, strict: true, trial: false)
+    true
+  rescue ArgumentError => e
+    runner.registerError("Could not #{purpose}: #{e.message}")
+    false
+  end
+
+  # The borefield that GHEDesigner designed, in the place of the temperature source that stood in for it in the annual run.
+  # The fluid of the ground loop stays as it is.
+  #
+  # @param temperature_source_name [String] the PlantComponentTemperatureSource on the ground loop
+  # @param name [String] name for the ground heat exchanger
+  # @param ghe_sys [Hash] the 'ghe_system' part of GHEDesigner's SimulationSummary.json
+  # @param g_functions [CSV::Table] GHEDesigner's Gfunction.csv
+  # @param pipe_thermal_conductivity_w_per_m_k [Float] from the input of GHEDesigner, whose summary does not have it
+  # @return [Hash] the spec
+  def borefield_spec(temperature_source_name, name, ghe_sys, g_functions, pipe_thermal_conductivity_w_per_m_k)
+    # Check unit strings for all numeric values in case GHEDesigner changes units
+    number_of_boreholes = ghe_sys['number_of_boreholes']
+
+    throw 'Unexpected units' unless ghe_sys['fluid_mass_flow_rate_per_borehole']['units'] == 'kg/s'
+    fluid_mass_flow_rate_per_borehole_kg_per_s = ghe_sys['fluid_mass_flow_rate_per_borehole']['value']
+
+    throw 'Unexpected units' unless ghe_sys['fluid_density']['units'] == 'kg/m3'
+    fluid_density_kg_per_m3 = ghe_sys['fluid_density']['value']
+    fluid_vol_flow_rate_per_borehole_m3_per_s = fluid_mass_flow_rate_per_borehole_kg_per_s / fluid_density_kg_per_m3
+    fluid_vol_flow_rate_sum_all_boreholes_m3_per_s = fluid_vol_flow_rate_per_borehole_m3_per_s * number_of_boreholes
+
+    throw 'Unexpected units' unless ghe_sys['active_borehole_length']['units'] == 'm'
+    active_borehole_length_m = ghe_sys['active_borehole_length']['value']
+
+    throw 'Unexpected units' unless ghe_sys['soil_thermal_conductivity']['units'] == 'W/m-K'
+    soil_thermal_conductivity_w_per_m_k = ghe_sys['soil_thermal_conductivity']['value']
+
+    throw 'Unexpected units' unless ghe_sys['soil_volumetric_heat_capacity']['units'] == 'kJ/m3-K'
+    soil_volumetric_heat_capacity_kj_per_m3_k = ghe_sys['soil_volumetric_heat_capacity']['value']
+    soil_volumetric_heat_capacity_j_per_m3_k = OpenStudio.convert(soil_volumetric_heat_capacity_kj_per_m3_k,
+                                                                  'kJ/m^3*K', 'J/m^3*K').get
+
+    throw 'Unexpected units' unless ghe_sys['soil_undisturbed_ground_temp']['units'] == 'C'
+    soil_undisturbed_ground_temp_c = ghe_sys['soil_undisturbed_ground_temp']['value']
+
+    # TODO: remove W/mK once https://github.com/BETSRG/GHEDesigner/issues/76 is fixed
+    throw 'Unexpected units' unless ['W/mK', 'W/m-K'].include?(ghe_sys['grout_thermal_conductivity']['units'])
+    grout_thermal_conductivity_w_per_m_k = ghe_sys['grout_thermal_conductivity']['value']
+
+    throw 'Unexpected units' unless ghe_sys['pipe_geometry']['pipe_outer_diameter']['units'] == 'm'
+    pipe_outer_diameter_m = ghe_sys['pipe_geometry']['pipe_outer_diameter']['value']
+    throw 'Unexpected units' unless ghe_sys['pipe_geometry']['pipe_inner_diameter']['units'] == 'm'
+    pipe_inner_diameter_m = ghe_sys['pipe_geometry']['pipe_inner_diameter']['value']
+    pipe_thickness_m = (pipe_outer_diameter_m - pipe_inner_diameter_m) / 2.0
+
+    throw 'Unexpected units' unless ghe_sys['shank_spacing']['units'] == 'm'
+    u_tube_shank_spacing_m = ghe_sys['shank_spacing']['value']
+
+    # GHEDesigner names the g-function column after the borehole length (H:118.85); the fixed 'H:79.59' key read nil, so every g value was 0
+    g_col = g_functions.headers.find { |h| h.to_s.start_with?('H:') && !h.to_s.end_with?('_bhw') } || g_functions.headers[1]
+
+    {
+      retrofit_info: [{
+        operation: 'replace',
+        select: { what: 'component', name: temperature_source_name },
+        with: {
+          obj_type: 'GroundHeatExchangerVertical',
+          name: name,
+          design_flow_m3s: fluid_vol_flow_rate_sum_all_boreholes_m3_per_s, # total for borefield
+          num_boreholes: number_of_boreholes,
+          borehole_length_m: active_borehole_length_m, # Depth of 1 borehole ##AA confirm this is correct
+          ground_conductivity_w_per_mk: soil_thermal_conductivity_w_per_m_k,
+          ground_heat_capacity_j_per_m3k: soil_volumetric_heat_capacity_j_per_m3_k,
+          ground_temp_c: soil_undisturbed_ground_temp_c,
+          grout_conductivity_w_per_mk: grout_thermal_conductivity_w_per_m_k,
+          pipe_conductivity_w_per_mk: pipe_thermal_conductivity_w_per_m_k,
+          pipe_outer_diameter_m: pipe_outer_diameter_m,
+          pipe_thickness_m: pipe_thickness_m,
+          u_tube_distance_m: u_tube_shank_spacing_m,
+          # TODO: check with Matt Mitchell whether g_function_reference_ratio is necessary
+          g_functions: g_functions.map { |r| [r['ln(t/ts)'].to_f, r[g_col].to_f] }
+        }
+      }]
+    }
+  end
+
   # Define the main method that will be called by the OpenStudio application
   def run(model, runner, user_arguments)
     super(model, runner, user_arguments)
@@ -581,183 +918,7 @@ class AddPackagedGSHP < OpenStudio::Measure::ModelMeasure
       return true
     end
 
-    # initialize variables for reporting
-    condition_final_walls = ''
-    condition_final_roof = ''
-    condition_final_windows = ''
-    condition_final_lighting = ''
-
-    # after finished checking for non applicable models, run envelope measures as package if user arguments are true
-    # run wall insulation measure if user argument is true
-    if walls == true
-      runner.registerInfo('Running Wall Insulation measure....')
-      results_walls, runner = call_walls(model, runner)
-      results_walls.stepInitialCondition.get if results_walls.stepInitialCondition.is_initialized
-      condition_final_walls = results_walls.stepFinalCondition.get if results_walls.stepFinalCondition.is_initialized
-    end
-
-    # run roof insulation measure if user argument is true
-    if roof == true
-      runner.registerInfo('Running Roof Insulation measure....')
-      results_roof, runner = call_roof(model, runner)
-      results_roof.stepInitialCondition.get if results_roof.stepInitialCondition.is_initialized
-      condition_final_roof = results_roof.stepFinalCondition.get if results_roof.stepFinalCondition.is_initialized
-    end
-
-    # run new windows measure if user argument is true
-    if windows == true
-      runner.registerInfo('Running New Windows measure....')
-      results_windows, runner = call_windows(model, runner)
-      results_windows.stepInitialCondition.get if results_windows.stepInitialCondition.is_initialized
-      if results_windows.stepFinalCondition.is_initialized
-        condition_final_windows = results_windows.stepFinalCondition.get
-      end
-    end
-
-    # run lighting measure if user argument is true
-    if lighting == true
-      runner.registerInfo('Running LED Lighting measure....')
-      results_lighting, runner = call_lighting(model, runner)
-      results_lighting.stepInitialCondition.get if results_lighting.stepInitialCondition.is_initialized
-      if results_lighting.stepFinalCondition.is_initialized
-        condition_final_lighting = results_lighting.stepFinalCondition.get
-      end
-    end
-
-    # remove existing plant loops from model
-    plant_loops = model.getPlantLoops
-    if plant_loops.size >> 0
-      plant_loops.each do |plant_loop|
-        # do not delete service water heating loops
-        next if ['Service'].any? { |word| plant_loop.name.get.include?(word) }
-
-        runner.registerInfo("Removed existing plant loop #{plant_loop.name}.")
-        plant_loop.remove
-      end
-    end
-
-    cond_loop_setpoint_c = 18.3 # 65F
     preheat_coil_min_temp = 10.0 # 50F
-
-    # add condenser loop to connect heat pumps loops with ground loop
-    condenser_loop = OpenStudio::Model::PlantLoop.new(model)
-    runner.registerInfo('Condenser Loop added.')
-    condenser_loop.setName('Condenser Loop')
-    condenser_loop.setMaximumLoopTemperature(100.0)
-    condenser_loop.setMinimumLoopTemperature(10.0)
-    condenser_loop.setLoadDistributionScheme('SequentialLoad')
-    condenser_loop_sizing = condenser_loop.sizingPlant
-    condenser_loop_sizing.setLoopType('Condenser')
-    condenser_loop_sizing.setDesignLoopExitTemperature(cond_loop_setpoint_c)
-    # EnergyPlus sizes the heat pump water flow as heating capacity / (delta T rho cp), with heating sized to cooling;
-    # 4.9 K gives the Trane rated flow (30 gpm at 124.4 kBtu/h cooling, 20% propylene glycol), about 3 gpm/ton
-    condenser_loop_sizing.setLoopDesignTemperatureDifference(4.9)
-    # the heat pumps pull this loop below 0 C in cold climates; use the ground loop's 20% propylene glycol
-    condenser_loop.setFluidType('PropyleneGlycol')
-    condenser_loop.setGlycolConcentration(20)
-
-    # Create a scheduled setpoint manager
-    # TODO determine if a schedule that follows the monthly ground temperature
-    # would result in significantly different loads
-    condenser_high_temp_sch = OpenStudio::Model::ScheduleConstant.new(model)
-    condenser_high_temp_sch.setName('Condenser Loop High Temp Schedule')
-    condenser_high_temp_sch.setValue(29.44) # C
-    condenser_low_temp_sch = OpenStudio::Model::ScheduleConstant.new(model)
-    condenser_low_temp_sch.setName('Condenser Loop Low Temp Schedule')
-    condenser_low_temp_sch.setValue(4.44) # C
-    condenser_setpoint_manager = OpenStudio::Model::SetpointManagerScheduledDualSetpoint.new(model)
-    condenser_setpoint_manager.setName('Condenser Loop Setpoint Manager')
-    condenser_setpoint_manager.setHighSetpointSchedule(condenser_high_temp_sch)
-    condenser_setpoint_manager.setLowSetpointSchedule(condenser_low_temp_sch)
-    condenser_setpoint_manager.addToNode(condenser_loop.supplyOutletNode)
-
-    # Create and add a pump to the loop
-    condenser_pump = OpenStudio::Model::PumpVariableSpeed.new(model)
-    condenser_pump.setName('Condenser loop circulation pump')
-    condenser_pump.setPumpControlType('Continuous')
-    condenser_pump.setRatedPumpHead(44_834.7) # 15 ft for primary pump for a primary-secondary system based on Appendix G; does this need to change?
-    # openstudio-standards 'VSD DP Reset' curve (18.5% power at 50% flow; 90.1 6.5.4.5.2 allows at most 30% for water-loop
-    # heat pumps); the default linear curve gave 50%
-    condenser_pump.setCoefficient1ofthePartLoadPerformanceCurve(0.0)
-    condenser_pump.setCoefficient2ofthePartLoadPerformanceCurve(0.0205)
-    condenser_pump.setCoefficient3ofthePartLoadPerformanceCurve(0.4101)
-    condenser_pump.setCoefficient4ofthePartLoadPerformanceCurve(0.5753)
-    condenser_pump.addToNode(condenser_loop.supplyInletNode)
-
-    # Create new loop connecting heat pump and ground heat exchanger.
-    # Initially, a PlantLoop:TemperatureSource object will be used.
-    # After a GHEDesigner simulation is run the PlantLoop:TemperatureSource
-    # object will be replaced with a vertical ground heat exchanger
-    # with borehole properties and G-functions per the GHEDesigner output.
-    ground_loop = OpenStudio::Model::PlantLoop.new(model)
-    runner.registerInfo('Ground Loop added.')
-    ground_loop.setName('Ground Loop')
-    ground_loop.setMaximumLoopTemperature(100.0)
-    ground_loop.setMinimumLoopTemperature(10.0)
-    ground_loop.setLoadDistributionScheme('SequentialLoad')
-    ground_loop_sizing = ground_loop.sizingPlant
-    ground_loop_sizing.setLoopType('Condenser') # is this right?
-    ground_loop_sizing.setDesignLoopExitTemperature(18.33)
-
-    # set fluid as 20% propyleneglycol
-    ground_loop.setGlycolConcentration(20)
-    ground_loop.setFluidType('PropyleneGlycol')
-
-    # add water to water heat exchanger
-    fluid_fluid_heat_exchanger = OpenStudio::Model::HeatExchangerFluidToFluid.new(model)
-    fluid_fluid_heat_exchanger.setName('HX for heat pump')
-    fluid_fluid_heat_exchanger.setHeatExchangeModelType('Ideal')
-    fluid_fluid_heat_exchanger.setControlType('UncontrolledOn')
-    fluid_fluid_heat_exchanger.setHeatTransferMeteringEndUseType('LoopToLoop')
-    # An inlet below the operation minimum temperature limit switches the ideal HX off and the condenser loop runs away
-    # cold. OpenStudio's 0 C default tripped it, and so did -6 C (above 20% propylene glycol's -7 C freeze point) on a
-    # momentary inlet dip during a sizing run. -40 C keeps the HX on; it does not model freeze protection.
-    fluid_fluid_heat_exchanger.setOperationMinimumTemperatureLimit(-40.0) # C
-    ground_loop.addDemandBranchForComponent(fluid_fluid_heat_exchanger)
-    condenser_loop.addSupplyBranchForComponent(fluid_fluid_heat_exchanger)
-
-    # Create and add a pump to the loop: variable speed, as the measure documentation specifies for the ground loop.
-    # It runs continuously at no less than 30% of design flow (set after sizing). EnergyPlus requests ground-side flow
-    # through the UncontrolledOn heat exchanger only while it sees condenser-side flow, and a minimum-temperature trip
-    # clears both; a ground pump that stops (the earlier constant speed 'Intermittent' pump) then never restarts and
-    # the condenser loop runs away cold. The documented control to a 5-10 F differential across the heat exchanger has
-    # no EnergyPlus pump equivalent: flow is the heat exchanger's design flow while any heat pump runs, and the minimum
-    # otherwise.
-    ground_pump = OpenStudio::Model::PumpVariableSpeed.new(model)
-    ground_pump.setName('Ground loop circulation pump')
-    ground_pump.setPumpControlType('Continuous')
-    ground_pump.setRatedPumpHead(44_834.7) # 15 ft for primary pump for a primary-secondary system based on Appendix G; does this need to change?
-    # openstudio-standards 'VSD DP Reset' curve, as on the condenser pump
-    ground_pump.setCoefficient1ofthePartLoadPerformanceCurve(0.0)
-    ground_pump.setCoefficient2ofthePartLoadPerformanceCurve(0.0205)
-    ground_pump.setCoefficient3ofthePartLoadPerformanceCurve(0.4101)
-    ground_pump.setCoefficient4ofthePartLoadPerformanceCurve(0.5753)
-    ground_pump.addToNode(ground_loop.supplyInletNode)
-
-    # Create a scheduled setpoint manager
-    # TODO determine if a schedule that follows the monthly ground temperature
-    # would result in significantly different loads
-    ground_high_temp_sch = OpenStudio::Model::ScheduleConstant.new(model)
-    ground_high_temp_sch.setName('Ground Loop High Temp Schedule')
-    ground_high_temp_sch.setValue(24.0) # C
-    ground_low_temp_sch = OpenStudio::Model::ScheduleConstant.new(model)
-    ground_low_temp_sch.setName('Ground Loop Low Temp Schedule')
-    ground_low_temp_sch.setValue(12.78) # C
-    ground_setpoint_manager = OpenStudio::Model::SetpointManagerScheduledDualSetpoint.new(model)
-    ground_setpoint_manager.setName('Ground Loop Setpoint Manager')
-    ground_setpoint_manager.setHighSetpointSchedule(ground_high_temp_sch)
-    ground_setpoint_manager.setLowSetpointSchedule(ground_low_temp_sch)
-    ground_setpoint_manager.addToNode(ground_loop.supplyOutletNode)
-
-    # Create and add a PlantComponent:TemperatureSource object to supply side of ground loop
-    ground_temp_source = OpenStudio::Model::PlantComponentTemperatureSource.new(model)
-    ground_temp_source.setName('Ground Loop Temperature Source (Ground Heat Exchanger Placeholder)')
-    ground_temp_source.autosizeDesignVolumeFlowRate
-    ground_temp_source.setTemperatureSpecificationType('Constant')
-    ground_temp_source.setSourceTemperature(12.78)
-
-    # Add temp source to the supply side of the ground loop
-    ground_loop.addSupplyBranchForComponent(ground_temp_source)
 
     # get necessary schedules, etc. from unitary system object
     # initialize variables before loop
@@ -783,6 +944,7 @@ class AddPackagedGSHP < OpenStudio::Measure::ModelMeasure
       elsif hvac_operation_sched.to_ScheduleRuleset.is_initialized
         hvac_operation_sched = hvac_operation_sched.to_ScheduleRuleset.get
       else
+        # TODO: air_loop_hvac does not exist here, so this and the errors below stop with an error of Ruby
         runner.registerError("Air loop availability schedule for #{air_loop_hvac.name} not supported.")
         return false
       end
@@ -850,6 +1012,7 @@ class AddPackagedGSHP < OpenStudio::Measure::ModelMeasure
           if old_terminal.maximumAirFlowRate.is_initialized
             old_terminal_sa_flow_m3_per_s = old_terminal.maximumAirFlowRate.get
           elsif old_terminal.isMaximumAirFlowRateAutosized
+            # TODO: without sizes in the model this stops with an error of Ruby, and the message below cannot come
             old_terminal_sa_flow_m3_per_s = old_terminal.autosizedMaximumAirFlowRate.get
           else
             runner.registerError("No sizing data available for air loop #{air_loop_hvac.name} zone terminal box.")
@@ -871,6 +1034,7 @@ class AddPackagedGSHP < OpenStudio::Measure::ModelMeasure
 
     # Loop through each packaged single zone system and replace it with a water-to-air ground source heat pump system
     psz_air_loops.each do |air_loop_hvac|
+      # TODO: stays false for a fan powered box too, which then stops the measure with an error of Ruby (it has no maximumAirFlowRate)
       pfp_box = false
       thermal_zone = air_loop_hvac.thermalZones[0]
       # get OA system data for use later
@@ -966,6 +1130,7 @@ class AddPackagedGSHP < OpenStudio::Measure::ModelMeasure
           # get unitary system
           unitary_sys = component.to_AirLoopHVACUnitarySystem.get
           # get availability schedule
+          # TODO: not used, and a unit without one stops the measure with an error of Ruby
           unitary_availability_sched = unitary_sys.availabilitySchedule.get
           # get control zone
           control_zone = unitary_sys.controllingZoneorThermostatLocation.get
@@ -1007,6 +1172,7 @@ class AddPackagedGSHP < OpenStudio::Measure::ModelMeasure
           if supply_fan_avail_sched.to_ScheduleConstant.is_initialized
             supply_fan_avail_sched = supply_fan_avail_sched.to_ScheduleConstant.get
           elsif supply_fan_avail_sched.to_ScheduleRuleset.is_initialized
+            # TODO: a schedule with rules is no constant schedule, so this stops with an error of Ruby
             supply_fan_avail_sched = supply_fan_avail_sched.to_ScheduleConstant.get
           else
             runner.registerError("Supply fan availability schedule type for #{supply_fan.name} not supported.")
@@ -1088,7 +1254,81 @@ class AddPackagedGSHP < OpenStudio::Measure::ModelMeasure
       # end
     end
 
-    equip_to_delete.each(&:remove)
+    # Zones not inventoried above sit on systems this measure does not replace (DOAS, residential, PTAC/PTHP,
+    # WSHP); typical models mix them with PSZ/PVAV loops. The whole system is replaced, so register NA. Nothing is changed
+    # before this check.
+    # TODO: a PSZ system without a unitary system (fan and coils on the air loop) is read above, but not noted for its zone
+    # TODO: a building with a variable volume system and residential units keeps both here. Where the console measure runs next, it
+    # replaces the residential units and removes the hot water loop that the variable volume system still uses, and EnergyPlus
+    # stops on the unconnected coils. ComStock is not expected to make such buildings.
+    uninventoried_zones = model.getThermalZones.reject do |zone|
+      zones_to_skip.include?(zone.name.get) || unconditioned_zones.include?(zone.name.get) ||
+        (zone_data.key?("#{zone.name} schedule") && zone_data.key?(zone.name.to_s))
+    end
+    unless uninventoried_zones.empty?
+      runner.registerAsNotApplicable("Zones #{uninventoried_zones.map { |z| z.name.get }.join(', ')} are served by HVAC this measure does not replace (DOAS, residential, evaporative, PTAC/PTHP or other zone equipment); measure is not applicable.")
+      return true
+    end
+
+    # initialize variables for reporting
+    condition_final_walls = ''
+    condition_final_roof = ''
+    condition_final_windows = ''
+    condition_final_lighting = ''
+
+    # after finished checking for non applicable models, and before the model is changed otherwise, run envelope measures as package if user arguments are true
+    # run wall insulation measure if user argument is true
+    if walls == true
+      runner.registerInfo('Running Wall Insulation measure....')
+      results_walls, runner = call_walls(model, runner)
+      results_walls.stepInitialCondition.get if results_walls.stepInitialCondition.is_initialized
+      condition_final_walls = results_walls.stepFinalCondition.get if results_walls.stepFinalCondition.is_initialized
+    end
+
+    # run roof insulation measure if user argument is true
+    if roof == true
+      runner.registerInfo('Running Roof Insulation measure....')
+      results_roof, runner = call_roof(model, runner)
+      results_roof.stepInitialCondition.get if results_roof.stepInitialCondition.is_initialized
+      condition_final_roof = results_roof.stepFinalCondition.get if results_roof.stepFinalCondition.is_initialized
+    end
+
+    # run new windows measure if user argument is true
+    if windows == true
+      runner.registerInfo('Running New Windows measure....')
+      results_windows, runner = call_windows(model, runner)
+      results_windows.stepInitialCondition.get if results_windows.stepInitialCondition.is_initialized
+      if results_windows.stepFinalCondition.is_initialized
+        condition_final_windows = results_windows.stepFinalCondition.get
+      end
+    end
+
+    # run lighting measure if user argument is true
+    if lighting == true
+      runner.registerInfo('Running LED Lighting measure....')
+      results_lighting, runner = call_lighting(model, runner)
+      results_lighting.stepInitialCondition.get if results_lighting.stepInitialCondition.is_initialized
+      if results_lighting.stepFinalCondition.is_initialized
+        condition_final_lighting = results_lighting.stepFinalCondition.get
+      end
+    end
+
+    # Remove what the units replace. This is not an operation of the spec: a removal in a spec comes after the new loops are
+    # built, which would then find the names of the old ones taken.
+    # remove existing plant loops from model
+    plant_loops = model.getPlantLoops
+    if plant_loops.size >> 0
+      plant_loops.each do |plant_loop|
+        # do not delete service water heating loops
+        next if ['Service'].any? { |word| plant_loop.name.get.include?(word) }
+
+        runner.registerInfo("Removed existing plant loop #{plant_loop.name}.")
+        plant_loop.remove
+      end
+    end
+
+    # what is on a plant loop can be gone with it
+    equip_to_delete.each { |equip| equip.remove if equip.initialized }
 
     # remove old PVAV air loops; this must be done after removing zone equipment or it will cause segmentation fault
     pvav_air_loops.each(&:remove)
@@ -1107,269 +1347,67 @@ class AddPackagedGSHP < OpenStudio::Measure::ModelMeasure
       object_to_remove.remove
     end
 
-    # Zones not inventoried above sit on systems this measure does not replace (DOAS, residential, PTAC/PTHP,
-    # WSHP); typical models mix them with PSZ/PVAV loops. The whole system is replaced, so register NA.
-    uninventoried_zones = model.getThermalZones.reject do |zone|
-      zones_to_skip.include?(zone.name.get) || unconditioned_zones.include?(zone.name.get) ||
-        (zone_data.key?("#{zone.name} schedule") && zone_data.key?(zone.name.to_s))
-    end
-    unless uninventoried_zones.empty?
-      runner.registerAsNotApplicable("Zones #{uninventoried_zones.map { |z| z.name.get }.join(', ')} are served by HVAC this measure does not replace (DOAS, residential, evaporative, PTAC/PTHP or other zone equipment); measure is not applicable.")
-      return true
-    end
+    # Work out the names first: the HVAC creator refuses one that is taken, where OpenStudio puts a number after it
+    given_names = []
+    plant_names = ground_source_names(model, given_names)
+    performance = catalog_performance('Trane_10_ton_GWSC120E') { |name| free_name(model, name, given_names) }
+    spec = { **ground_source_plant_spec(plant_names), curves: performance[:curves], air_system_info: [], retrofit_info: [], zone_info: [] }
+    runner.registerInfo('Condenser Loop added.')
+    runner.registerInfo('Ground Loop added.')
+
     # loop through thermal zones and add
+    pvav_replacements = {}
     model.getThermalZones.each do |thermal_zone|
       # skip if zone has baseboards and should not get a GHP
       next if zones_to_skip.include? thermal_zone.name.get
       next if unconditioned_zones.include? thermal_zone.name.get
 
-      # set always on schedule; this will be used in other object definitions
-      always_on = model.alwaysOnDiscreteSchedule
-      supply_fan_avail_sched = model.alwaysOnDiscreteSchedule # Needed due to the coil's requirement for consistent airflow
-      fan_location = 'DrawThrough'
-
-      if thermal_zone.airLoopHVAC.is_initialized
-        air_loop_hvac = thermal_zone.airLoopHVAC.get
-        air_loop_hvac.setAvailabilitySchedule(zone_data["#{thermal_zone.name} schedule"])
-        runner.registerInfo('setting schedule')
-        # A data closet converted with the building (data_centers_on_plant above) keeps its own single-zone loop. With no
-        # design load its loop sized below EnergyPlus's 1 L/s minimum, the heat pump capacities failed to size and the
-        # condenser loop overheated. Give it the 1.2 L/s cooling design airflow floor of the zones on new loops below,
-        # and autosize the loop's design flow, which the hard-sized baseline holds at the old sub-1 L/s value.
-        if data_centers_on_plant.include?(thermal_zone.name.get)
-          sizing_zone = thermal_zone.sizingZone
-          sizing_zone.setCoolingDesignAirFlowMethod('DesignDayWithLimit')
-          sizing_zone.setCoolingMinimumAirFlowperZoneFloorArea(0.0)
-          sizing_zone.setCoolingMinimumAirFlowFraction(0.0)
-          sizing_zone.setCoolingMinimumAirFlow(0.0012)
-          air_loop_hvac.autosizeDesignSupplyAirFlowRate
-          runner.registerInfo("#{thermal_zone.name}: data closet unit's cooling design airflow floored at 1.2 L/s.")
-        end
-      else
-        # create new air loop for unitary system
-        air_loop_hvac = OpenStudio::Model::AirLoopHVAC.new(model)
-        air_loop_hvac.setName("#{thermal_zone.name} Air Loop")
-        sizing_system = air_loop_hvac.sizingSystem
-        # OpenStudio's Sizing:System defaults for a new loop are 100% outdoor air in cooling and heating and a 16.7 C
-        # central heating supply air temperature, which sized the heat pumps and preheat coil as if they supplied only
-        # outdoor air at design; take the PVAV loop's settings (mixed air, 12.8 C, the 55 F preheat target of the doc)
-        pvav_oa_settings = zone_data["#{thermal_zone.name} pvav_oa_settings"]
-        unless pvav_oa_settings.nil?
-          sizing_system.setAllOutdoorAirinCooling(pvav_oa_settings['sizing']['all_oa_cooling'])
-          sizing_system.setAllOutdoorAirinHeating(pvav_oa_settings['sizing']['all_oa_heating'])
-          sizing_system.setCentralCoolingDesignSupplyAirTemperature(pvav_oa_settings['sizing']['cooling_sat'])
-          sizing_system.setCentralHeatingDesignSupplyAirTemperature(pvav_oa_settings['sizing']['heating_sat'])
-        end
-        # Set schedule based on that zone's previous schedule
-        air_loop_hvac.setAvailabilitySchedule(zone_data["#{thermal_zone.name} schedule"])
-        # A loop that replaces a PVAV gets the PVAV's night cycle (and optimum start) managers. Without them OpenStudio
-        # translates the availability schedule into AvailabilityManager:Scheduled, which forces the unit off outside the
-        # schedule, so zones occupied outside it (evenings, weekends) could not be conditioned.
-        pvav_avail_settings = zone_data["#{thermal_zone.name} pvav_avail_settings"]
-        add_pvav_availability_managers(model, air_loop_hvac, thermal_zone, pvav_avail_settings) unless pvav_avail_settings.nil?
-
-        # zone sizing
-        # adjusted zone design temperatures for ptac
-        dsgn_temps = std.standard_design_sizing_temperatures
-        dsgn_temps['zn_htg_dsgn_sup_air_temp_f'] = 122.0
-        dsgn_temps['zn_htg_dsgn_sup_air_temp_c'] =
-          OpenStudio.convert(dsgn_temps['zn_htg_dsgn_sup_air_temp_f'], 'F', 'C').get
-        dsgn_temps['zn_clg_dsgn_sup_air_temp_f'] = 57.0
-        dsgn_temps['zn_clg_dsgn_sup_air_temp_c'] =
-          OpenStudio.convert(dsgn_temps['zn_clg_dsgn_sup_air_temp_f'], 'F', 'C').get
-        sizing_zone = thermal_zone.sizingZone
-        sizing_zone.setZoneCoolingDesignSupplyAirTemperature(dsgn_temps['zn_clg_dsgn_sup_air_temp_c'])
-        sizing_zone.setZoneHeatingDesignSupplyAirTemperature(dsgn_temps['zn_htg_dsgn_sup_air_temp_c'])
-        sizing_zone.setZoneCoolingDesignSupplyAirHumidityRatio(0.008)
-        sizing_zone.setZoneHeatingDesignSupplyAirHumidityRatio(0.008)
-        # Floor the zone's cooling design airflow at 1.2 L/s. A sliver zone on a PVAV (e.g. a 1.8 m2 data closet) gets its
-        # own loop here; sized on mixed air its design flow fell below EnergyPlus's 1 L/s branch minimum and the sizing
-        # run failed (NaN flows). Only the absolute minimum applies (no per-area or fractional minimum), so zones that
-        # size above 1.2 L/s are unchanged; the system and unit airflows follow the larger cooling design flow.
-        sizing_zone.setCoolingDesignAirFlowMethod('DesignDayWithLimit')
-        sizing_zone.setCoolingMinimumAirFlowperZoneFloorArea(0.0)
-        sizing_zone.setCoolingMinimumAirFlowFraction(0.0)
-        sizing_zone.setCoolingMinimumAirFlow(0.0012)
-        # A zone whose exhaust the PVAV's outdoor air made up (restrooms) now gets that make-up air from its own unit:
-        # EnergyPlus holds a loop's outdoor air at no less than its zones' exhaust. Size the unit for it, as the baseline
-        # PVAV conditioned it: the zone's cooling design airflow is at least the exhaust and the loop's design outdoor
-        # air is the exhaust, so the coils are sized for that outdoor air. The minimum outdoor air stays the zone's own
-        # (OA controller below), and the airflows after sizing stay at or above the exhaust. The exhaust flow covers all
-        # copies of a multiplied zone, as the loop's flows do; Sizing:Zone's absolute minimum is for one copy (EnergyPlus
-        # multiplies it by the zone multiplier), as are the 1.2 L/s floor and the zone's design outdoor air.
-        exhaust_flow = zone_data["#{thermal_zone.name} exhaust_flow"].to_f
-        exhaust_sized = exhaust_flow > [0.0012, zone_data["#{thermal_zone.name} zone_oa_flow"].to_f].max * thermal_zone.multiplier
-        if exhaust_sized
-          sizing_zone.setCoolingMinimumAirFlow(exhaust_flow / thermal_zone.multiplier)
-          sizing_system.setDesignOutdoorAirFlowRate(exhaust_flow)
-          runner.registerInfo("#{thermal_zone.name}: unit sized to make up #{exhaust_flow.round(4)} m3/s of zone exhaust.")
-        end
-
-        # to account for turndown limitations and ventilation requirements
-        min_fan_flow_ratio = if zone_data["#{thermal_zone.name} min_oa_flow_ratio"].nil?
-                               min_flow
-                             else
-                               [zone_data["#{thermal_zone.name} min_oa_flow_ratio"], min_flow].max
-                             end
-
-        # create a diffuser and attach the zone/diffuser pair to the air loop
-        diffuser = OpenStudio::Model::AirTerminalSingleDuctVAVHeatAndCoolNoReheat.new(model)
-        diffuser.autosizeMaximumAirFlowRate # autosize maximum airflow rate
-        diffuser.setZoneMinimumAirFlowFraction(min_fan_flow_ratio)
-        diffuser.setName("#{air_loop_hvac.name} Diffuser")
-        air_loop_hvac.multiAddBranchForZone(thermal_zone, diffuser.to_HVACComponent.get)
-
-        # add the OA system. A loop that replaces a PVAV keeps the PVAV's outdoor air controls: its minimum outdoor air
-        # schedule (occupancy, or constant 1 where the baseline ventilates during night cycling), minimum limit type and
-        # its mechanical ventilation controller (off for a fixed-damper baseline); its minimum outdoor air flow is
-        # autosized to the zone's own design outdoor air (see above). OpenStudio writes the minimum outdoor air schedule
-        # into an always-on mechanical ventilation availability, and the economizer measure's EMS reads it. The dcv and
-        # econ options then change it on purpose.
-        oa_controller = OpenStudio::Model::ControllerOutdoorAir.new(model)
-        oa_controller.setName("#{air_loop_hvac.name} OA System Controller")
-        oa_controller.setMinimumOutdoorAirSchedule(always_on)
-        oa_controller.autosizeMinimumOutdoorAirFlowRate
-        unless pvav_oa_settings.nil? || pvav_oa_settings['min_limit_type'].nil?
-          oa_controller.setMinimumOutdoorAirSchedule(pvav_oa_settings['min_oa_sched']) unless pvav_oa_settings['min_oa_sched'].nil?
-          oa_controller.setMinimumLimitType(pvav_oa_settings['min_limit_type'])
-          oa_controller.setMinimumOutdoorAirFlowRate(pvav_oa_settings['min_oa_flow']) unless pvav_oa_settings['min_oa_flow'].nil?
-          controller_mv = oa_controller.controllerMechanicalVentilation
-          controller_mv.setAvailabilitySchedule(pvav_oa_settings['mv_avail_sched'])
-          controller_mv.setDemandControlledVentilation(pvav_oa_settings['mv_dcv'])
-          controller_mv.setSystemOutdoorAirMethod(pvav_oa_settings['mv_method'])
-          runner.registerInfo("#{air_loop_hvac.name}: minimum outdoor air #{pvav_oa_settings['min_oa_flow'].nil? ? 'autosized' : pvav_oa_settings['min_oa_flow'].round(5)} m3/s, " \
-                              "#{pvav_oa_settings['min_limit_type']}, schedule #{oa_controller.minimumOutdoorAirSchedule.get.name}, mechanical ventilation DCV #{pvav_oa_settings['mv_dcv']}, #{pvav_oa_settings['mv_method']}.")
-        end
-        # an exhaust-sized unit's design outdoor air is the exhaust, which an autosized minimum would follow; keep its
-        # minimum at the zone's own design outdoor air, as for the other units (EnergyPlus raises the outdoor air to the
-        # exhaust while the exhaust fan runs)
-        if exhaust_sized && oa_controller.isMinimumOutdoorAirFlowRateAutosized
-          oa_controller.setMinimumOutdoorAirFlowRate(zone_data["#{thermal_zone.name} zone_oa_flow"].to_f * thermal_zone.multiplier)
-        end
-        oa_controller.resetEconomizerMinimumLimitDryBulbTemperature
-        oa_system = OpenStudio::Model::AirLoopHVACOutdoorAirSystem.new(model, oa_controller)
-        oa_system.setName("#{air_loop_hvac.name} OA System")
-        oa_system.addToNode(air_loop_hvac.supplyInletNode)
-      end
-
-      # add new single speed cooling and heating coils with the catalog performance tables and rating conditions;
-      # they go on before the sizing run so EnergyPlus sizes the coils with them instead of OpenStudio's default curves
-      new_cooling_coil = OpenStudio::Model::CoilCoolingWaterToAirHeatPumpEquationFit.new(model)
-      new_cooling_coil.setName("#{air_loop_hvac.name} Heat Pump Cooling Coil")
-      add_lookup_performance_data(model, new_cooling_coil, 'packaged_gshp', 'Trane_10_ton_GWSC120E', runner)
-      condenser_loop.addDemandBranchForComponent(new_cooling_coil)
-
-      new_heating_coil = OpenStudio::Model::CoilHeatingWaterToAirHeatPumpEquationFit.new(model)
-      new_heating_coil.setName("#{air_loop_hvac.name} Heat Pump Heating Coil")
-      add_lookup_performance_data(model, new_heating_coil, 'packaged_gshp', 'Trane_10_ton_GWSC120E', runner)
-      condenser_loop.addDemandBranchForComponent(new_heating_coil)
-
-      # add supply fan
-      fan = OpenStudio::Model::FanVariableVolume.new(model)
-      fan.setName("#{air_loop_hvac.name} Fan")
-      # A unit that replaces a PSZ unitary system runs as that unit did: its fan availability (always on in the
-      # baselines) and, below, its fan operating mode schedule, so in the sampled night fan-cycling modes it runs its
-      # fan continuously while the loop's schedule is on and cycles on load otherwise, holding the setback setpoints
-      # as the baseline unit does; fan-on baselines stay continuous. With the fan available only on the occupancy
-      # schedule and an always-on operating mode, the night cycle manager held zones about 1 C below their setpoints
-      # and zones with no occupancy (storage, restrooms) never got occupied operation.
-      # A unit that replaces a PVAV is available on the PVAV's availability schedule, as the PVAV supply fan was, and
-      # runs continuously while available; outside it the PVAV's night cycle (or optimum start) manager turns it on.
-      baseline_fan_op_sched = zone_data[thermal_zone.name.to_s]['baseline_fan_op_sched']
-      if baseline_fan_op_sched.nil?
-        fan.setAvailabilitySchedule(zone_data["#{thermal_zone.name} schedule"])
-      else
-        fan.setAvailabilitySchedule(zone_data[thermal_zone.name.to_s]['baseline_fan_avail_sched'])
-      end
-      # set pressure rise based on previous fan, since assuming distribution system characteristics remain basically the same
-      # check for a similar fan in the baseline to set these parameters based on--otherwise, will do so after sizing
-      unless zone_data[thermal_zone.name.to_s]['pressure_rise'].nil?
-        fan.setPressureRise(zone_data[thermal_zone.name.to_s]['pressure_rise'])
-        # Set fan motor eff and fan total eff based on current standards applied to previous fan sizing, assuming sizing will be similar and new fan being installed
-        fan.setFanTotalEfficiency(zone_data[thermal_zone.name.to_s]['fan_eff'] * zone_data[thermal_zone.name.to_s]['fan_motor_eff'])
-        fan.setMotorEfficiency(zone_data[thermal_zone.name.to_s]['fan_motor_eff'])
-      end
+      operation_schedule = zone_data["#{thermal_zone.name} schedule"].nameString
       # to account for turndown limitations and ventilation requirements
       min_fan_flow_ratio = if zone_data["#{thermal_zone.name} min_oa_flow_ratio"].nil?
                              min_flow
                            else
                              [zone_data["#{thermal_zone.name} min_oa_flow_ratio"], min_flow].max
                            end
-      fan.setFanPowerMinimumFlowRateInputMethod('Fraction')
-      fan.setFanPowerMinimumFlowFraction(min_fan_flow_ratio) # need to add check for ventilation
-      # set fan curve coefficients
-      # Module function since openstudio-standards 0.8.5. The old 'Single Zone VAV Fan ' string matched nothing
-      # (no-op through 2025R3); 'Single Zone VAV' applies the intended curve. Delete the call for 2025R3 parity.
-      OpenstudioStandards::HVAC.fan_variable_volume_set_control_type(fan, control_type: 'Single Zone VAV')
-      zone_data["#{thermal_zone.name} min_fan_flow_ratio"] = min_fan_flow_ratio
-
-
-      # Create a new water-to-air ground source heat pump system
-      unitary_system = OpenStudio::Model::AirLoopHVACUnitarySystem.new(model)
-      unitary_system.setControlType('Load')
-      unitary_system.setControllingZoneorThermostatLocation(thermal_zone)
-      unitary_system.setCoolingCoil(new_cooling_coil)
-      unitary_system.setHeatingCoil(new_heating_coil)
-      unitary_system.setControllingZoneorThermostatLocation(thermal_zone)
-      unitary_system.setSupplyFan(fan)
-      unitary_system.setFanPlacement(fan_location)
-      # the replaced PSZ unit's fan operating mode schedule (see the fan above); continuous for PVAV replacements
-      unitary_system.setSupplyAirFanOperatingModeSchedule(baseline_fan_op_sched.nil? ? model.alwaysOnDiscreteSchedule : baseline_fan_op_sched)
-      # Supplemental electric heating for heating loads above what the heat pump, sized to the cooling load, can meet
-      # (measure documentation sec. 3.2.1). It is autosized in the sizing run and raised to the zone's heating design
-      # load after sizing below; Load control runs it only after the heat pump. Its outlet is capped by the maximum
-      # supply air temperature, 50 C: the zone heating design supply air temperature the sizing uses (122 F below) and
-      # the HP setpoint manager's maximum, so the units can deliver the heating airflow they are sized for. A
-      # ground-source unit has no air-source low-temperature lockout, so the 4.4 C (40 F) limit is raised to 21 C, as in
-      # the console measure.
-      supplemental_coil = OpenStudio::Model::CoilHeatingElectric.new(model)
-      supplemental_coil.setName('Supplemental Heating Coil')
-      supplemental_coil.setEfficiency(1.0)
-      supplemental_coil.autosizeNominalCapacity
-      unitary_system.setSupplementalHeatingCoil(supplemental_coil)
-      unitary_system.setMaximumOutdoorDryBulbTemperatureforSupplementalHeaterOperation(21.0)
-      unitary_system.setName("#{air_loop_hvac.name} Unitary HP")
-      unitary_system.setMaximumSupplyAirTemperature(50.0)
-      if model.version < OpenStudio::VersionString.new('3.7.0')
-        unitary_system.setSupplyAirFlowRateMethodDuringCoolingOperation('SupplyAirFlowRate')
-        unitary_system.setSupplyAirFlowRateMethodDuringHeatingOperation('SupplyAirFlowRate')
-        unitary_system.setSupplyAirFlowRateMethodWhenNoCoolingorHeatingisRequired('SupplyAirFlowRate')
+      if thermal_zone.airLoopHVAC.is_initialized
+        air_loop_name = thermal_zone.airLoopHVAC.get.nameString
+        air_loop = { name: air_loop_name, existing: true, availability: { schedule_name: operation_schedule } }
+        runner.registerInfo('setting schedule')
+        # A data closet converted with the building (data_centers_on_plant above) keeps its own single-zone loop. With no
+        # design load its loop sized below EnergyPlus's 1 L/s minimum, the heat pump capacities failed to size and the
+        # condenser loop overheated. Give it the 1.2 L/s cooling design airflow floor of the zones on new loops,
+        # and autosize the loop's design flow, which the hard-sized baseline holds at the old sub-1 L/s value.
+        if data_centers_on_plant.include?(thermal_zone.name.get)
+          spec[:zone_info] << { zone_name: thermal_zone.name.get, zone_sizing: { **COOLING_AIRFLOW_FLOOR } }
+          air_loop[:design_info] = { des_supply_airflow_m3s: nil }
+          runner.registerInfo("#{thermal_zone.name}: data closet unit's cooling design airflow floored at 1.2 L/s.")
+        end
+        names = packaged_unit_names(model, air_loop_name, given_names)
+        components = packaged_unit_components(thermal_zone.name.get, names, condenser_loop_name: plant_names[:condenser_loop], fan: zone_data[thermal_zone.name.to_s],
+                                                                            operation_schedule: operation_schedule, performance: performance)
+        spec[:retrofit_info] << { operation: 'add_to', select: { what: 'air_loop', name: air_loop_name }, supply_components: components }
       else
-        unitary_system.autosizeSupplyAirFlowRateDuringCoolingOperation
-        unitary_system.autosizeSupplyAirFlowRateDuringHeatingOperation
+        # new air loop for unitary system
+        air_loop_name = free_name(model, "#{thermal_zone.name} Air Loop", given_names)
+        exhaust_flow = zone_data["#{thermal_zone.name} exhaust_flow"].to_f
+        if exhaust_flow > [0.0012, zone_data["#{thermal_zone.name} zone_oa_flow"].to_f].max * thermal_zone.multiplier
+          runner.registerInfo("#{thermal_zone.name}: unit sized to make up #{exhaust_flow.round(4)} m3/s of zone exhaust.")
+        else
+          exhaust_flow = nil
+        end
+        terminal_name = free_name(model, "#{air_loop_name} Diffuser", given_names)
+        air_loop, zone = packaged_air_loop_specs(thermal_zone, air_loop_name, terminal_name: terminal_name, oa_settings: zone_data["#{thermal_zone.name} pvav_oa_settings"],
+                                                                              operation_schedule: operation_schedule, min_flow_ratio: min_fan_flow_ratio, exhaust_flow: exhaust_flow,
+                                                                              zone_oa_flow: zone_data["#{thermal_zone.name} zone_oa_flow"].to_f)
+        spec[:zone_info] << zone
+        pvav_replacements[air_loop_name] = thermal_zone
+        names = packaged_unit_names(model, air_loop_name, given_names)
+        air_loop[:supply_components] = packaged_unit_components(thermal_zone.name.get, names, condenser_loop_name: plant_names[:condenser_loop], fan: zone_data[thermal_zone.name.to_s],
+                                                                                              operation_schedule: operation_schedule, performance: performance)
       end
-      unitary_system.setSupplyAirFlowRateMethodWhenNoCoolingorHeatingisRequired('SupplyAirFlowRate')
-
-      unitary_system.addToNode(air_loop_hvac.supplyOutletNode)
-
-      # create a scheduled setpoint manager
-      hp_setpoint_manager = OpenStudio::Model::SetpointManagerSingleZoneReheat.new(model)
-      hp_setpoint_manager.setName('HP Supply Temp Setpoint Manager')
-      hp_setpoint_manager.setMinimumSupplyAirTemperature(12.78)
-      hp_setpoint_manager.setMaximumSupplyAirTemperature(50.0)
-      hp_setpoint_manager.addToNode(air_loop_hvac.supplyOutletNode)
-
-      # add electric preheat coil to OA system to temper ventilation air
-      preheat_coil = OpenStudio::Model::CoilHeatingElectric.new(model)
-      preheat_coil.setName('Electric Preheat Coil')
-      preheat_coil.setEfficiency(0.95)
-
-      # get inlet node of unitary system to place preheat coil
-      preheat_coil_location = unitary_system.airInletModelObject.get.to_Node.get
-      preheat_coil.addToNode(preheat_coil_location)
-
-      # Create a scheduled setpoint manager
-      # would result in significantly different loads
-      preheat_coil_temp_sch = OpenStudio::Model::ScheduleConstant.new(model)
-      preheat_coil_temp_sch.setName('Preheat Coil Temp Schedule')
-      preheat_coil_temp_sch.setValue(preheat_coil_min_temp)
-      preheat_coil_setpoint_manager = OpenStudio::Model::SetpointManagerScheduled.new(model, preheat_coil_temp_sch)
-      preheat_coil_setpoint_manager.setControlVariable('Temperature')
-      preheat_coil_setpoint_manager.setName('OA Preheat Coil Setpoint Manager')
-
-      # get outlet node of preheat coil to place setpoint manager
-      preheat_sm_location = preheat_coil.outletModelObject.get.to_Node.get
-      preheat_coil_setpoint_manager.addToNode(preheat_sm_location)
+      spec[:air_system_info] << air_loop
+      spec[:schedules] << { name: names[:preheat_schedule], value: preheat_coil_min_temp, constant_object: true }
+      zone_data["#{thermal_zone.name} min_fan_flow_ratio"] = min_fan_flow_ratio
     end
 
     # for zones that got skipped, check if there are already baseboards. if not, add them.
@@ -1377,16 +1415,35 @@ class AddPackagedGSHP < OpenStudio::Measure::ModelMeasure
       if unconditioned_zones.include? thermal_zone.name.get
         runner.registerInfo("Thermal zone #{thermal_zone} was unconditioned in the baseline, and will not receive a packaged GHP.")
       elsif zones_to_skip.include? thermal_zone.name.get
+        # TODO: a zone with an exhaust fan is not empty, so it does not get a baseboard for the unit it lost
         if thermal_zone.equipment.empty?
-          baseboard = OpenStudio::Model::ZoneHVACBaseboardConvectiveElectric.new(model)
-          baseboard.setName("#{thermal_zone.name} Electric Baseboard")
-          baseboard.setEfficiency(1.0)
-          baseboard.autosizeNominalCapacity
-          baseboard.setAvailabilitySchedule(model.alwaysOnDiscreteSchedule)
-          baseboard.addToThermalZone(thermal_zone)
+          spec[:zone_info] << { zone_name: thermal_zone.name.get,
+                                zone_equipment: [{ obj_type: 'ZoneHVACBaseboardConvectiveElectric',
+                                                   name: free_name(model, "#{thermal_zone.name} Electric Baseboard", given_names) }] }
         end
       end
     end
+
+    spec.delete(:retrofit_info) if spec[:retrofit_info].empty?
+    return false unless apply_spec(model, runner, spec, 'add the packaged ground source heat pumps')
+
+    pvav_replacements.each do |air_loop_name, thermal_zone|
+      air_loop_hvac = model.getAirLoopHVACByName(air_loop_name).get
+      pvav_oa_settings = zone_data["#{thermal_zone.name} pvav_oa_settings"]
+      unless pvav_oa_settings.nil? || pvav_oa_settings['min_limit_type'].nil?
+        minimum_schedule = air_loop_hvac.airLoopHVACOutdoorAirSystem.get.getControllerOutdoorAir.minimumOutdoorAirSchedule.get
+        runner.registerInfo("#{air_loop_hvac.name}: minimum outdoor air #{pvav_oa_settings['min_oa_flow'].nil? ? 'autosized' : pvav_oa_settings['min_oa_flow'].round(5)} m3/s, " \
+                            "#{pvav_oa_settings['min_limit_type']}, schedule #{minimum_schedule.name}, mechanical ventilation DCV #{pvav_oa_settings['mv_dcv']}, #{pvav_oa_settings['mv_method']}.")
+      end
+      # A loop that replaces a PVAV gets the PVAV's night cycle (and optimum start) managers. Without them OpenStudio
+      # translates the availability schedule into AvailabilityManager:Scheduled, which forces the unit off outside the
+      # schedule, so zones occupied outside it (evenings, weekends) could not be conditioned. (A spec has the control type
+      # and the run time of a night cycle only.)
+      pvav_avail_settings = zone_data["#{thermal_zone.name} pvav_avail_settings"]
+      add_pvav_availability_managers(model, air_loop_hvac, thermal_zone, pvav_avail_settings) unless pvav_avail_settings.nil?
+    end
+    condenser_loop = model.getPlantLoopByName(plant_names[:condenser_loop]).get
+    ground_pump = model.getPumpVariableSpeedByName(plant_names[:ground_pump]).get
 
     # set initial and final conditions for reporting
 
@@ -1508,6 +1565,7 @@ class AddPackagedGSHP < OpenStudio::Measure::ModelMeasure
           design_airflow_rate = unitary_sys.autosizedSupplyAirFlowRateDuringCoolingOperation.get
           min_fan_turndown_airflow = min_flow * design_airflow_rate
           min_system_flow = [min_fan_turndown_airflow, zone_data["#{thermal_zone.name} zone_oa_flow"]].max
+          # TODO: governing_min_ratio does not exist
           unitary_sys.setSupplyAirFlowRateWhenNoCoolingorHeatingisRequired(governing_min_ratio * design_airflow_rate)
           runner.registerInfo("min system flow #{min_system_flow}")
         else
@@ -1580,7 +1638,7 @@ class AddPackagedGSHP < OpenStudio::Measure::ModelMeasure
 
     # add timeseries ground loads to array
     ground_loads_ts = sql.timeSeries(ann_env_pd, 'Hourly', 'Plant Temperature Source Component Heat Transfer Rate',
-                                     'GROUND LOOP TEMPERATURE SOURCE (GROUND HEAT EXCHANGER PLACEHOLDER)')
+                                     plant_names[:temperature_source].upcase)
     if ground_loads_ts.is_initialized
       ground_loads = []
       vals = ground_loads_ts.get.values
@@ -1589,6 +1647,7 @@ class AddPackagedGSHP < OpenStudio::Measure::ModelMeasure
       end
     end
 
+    # TODO: without the series, GHEDesigner gets no loads (ground_loads is nil then); this should be an error
     # Make directory for GHEDesigner simulation
     ghedesigner_run_dir = "#{Dir.pwd}/GHEDesigner"
     FileUtils.mkdir_p(ghedesigner_run_dir)
@@ -1638,6 +1697,7 @@ class AddPackagedGSHP < OpenStudio::Measure::ModelMeasure
         # runner.registerError("stdout: #{stdout_str}")
         # runner.registerError("stderr: #{stderr_str}")
         # return false
+        # TODO: the model has the heat pumps by now, and a temperature source in place of a borefield, so this should be an error
         runner.registerAsNotApplicable("Error running ghedesigner: #{command}. Measure will be logged as not applicable.")
         return true
       end
@@ -1663,75 +1723,13 @@ class AddPackagedGSHP < OpenStudio::Measure::ModelMeasure
     number_of_boreholes = ghe_sys['number_of_boreholes']
     runner.registerInfo("Number of boreholes = #{number_of_boreholes}")
 
-    throw 'Unexpected units' unless ghe_sys['fluid_mass_flow_rate_per_borehole']['units'] == 'kg/s'
-    fluid_mass_flow_rate_per_borehole_kg_per_s = ghe_sys['fluid_mass_flow_rate_per_borehole']['value']
-
-    throw 'Unexpected units' unless ghe_sys['fluid_density']['units'] == 'kg/m3'
-    fluid_density_kg_per_m3 = ghe_sys['fluid_density']['value']
-    fluid_vol_flow_rate_per_borehole_m3_per_s = fluid_mass_flow_rate_per_borehole_kg_per_s / fluid_density_kg_per_m3
-    fluid_vol_flow_rate_sum_all_boreholes_m3_per_s = fluid_vol_flow_rate_per_borehole_m3_per_s * number_of_boreholes
-
-    throw 'Unexpected units' unless ghe_sys['active_borehole_length']['units'] == 'm'
-    active_borehole_length_m = ghe_sys['active_borehole_length']['value']
-
-    throw 'Unexpected units' unless ghe_sys['soil_thermal_conductivity']['units'] == 'W/m-K'
-    soil_thermal_conductivity_w_per_m_k = ghe_sys['soil_thermal_conductivity']['value']
-
-    throw 'Unexpected units' unless ghe_sys['soil_volumetric_heat_capacity']['units'] == 'kJ/m3-K'
-    soil_volumetric_heat_capacity_kj_per_m3_k = ghe_sys['soil_volumetric_heat_capacity']['value']
-    soil_volumetric_heat_capacity_j_per_m3_k = OpenStudio.convert(soil_volumetric_heat_capacity_kj_per_m3_k, 'kJ/m^3*K',
-                                                                  'J/m^3*K').get
-
-    throw 'Unexpected units' unless ghe_sys['soil_undisturbed_ground_temp']['units'] == 'C'
-    soil_undisturbed_ground_temp_c = ghe_sys['soil_undisturbed_ground_temp']['value']
-
-    # TODO: remove W/mK once https://github.com/BETSRG/GHEDesigner/issues/76 is fixed
-    throw 'Unexpected units' unless ['W/mK', 'W/m-K'].include?(ghe_sys['grout_thermal_conductivity']['units'])
-    grout_thermal_conductivity_w_per_m_k = ghe_sys['grout_thermal_conductivity']['value']
-
-    throw 'Unexpected units' unless ghe_sys['pipe_geometry']['pipe_outer_diameter']['units'] == 'm'
-    pipe_outer_diameter_m = ghe_sys['pipe_geometry']['pipe_outer_diameter']['value']
-    throw 'Unexpected units' unless ghe_sys['pipe_geometry']['pipe_inner_diameter']['units'] == 'm'
-    pipe_inner_diameter_m = ghe_sys['pipe_geometry']['pipe_inner_diameter']['value']
-    pipe_thickness_m = (pipe_outer_diameter_m - pipe_inner_diameter_m) / 2.0
-
-    throw 'Unexpected units' unless ghe_sys['shank_spacing']['units'] == 'm'
-    u_tube_shank_spacing_m = ghe_sys['shank_spacing']['value']
-
-    # Create ground heat exchanger and set properties based on GHEDesigner simulation
-    ghx = OpenStudio::Model::GroundHeatExchangerVertical.new(model)
-    ghx.setDesignFlowRate(fluid_vol_flow_rate_sum_all_boreholes_m3_per_s) # total for borefield m^3/s
-    ghx.setNumberofBoreHoles(number_of_boreholes)
-    ghx.setBoreHoleLength(active_borehole_length_m) # Depth of 1 borehole
-    ghx.setGroundThermalConductivity(soil_thermal_conductivity_w_per_m_k) # W/m-K
-    ghx.setGroundThermalHeatCapacity(soil_volumetric_heat_capacity_j_per_m3_k) # J/m3-K
-    ghx.setGroundTemperature(soil_undisturbed_ground_temp_c) # C
-    # setGroundTemperature only fills a legacy field; EnergyPlus reads the undisturbed ground temperature model
-    kusuda = ghx.undisturbedGroundTemperatureModel.to_SiteGroundTemperatureUndisturbedKusudaAchenbach
-    kusuda.get.setAverageSoilSurfaceTemperature(soil_undisturbed_ground_temp_c) if kusuda.is_initialized
-    ghx.setGroutThermalConductivity(grout_thermal_conductivity_w_per_m_k) # W/m-K
-    ghx.setPipeThermalConductivity(pipe_thermal_conductivity_w_per_m_k) # W/m-K
-    ghx.setPipeOutDiameter(pipe_outer_diameter_m) # m
-    ghx.setUTubeDistance(u_tube_shank_spacing_m) # m
-    ghx.setPipeThickness(pipe_thickness_m) # m
-    # ghx.setMaximumLengthofSimulation() # TODO
-    # ghx.setGFunctionReferenceRatio() # TODO check with Matt Mitchel if this is necessary
-
-    # G function
-    ghx.removeAllGFunctions # Rempve the default gfunction inputs
+    # Replace temperature source with a ground heat exchanger with properties based on GHEDesigner simulation
     gfunc_data = CSV.read("#{ghedesigner_run_dir}/Gfunction.csv", headers: true)
-    # GHEDesigner names the g-function column after the borehole length (H:118.85); the fixed 'H:79.59' key read nil, so every g value was 0
-    g_col = gfunc_data.headers.find { |h| h.to_s.start_with?('H:') && !h.to_s.end_with?('_bhw') } || gfunc_data.headers[1]
-    gfunc_data.each do |r|
-      ghx.addGFunction(r['ln(t/ts)'].to_f, r[g_col].to_f) # addGFunction(double gFunctionLN, double gFunctionGValue)
-    end
+    ghx_name = free_name(model, 'Ground Heat Exchanger Vertical 1')
+    spec = borefield_spec(plant_names[:temperature_source], ghx_name, ghe_sys, gfunc_data, pipe_thermal_conductivity_w_per_m_k)
+    return false unless apply_spec(model, runner, spec, 'put the ground heat exchanger on the ground loop')
 
-    # Replace temperature source with ground heat exchanger
-    ground_loop.addSupplyBranchForComponent(ghx)
-    ground_loop.removeSupplyBranchWithComponent(ground_temp_source)
-    # adding the vertical ground heat exchanger resets the loop fluid to Water; restore the 20% propylene glycol
-    ground_loop.setFluidType('PropyleneGlycol')
-    ground_loop.setGlycolConcentration(20)
+    ghx = model.getGroundHeatExchangerVerticalByName(ghx_name).get
     runner.registerInfo("Replaced temporary ground temperature source with vertical ground heat exchanger #{ghx}.")
 
     # report final condition

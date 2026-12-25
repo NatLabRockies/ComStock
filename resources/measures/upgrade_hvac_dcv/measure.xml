@@ -1,11 +1,10 @@
 <?xml version="1.0"?>
 <measure>
   <schema_version>3.1</schema_version>
-  <error>Failed to infer measure name from 'C:/Repos/NREL/ComStock/resources/measures/upgrade_hvac_dcv/measure.rb'</error>
   <name>hvacdcv</name>
   <uid>680178e8-0356-45d1-94ff-89260586f36b</uid>
-  <version_id>bd1c2fb5-09dc-497a-9f11-d7db11036642</version_id>
-  <version_modified>2026-09-23T03:38:26Z</version_modified>
+  <version_id>150f0352-56c7-405d-a529-5ac20809a0fc</version_id>
+  <version_modified>2026-12-24T20:45:06Z</version_modified>
   <xml_checksum>356BE47F</xml_checksum>
   <class_name>HVACDCV</class_name>
   <display_name>HVAC DCV</display_name>
@@ -49,13 +48,13 @@
       <filename>measure.rb</filename>
       <filetype>rb</filetype>
       <usage_type>script</usage_type>
-      <checksum>ECC28524</checksum>
+      <checksum>3075193A</checksum>
     </file>
     <file>
       <filename>hvac_dcv_test.rb</filename>
       <filetype>rb</filetype>
       <usage_type>test</usage_type>
-      <checksum>A9EB03F0</checksum>
+      <checksum>2B1DA54F</checksum>
     </file>
   </files>
 </measure>

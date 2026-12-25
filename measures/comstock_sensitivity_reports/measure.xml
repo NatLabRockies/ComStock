@@ -3,8 +3,8 @@
   <schema_version>3.1</schema_version>
   <name>com_stock_sensitivity_reports</name>
   <uid>aeb81242-de7e-4613-af47-c1faf19d286a</uid>
-  <version_id>366b9407-6868-46b3-ae42-ca4d2f29345a</version_id>
-  <version_modified>2026-11-11T16:30:35Z</version_modified>
+  <version_id>9f042092-e5aa-486a-9ba3-ce9bf8f61201</version_id>
+  <version_modified>2026-12-25T19:44:47Z</version_modified>
   <xml_checksum>A0069B90</xml_checksum>
   <class_name>ComStockSensitivityReports</class_name>
   <display_name>ComStock_Sensitivity_Reports</display_name>
@@ -76,7 +76,7 @@
       <filename>measure.rb</filename>
       <filetype>rb</filetype>
       <usage_type>script</usage_type>
-      <checksum>93A5455C</checksum>
+      <checksum>1A1D943F</checksum>
     </file>
     <file>
       <filename>Variable List.xlsx</filename>
