@@ -2504,4 +2504,132 @@ class UpgradeHvacRtuAdvTest < Minitest::Test
     assert(returned)
     assert_equal(before, model.to_s)
   end
+
+  # Run the measure and collect the HVAC creator specs it applies to the model
+  # @return [Array] the specs, in the order they are applied, the result and what run returned
+  def run_and_collect_specs(model, arguments)
+    specs = []
+    test = self
+    measure = UpgradeHvacRtuAdv.new
+    measure.define_singleton_method(:apply_spec) do |target, runner, spec|
+      if target.equal?(model)
+        specs << spec
+        checked = OpenstudioStandards::HVAC.check_hvac_spec(target, spec)
+        test.assert(checked[:valid], checked[:errors].join("\n"))
+        test.assert_empty(checked[:warnings])
+      end
+      super(target, runner, spec)
+    end
+    [specs, *run_measure(model, arguments, measure: measure)]
+  end
+
+  # The specs the measure applies are valid, and only as many as it needs
+  def test_specs_are_valid
+    puts "\n######\nTEST:test_specs_are_valid\n######\n"
+    ['310_PSZ-AC with gas boiler.osm', '310_PSZ-AC with electric coil.osm', '380_Small_Office_psz_gas_1zone_6b.osm'].each do |osm_name|
+      model = load_model(model_input_path(osm_name))
+      num_air_loops = model.getAirLoopHVACs.size
+      specs, result, returned = run_and_collect_specs(model, { 'hr' => true, 'dcv' => true })
+      assert_success(result, returned)
+      assert_equal(2, specs.size, 'one spec for the units and one for energy recovery')
+      assert_equal(2 * num_air_loops, specs.first[:retrofit_info].count { |entry| entry[:operation] == 'replace' }, 'a unit and a terminal for each air loop')
+      in_model = model.getCurves.map(&:nameString)
+      assert_equal(33, specs.first[:curves].size)
+      specs.first[:curves].each { |curve| assert_equal(1, in_model.count(curve[:name]), curve[:name]) }
+    end
+  end
+
+  # A spec that cannot be built fails the measure
+  def test_a_wrong_spec_fails_the_measure
+    puts "\n######\nTEST:test_a_wrong_spec_fails_the_measure\n######\n"
+    { 'value OpenStudio refuses' => { vav: { min_flow_frac: -1.0 } }, 'key that nothing reads' => { min_flow_frac: 0.5 } }.each do |what, change|
+      measure = UpgradeHvacRtuAdv.new
+      measure.define_singleton_method(:high_efficiency_rtu_spec) do |*arguments|
+        spec = super(*arguments)
+        spec[:retrofit_info].last[:with].merge!(change)
+        spec
+      end
+      result, returned = run_measure(load_model(model_input_path('380_Small_Office_psz_gas_1zone_6b.osm')), measure: measure)
+      refute(returned, what)
+      assert_equal('Fail', result.value.valueName, what)
+      assert_equal(1, texts(result.errors).count { |text| text.start_with?('Could not make the HVAC changes: ') }, what)
+    end
+  end
+
+  # units that stopped the measure with an exception before
+  UNSUPPORTED_PARTS = {
+    'cooling coil' => [->(air_loop, unit) { unit.setCoolingCoil(OpenStudio::Model::CoilCoolingDXVariableSpeed.new(air_loop.model)) }, 'Original cooling coil of %s is of type OS:Coil:Cooling:DX:VariableSpeed'],
+    'heating coil' => [->(air_loop, unit) { unit.setHeatingCoil(OpenStudio::Model::CoilHeatingGasMultiStage.new(air_loop.model)) }, 'Heating coil for %s is of an unsupported type.'],
+    'cooling coil airflow' => [->(_air_loop, unit) { unit.coolingCoil.get.to_CoilCoolingDXSingleSpeed.get.autosizeRatedAirFlowRate || true }, 'Original cooling coil airflow for %s not found.'],
+    'cooling coil capacity' => [->(_air_loop, unit) { unit.coolingCoil.get.to_CoilCoolingDXSingleSpeed.get.autosizeRatedTotalCoolingCapacity || true }, 'Original cooling coil capacity for %s not found.'],
+    'heating coil capacity' => [->(_air_loop, unit) { unit.heatingCoil.get.to_CoilHeatingGas.get.autosizeNominalCapacity || true }, 'Original heating coil capacity for %s not found.'],
+    'design airflow' => [->(air_loop, _unit) { air_loop.autosizeDesignSupplyAirFlowRate || true }, 'No sizing data available for air loop %s zone terminal box.'],
+    'control zone and fan schedule' => [lambda do |_air_loop, unit|
+      unit.resetControllingZoneorThermostatLocation
+      unit.resetSupplyAirFanOperatingModeSchedule
+      true
+    end, 'The unitary system of %s has no control zone, no supply fan operating mode schedule, which this measure needs.'],
+    'parts without a unit' => [lambda do |air_loop, unit|
+      coils = [unit.coolingCoil.get.clone(air_loop.model), unit.heatingCoil.get.clone(air_loop.model)]
+      unit.remove
+      coils.all? { |coil| coil.to_StraightComponent.get.addToNode(air_loop.supplyOutletNode) }
+    end, '%s has no unitary system with a cooling coil.']
+  }.freeze
+
+  # They are errors that say why, and the model is left as it was, although the unit is the last of two
+  def test_an_error_changes_nothing
+    puts "\n######\nTEST:test_an_error_changes_nothing\n######\n"
+    UNSUPPORTED.merge(UNSUPPORTED_PARTS).each do |what, (change, message)|
+      model = load_model(model_input_path('380_Small_Office_psz_gas_1zone_6b.osm'))
+      air_loop_hvac = sorted_air_loops(model).last
+      assert(change.call(air_loop_hvac, unit_on(air_loop_hvac)), what)
+      before = model.to_s
+      result, returned = run_measure(model, { 'hr' => true, 'dcv' => true })
+      refute(returned, what)
+      assert_equal('Fail', result.value.valueName, what)
+      assert_equal(1, texts(result.errors).size, "#{what}: #{texts(result.errors)}")
+      assert_includes(texts(result.errors).first, format(message, air_loop_hvac.name), what)
+      assert_equal(before, model.to_s, what)
+    end
+  end
+
+  # A supply fan with an availability schedule that varies keeps it, a unit with a two speed coil has the capacity of its high speed,
+  # and coils and fans beside the unit are gone
+  def test_units_with_other_parts
+    puts "\n######\nTEST:test_units_with_other_parts\n######\n"
+    model = load_model(model_input_path('380_Small_Office_psz_gas_1zone_6b.osm'))
+    first, last = sorted_air_loops(model)
+    schedule = OpenStudio::Model::ScheduleRuleset.new(model, 1.0)
+    schedule.setName('Varying Fan Schedule')
+    assert(unit_on(first).supplyFan.get.to_FanOnOff.get.setAvailabilitySchedule(schedule))
+    two_speed = OpenStudio::Model::CoilCoolingDXTwoSpeed.new(model)
+    two_speed.setRatedHighSpeedTotalCoolingCapacity(30_000.0)
+    two_speed.setRatedHighSpeedAirFlowRate(1.6)
+    assert(unit_on(last).setCoolingCoil(two_speed))
+    booster = OpenStudio::Model::FanConstantVolume.new(model)
+    booster.setName('Booster')
+    assert(booster.addToNode(last.supplyInletNode))
+    result, returned = run_measure(model)
+    assert_success(result, returned)
+
+    assert_equal('Varying Fan Schedule', unit_on(first).supplyFan.get.to_FanVariableVolume.get.availabilitySchedule.nameString)
+    stage = unit_on(last).coolingCoil.get.to_CoilCoolingDXMultiSpeed.get.stages.last
+    assert_in_delta(30_000.0, stage.grossRatedTotalCoolingCapacity.get, 1e-6)
+    assert_in_delta(1.6, stage.ratedAirFlowRate.get, 1e-9)
+    assert(model.getFanConstantVolumeByName('Booster').empty?)
+    [first, last].each { |air_loop_hvac| assert_equal(1, air_loop_hvac.supplyComponents.count { |component| component.iddObjectType.valueName.to_s.match?(/Fan|Unitary|Coil/) }) }
+  end
+
+  # A wheel is replaced whatever its name is
+  def test_wheel_with_another_name_is_replaced
+    puts "\n######\nTEST:test_wheel_with_another_name_is_replaced\n######\n"
+    model = load_model(model_input_path('380_Small_Office_psz_gas_1zone_6b.osm'))
+    air_loops = sorted_air_loops(model)
+    air_loops.each { |air_loop_hvac| set_outdoor_air(air_loop_hvac.thermalZones.first, 0.1) }
+    add_heat_exchanger(air_loops.first, 'Heat Wheel')
+    result, returned = run_measure(model, { 'hr' => true })
+    assert_success(result, returned)
+    air_loops.each_with_index { |air_loop_hvac, i| check_wheel(air_loop_hvac, 'HRV', 0.1, "erv_bypass_#{i + 1}") }
+    assert_equal(2, model.getHeatExchangerAirToAirSensibleAndLatents.size)
+  end
 end
