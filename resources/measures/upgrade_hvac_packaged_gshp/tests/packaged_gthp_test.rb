@@ -337,6 +337,7 @@ class PackagedGTHPTest < Minitest::Test
       [['AirLoopHVAC:UnitarySystem', unit.nameString, 'Design Size Maximum Supply Air Temperature', 16.7, 'C'],
        ['AirLoopHVAC:UnitarySystem', unit.nameString, 'Design Size Cooling Supply Air Flow Rate', FAN_FLOW, 'm3/s'],
        ['AirLoopHVAC:UnitarySystem', unit.nameString, 'Design Size Heating Supply Air Flow Rate', HEATING_FLOW, 'm3/s'],
+       ['AirLoopHVAC', unit.airLoopHVAC.get.nameString, 'Design Supply Air Flow Rate', FAN_FLOW, 'm3/s'],
        ['Fan:VariableVolume', unit.supplyFan.get.nameString, 'Design Size Maximum Flow Rate', FAN_FLOW, 'm3/s'],
        ['Coil:Heating:Electric', unit.supplementalHeatingCoil.get.nameString, 'Design Size Nominal Capacity', SUPPLEMENTAL_W, 'W']]
     end + model.getAirTerminalSingleDuctVAVHeatAndCoolNoReheats.map { |terminal| ['AirTerminal:SingleDuct:VAV:HeatAndCool:NoReheat', terminal.nameString, 'Design Size Maximum Air Flow Rate', FAN_FLOW, 'm3/s'] } +
@@ -815,7 +816,7 @@ class PackagedGTHPTest < Minitest::Test
     end
   end
 
-  # Buildings with packaged units in some zones and other systems in the rest
+  # Buildings with packaged units in some zones and other systems in the rest stay as they are, whatever else was asked for
   def test_buildings_with_other_systems_too
     others = {
       'PTAC' => lambda { |model|
@@ -840,13 +841,16 @@ class PackagedGTHPTest < Minitest::Test
       model, = single_zone_air_loop_model
       other.call(model)
       ['Hot Water Loop', 'Office Service Water Loop'].each { |name| OpenStudio::Model::PlantLoop.new(model).setName(name) }
-      result, = apply_with_stubbed_runs(__method__, model, args: UNITS_ONLY)
+      before = hvac(model)
+      measure = AddPackagedGSHP.new
+      others_asked = %w[walls roof windows lighting]
+      others_asked.each { |name| measure.define_singleton_method("call_#{name}") { |_, _| raise "#{name} ran" } }
+      result, = apply_with_stubbed_runs(__method__, model, args: UNITS_ONLY.merge(others_asked.to_h { |name| [name, true] }), measure: measure)
       assert_equal('NA', result.value.valueName, label)
       assert_includes(result.stepInfo.join, 'are served by HVAC this measure does not replace')
       assert_empty(StubbedRuns.runs)
-      # TODO: the building is not as it was: its plant loops and equipment went, and the new plant loops stay, without a use
-      assert_equal(['Condenser Loop', 'Ground Loop', 'Office Service Water Loop'], model.getPlantLoops.map(&:nameString).sort, label)
-      assert_empty(model.getAirLoopHVACByName('Zone 1 PSZ-AC').get.supplyComponents(OpenStudio::Model::AirLoopHVACUnitarySystem.iddObjectType))
+      assert_equal(before, hvac(model), label)
+      assert_equal(['Hot Water Loop', 'Office Service Water Loop'], model.getPlantLoops.map(&:nameString).sort, label)
     end
   end
 
@@ -879,12 +883,20 @@ class PackagedGTHPTest < Minitest::Test
     ventilation = 0.25 * model.getThermalZoneByName(third).get.spaces.size
     sizing = loops.transform_values { |loop| [loop.sizingSystem.allOutdoorAirinCooling, loop.sizingSystem.centralHeatingDesignSupplyAirTemperature, loop.airLoopHVACOutdoorAirSystem.get.nameString, loop.availabilityManagers.size] }
     # the heating load of one zone is more than the heat pump's
-    sizes = ->(sized, run) { unit_sizes(sized, run) + (run == 'coil_curving_scaling_SR' ? [['Zone Sensible Heating', first, 'User Design Load', 9000.0, 'W'], ['Zone Sensible Heating', second, 'User Design Load', 4000.0, 'W']] : []) }
+    limits = nil
+    sizes = lambda do |sized, run|
+      next unit_sizes(sized, run) unless run == 'coil_curving_scaling_SR'
+
+      limits = sized.getAirLoopHVACUnitarySystems.map { |unit| unit.maximumSupplyAirTemperature.get }
+      unit_sizes(sized, run) + [['Zone Sensible Heating', first, 'User Design Load', 9000.0, 'W'], ['Zone Sensible Heating', second, 'User Design Load', 4000.0, 'W']]
+    end
 
     result, = apply_with_stubbed_runs(__method__, model, args: UNITS_ONLY, sizes: sizes)
     assert_equal('Success', result.value.valueName)
     assert_empty(result.stepWarnings)
     assert_equal(%w[coil_curving_scaling_SR AnnualGHELoadsRun], StubbedRuns.runs)
+    # the limit is there when the units are sized, too
+    assert_equal([50.0] * 3, limits)
     names = loops.transform_values(&:nameString)
     assert_packaged_unit(model, first, air_loop: names[first], new_loop: false, supplemental_w: 9000.0)
     assert_packaged_unit(model, second, air_loop: names[second], new_loop: false, availability: 'Office Hours', operation: 'Night Cycling', fan_availability: 'Fan Availability')
@@ -921,14 +933,14 @@ class PackagedGTHPTest < Minitest::Test
     minimum.setName('Damper')
     controller = pvav.airLoopHVACOutdoorAirSystem.get.getControllerOutdoorAir
     controller.setMinimumOutdoorAirSchedule(minimum)
-    controller.setMinimumLimitType('FixedMinimum')
+    controller.setMinimumLimitType('ProportionalMinimum')
     ventilation_hours = OpenStudio::Model::ScheduleConstant.new(model)
     ventilation_hours.setName('Ventilation Hours')
     controller.controllerMechanicalVentilation.setAvailabilitySchedule(ventilation_hours)
     assert(controller.controllerMechanicalVentilation.setSystemOutdoorAirMethod('Standard62.1VentilationRateProcedure'))
     pvav.sizingSystem.setCentralCoolingDesignSupplyAirTemperature(12.3)
     pvav.sizingSystem.setCentralHeatingDesignSupplyAirTemperature(13.4)
-    only(model.getFanVariableVolumes).setPressureRise(400.0)
+    only(model.getFanVariableVolumes).setPressureRise(100.0)
     # an EMS program of the system goes with it
     program = OpenStudio::Model::EnergyManagementSystemProgram.new(model)
     program.setName('PVAV_Economizer')
@@ -967,7 +979,7 @@ class PackagedGTHPTest < Minitest::Test
       oa_system = loop.airLoopHVACOutdoorAirSystem.get
       controller = oa_system.getControllerOutdoorAir
       assert_equal(["#{loop.nameString} OA System", "#{loop.nameString} OA System Controller"], [oa_system.nameString, controller.nameString])
-      assert_equal(['Damper', 'FixedMinimum', 'NoEconomizer'], [controller.minimumOutdoorAirSchedule.get.nameString, controller.getMinimumLimitType, controller.getEconomizerControlType])
+      assert_equal(['Damper', 'ProportionalMinimum', 'NoEconomizer'], [controller.minimumOutdoorAirSchedule.get.nameString, controller.getMinimumLimitType, controller.getEconomizerControlType])
       assert(controller.getEconomizerMinimumLimitDryBulbTemperature.empty?)
       mechanical = controller.controllerMechanicalVentilation
       assert_equal(['Ventilation Hours', false, 'Standard62.1VentilationRateProcedure'], [mechanical.availabilitySchedule.nameString, mechanical.demandControlledVentilation, mechanical.systemOutdoorAirMethod])
@@ -980,7 +992,7 @@ class PackagedGTHPTest < Minitest::Test
       assert_in_delta(name == second ? 0.28 / FAN_FLOW : TURNDOWN, terminal.zoneMinimumAirFlowFraction, 1e-6)
       # no more pressure than the fan of the system had, which its air went through too
       fan = model.getFanVariableVolumeByName("#{loop.nameString} Fan").get
-      assert_operator(fan.pressureRise, :<=, 400.0)
+      assert_in_delta(100.0, fan.pressureRise, 0.01)
       assert_operator(fan.motorEfficiency, :>=, 0.8)
       assert_in_delta(0.65 * fan.motorEfficiency, fan.fanTotalEfficiency, 0.0001)
     end
@@ -1108,15 +1120,21 @@ class PackagedGTHPTest < Minitest::Test
     zone.call('Zone Computer Room').airLoopHVAC.get.setDesignSupplyAirFlowRate(0.0005)
     # an open system of a server room is kept for its name
     zone.call(third).airLoopHVAC.get.setName('Server Room CRAC')
+    # the flow of the loop is sized anew
+    flow_to_size = nil
+    sizes = lambda do |sized, run|
+      flow_to_size = sized.getAirLoopHVACByName(loops[second]).get.isDesignSupplyAirFlowRateAutosized if run == 'coil_curving_scaling_SR'
+      unit_sizes(sized, run)
+    end
 
-    result, = apply_with_stubbed_runs(__method__, model, args: UNITS_ONLY)
+    result, = apply_with_stubbed_runs(__method__, model, args: UNITS_ONLY, sizes: sizes)
     assert_equal('Success', result.value.valueName)
     assert_equal(kept, only(zone.call('Zone Data Center').airLoopHVAC.get.supplyComponents(OpenStudio::Model::AirLoopHVACUnitarySystem.iddObjectType)).nameString)
     assert_empty(zone.call(third).airLoopHVAC.get.supplyComponents(OpenStudio::Model::AirLoopHVACUnitarySystem.iddObjectType).select { |object| object.nameString.end_with?('Unitary HP') })
-    loop = assert_packaged_unit(model, 'Zone Computer Room', air_loop: loops[second], new_loop: false)
+    assert_packaged_unit(model, 'Zone Computer Room', air_loop: loops[second], new_loop: false)
     sizing = zone.call('Zone Computer Room').sizingZone
     assert_equal(['DesignDayWithLimit', 0.0, 0.0, 0.0012], [sizing.coolingDesignAirFlowMethod, sizing.coolingMinimumAirFlowperZoneFloorArea, sizing.coolingMinimumAirFlowFraction, sizing.coolingMinimumAirFlow])
-    assert(loop.designSupplyAirFlowRate.empty?)
+    assert(flow_to_size)
     # the zone's other temperatures are not those of a new loop
     assert_equal('DesignDay', zone.call('Zone Data Center').sizingZone.coolingDesignAirFlowMethod)
     assert_ground_source_plant(model, units: 1, borefield: borefield_summary(__method__))
