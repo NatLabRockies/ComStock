@@ -5,6 +5,7 @@
 require 'openstudio'
 require 'openstudio/measure/ShowRunnerOutput'
 require 'minitest/autorun'
+require 'minitest/mock'
 require_relative '../measure'
 require_relative '../../../../test/helpers/minitest_helper'
 require 'fileutils'
@@ -314,6 +315,11 @@ class HvacDoasHpMinisplitsTest < Minitest::Test
     assert(fan.isMaximumFlowRateAutosized)
     assert_in_delta(0.75, fan.fanTotalEfficiency, 1e-6)
     assert_in_delta(1.0, fan.motorEfficiency, 1e-6)
+    # the power falls with the air flow all the way down
+    assert_equal('Fraction', fan.fanPowerMinimumFlowRateInputMethod)
+    assert_in_delta(0.0, fan.fanPowerMinimumFlowFraction, 1e-6)
+    # TODO: the default of OpenStudio, as the measure gives no pressure rise. It is far more than that of a ductless unit
+    assert_in_delta(1017.592, fan.pressureRise, 0.001)
     coefficients = (1..5).map { |i| fan.public_send("fanPowerCoefficient#{i}").get }
     # fraction of the design power at half and at all of the air flow
     assert_in_delta(0.2602, coefficients.each_with_index.sum { |value, i| value * (0.5**i) }, 1e-3)
@@ -480,6 +486,12 @@ class HvacDoasHpMinisplitsTest < Minitest::Test
     hrv = OpenStudio::Model::HeatExchangerAirToAirSensibleAndLatent.new(model)
     hrv.setName('Dining B HRV')
     assert(hrv.addToNode(with_hrv.airLoopHVACOutdoorAirSystem.get.outboardOANode.get))
+    # a zone that needs little outdoor air, which is still enough for a DOAS
+    with_vav_fan.thermalZones[0].spaces.each_with_index do |space, i|
+      outdoor_air = OpenStudio::Model::DesignSpecificationOutdoorAir.new(model)
+      outdoor_air.setOutdoorAirFlowRate(i.zero? ? 0.002 : 0.0)
+      space.setDesignSpecificationOutdoorAir(outdoor_air)
+    end
     # a zone that needs no outdoor air
     without_oa.thermalZones[0].spaces.each { |space| space.setDesignSpecificationOutdoorAir(OpenStudio::Model::DesignSpecificationOutdoorAir.new(model)) }
     # coils and a fan on the air loop itself, not in a unit
@@ -588,6 +600,77 @@ class HvacDoasHpMinisplitsTest < Minitest::Test
     assert_equal('NA', result.value.valueName)
     assert_equal('Applicable building area of 1000 exceeds user-defined maximum limit of 990.0 square feet. Measure will not be applied.', result.stepInfo.last || result.stepFinalCondition.get)
     assert_equal(objects, model.objects.map(&:to_s).sort)
+  end
+
+  # only the area of the air loops that are applicable counts for the limit
+  def test_area_limit_with_an_inapplicable_air_loop
+    original = load_test_model('380_Small_Office_psz_gas_1zone_6b.osm', 'NE_Kearney_Muni_725526_16.epw')
+    left_alone, replaced = original.getAirLoopHVACs.sort_by(&:nameString)
+    left_alone.setName('HP Unit')
+    area, total = [[replaced], [left_alone, replaced]].map { |loops| loops.sum { |air_loop| air_loop.thermalZones[0].floorArea } * 10.7639 }
+    assert_operator(total, :>, area + 100.0)
+
+    returned, result = run_measure(original.clone(true).to_Model, 'test_area_limit_with_an_inapplicable_air_loop', 'area_limit_sf' => area + 10.0)
+    show_output(result)
+    assert(returned)
+    assert_equal('Success', result.value.valueName)
+
+    returned, result = run_measure(original.clone(true).to_Model, 'test_area_limit_with_an_inapplicable_air_loop', 'area_limit_sf' => area - 10.0)
+    refute(returned)
+    assert_equal('NA', result.value.valueName)
+    # TODO: the message gives the area of both
+    message = result.stepInfo.last || result.stepFinalCondition.get
+    assert_match(/\AApplicable building area of #{total.round} exceeds/, message)
+  end
+
+  # energy recovery and cooler outdoor air in humid and in cold climates, heat recovery in the others
+  def test_heat_recovery_by_climate_zone
+    original = load_test_model('380_Small_Office_psz_gas_1zone_4a.osm', 'VA_MANASSAS_724036_12.epw')
+    # TODO: CEC7 and CEC8, on the coast of southern California, count as 7 and 8
+    climates = { 'ASHRAE' => { '7' => ['7A', :erv], '8' => ['8A', :erv], '6B' => ['6B', :hrv] },
+                 'CEC' => { '7' => ['CEC7', :erv], '8' => ['CEC8', :erv], '9' => ['CEC9', :hrv] } }
+    climates.each do |institution, zones|
+      zones.each do |zone, (classification, type)|
+        model = original.clone(true).to_Model
+        model.getClimateZones.clear
+        model.getClimateZones.setClimateZone(institution, zone)
+        assert_match(/-#{classification}\z/, OpenstudioStandards::Weather.model_get_climate_zone(model))
+        returned, = run_measure(model, "test_heat_recovery_by_climate_zone/#{classification}")
+        assert(returned, "#{institution} #{zone}")
+        air_loop = model.getAirLoopHVACs[0]
+        assert_equal([type == :erv ? 'Rotary' : 'Plate'], heat_exchangers(air_loop).map(&:heatExchangerType), "#{institution} #{zone}")
+        assert_in_delta(type == :erv ? 12.778 : 15.556, air_loop.sizingSystem.centralCoolingDesignSupplyAirTemperature, 0.001, "#{institution} #{zone}")
+      end
+    end
+  end
+
+  # the heat pumps cannot be sized without a winter design day
+  def test_no_winter_design_day
+    model = load_test_model('380_Small_Office_psz_gas_1zone_4a.osm', 'VA_MANASSAS_724036_12.epw')
+    model.getDesignDays.select { |day| day.dayType == 'WinterDesignDay' }.each(&:remove)
+    returned, result = run_measure(model, 'test_no_winter_design_day')
+    refute(returned)
+    assert_equal(['No winter design day was found, which is required for sizing the heat pumps.'], result.stepErrors.to_a)
+  end
+
+  # the measure stops at a spec that cannot be built, be it the first or the one after the sizing run
+  def test_refused_spec
+    original = load_test_model('380_Small_Office_psz_gas_1zone_4a.osm', 'VA_MANASSAS_724036_12.epw')
+    build = OpenstudioStandards::HVAC.method(:apply_hvac)
+    [1, 2].each do |refused|
+      specs = 0
+      builder = lambda do |model, spec, **options|
+        specs += 1
+        raise ArgumentError, "spec #{specs} is wrong" if specs == refused
+
+        build.call(model, spec, **options)
+      end
+      returned, result = OpenstudioStandards::HVAC.stub(:apply_hvac, builder) { run_measure(original.clone(true).to_Model, 'test_refused_spec') }
+      refute(returned)
+      assert_equal('Fail', result.value.valueName)
+      assert_equal(["Could not make the HVAC changes: spec #{refused} is wrong"], result.stepErrors.to_a)
+      assert_equal(refused, specs)
+    end
   end
 
   # there has never been a gas coil in the DOAS

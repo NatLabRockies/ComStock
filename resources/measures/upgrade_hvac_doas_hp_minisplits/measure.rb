@@ -163,7 +163,8 @@ class HvacDoasHpMinisplits < OpenStudio::Measure::ModelMeasure
       fan_static_pressure = supply_fan.get.pressureRise
     end
 
-    # TODO: this is the first terminal of the zone, which is that of another air loop if the zone is on two
+    # TODO: this is the first terminal of the zone, which is that of another air loop if the zone is on two. The measure used to autosize that one,
+    # so the terminal of this loop kept the size of the rooftop unit's; now the terminals of this loop are autosized. No known building has such a zone
     terminal = thermal_zone.airLoopHVACTerminal
     doas_name = unitary_systems.empty? ? name : "#{name} DOAS Airloop"
     if terminal.empty? || terminal.get.to_AirTerminalSingleDuctConstantVolumeNoReheat.empty?
@@ -416,6 +417,7 @@ class HvacDoasHpMinisplits < OpenStudio::Measure::ModelMeasure
     doas_dat_htg_c=nil
     doas_type=nil
     doas_includes_clg=nil
+    # TODO: the CEC climate zones 7 and 8, on the mild coast of southern California, count as the cold ASHRAE zones, as 'CEC7' and 'CEC8' include '7' and '8'
     if ['1A', '2A', '3A', '4A', '5A', '6A', '7', '7A', '8', '8A'].any? { |word| (climate_zone_classification).include?(word) }
       doas_dat_clg_c = 12.7778
       doas_dat_htg_c = 19.4444
@@ -442,6 +444,7 @@ class HvacDoasHpMinisplits < OpenStudio::Measure::ModelMeasure
       next if air_loop_hvac.thermalZones.length > 1
 
       # add area
+      # TODO: an air loop without a zone crashes the measure here
       thermal_zone = air_loop_hvac.thermalZones[0]
       total_area_m2 += thermal_zone.floorArea * thermal_zone.multiplier
       # skip DOAS units; check sizing for all OA and for DOAS in name
@@ -535,6 +538,7 @@ class HvacDoasHpMinisplits < OpenStudio::Measure::ModelMeasure
       runner.registerAsNotApplicable('No applicable air loops in model. No changes will be made.')
       return false
     elsif (applicable_area_m2 > area_limit_m2)
+      # TODO: the message gives the area of all single zone air loops, not of the applicable ones
       runner.registerAsNotApplicable("Applicable building area of #{total_area_ft2.round()} exceeds user-defined maximum limit of #{area_limit_sf} square feet. Measure will not be applied.")
       return false
     end

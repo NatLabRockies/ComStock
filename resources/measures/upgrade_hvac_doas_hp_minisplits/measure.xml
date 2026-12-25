@@ -3,8 +3,8 @@
   <schema_version>3.1</schema_version>
   <name>hvac_doas_hp_minisplits</name>
   <uid>6d59de63-d1c6-4237-9f94-f05f268e08dd</uid>
-  <version_id>6ac935bc-5cbe-482e-ba88-93ea1bef7008</version_id>
-  <version_modified>2026-12-25T04:47:30Z</version_modified>
+  <version_id>64564e73-28d7-4e9c-9771-ef0e78ad0399</version_id>
+  <version_modified>2026-12-25T06:43:47Z</version_modified>
   <xml_checksum>CAA033D3</xml_checksum>
   <class_name>HvacDoasHpMinisplits</class_name>
   <display_name>hvac_doas_hp_minisplits</display_name>
@@ -129,7 +129,7 @@
       <filename>measure.rb</filename>
       <filetype>rb</filetype>
       <usage_type>script</usage_type>
-      <checksum>EDB80746</checksum>
+      <checksum>DB042101</checksum>
     </file>
     <file>
       <filename>example_model.osm</filename>
@@ -141,7 +141,7 @@
       <filename>hvac_doas_hp_minisplits_test.rb</filename>
       <filetype>rb</filetype>
       <usage_type>test</usage_type>
-      <checksum>F765F9FD</checksum>
+      <checksum>3F25F804</checksum>
     </file>
   </files>
 </measure>
