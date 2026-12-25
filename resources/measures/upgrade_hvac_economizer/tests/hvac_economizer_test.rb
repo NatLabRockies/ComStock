@@ -776,7 +776,8 @@ class HVACEconomizerTest < Minitest::Test
   def test_fixed_economizer_types
     { 'FixedDryBulb' => ['FixedDryBulb', 21.111, 50_000.0, 9.0, nil],
       'FixedEnthalpy' => ['FixedEnthalpy', 12.8, 65_128.0, 9.0, nil],
-      'FixedDewPointAndDryBulb' => ['FixedDewPointAndDryBulb', 23.889, 50_000.0, 12.778, nil] }.each do |type, expected|
+      'FixedDewPointAndDryBulb' => ['FixedDewPointAndDryBulb', 23.889, 50_000.0, 12.778, nil],
+      'NoEconomizer' => ['NoEconomizer', 12.8, 50_000.0, 9.0, nil] }.each do |type, expected|
       model = model_in_climate_zone('5A')
       air_loop = add_air_loop(model, 'RTU 1')
       override = Module.new { define_method(:model_economizer_type) { |*_args| type } }
@@ -784,6 +785,7 @@ class HVACEconomizerTest < Minitest::Test
       result = Standard.stub(:build, patched) { apply_to(model) }
       assert_equal('Success', result.value.valueName)
       economizer_of(air_loop).zip(expected).each { |actual, value| value.is_a?(Float) ? assert_in_delta(value, actual, 1.0e-4 * value.abs + 1e-3, type) : assert_equal([value], [actual], type) }
+      assert_equal(type == 'NoEconomizer' ? 0 : 1, model.getEnergyManagementSystemPrograms.size, type)
     end
   end
 
@@ -851,6 +853,19 @@ class HVACEconomizerTest < Minitest::Test
                            'Single speed' => [OpenStudio::Model::CoilCoolingDXSingleSpeed.new(model)], 'Two speed' => [OpenStudio::Model::CoilCoolingDXTwoSpeed.new(model)],
                            'Variable speed' => [OpenStudio::Model::CoilCoolingDXVariableSpeed.new(model)], 'Water' => [OpenStudio::Model::CoilCoolingWater.new(model)],
                            'Water to air unitary' => [unitary, water_to_air], 'Multispeed unitary' => [multispeed_unitary, multispeed])
+  end
+
+  # With several cooling coils the last one in the air stream counts, whatever its kind
+  def test_ems_reads_the_last_of_several_cooling_coils
+    model = model_in_climate_zone('4A')
+    { 'Water first' => [OpenStudio::Model::CoilCoolingWater.new(model), OpenStudio::Model::CoilCoolingDXSingleSpeed.new(model)],
+      'DX first' => [OpenStudio::Model::CoilCoolingDXSingleSpeed.new(model), OpenStudio::Model::CoilCoolingWater.new(model)] }.each do |name, (first, last)|
+      air_loop = add_air_loop(model, name, coil: first)
+      last.setName("#{name} Last Coil")
+      assert(last.addToNode(air_loop.supplyOutletNode))
+    end
+    assert_equal('Success', apply_to(model).value.valueName)
+    model.getAirLoopHVACs.each { |air_loop| assert_economizes_only_when_cooling(model, air_loop, "#{air_loop.name} Last Coil") }
   end
 
   # The older kinds of units, which no ComStock model has
@@ -933,7 +948,17 @@ class HVACEconomizerTest < Minitest::Test
     model = model_in_climate_zone('4A')
     add_air_loop(model, 'RTU 1')
     add_air_loop(model, 'RTU 2', coil: OpenStudio::Model::CoilCoolingDXTwoStageWithHumidityControlMode.new(model))
-    assert_refused(model, /cannot read the cooling load of air loop RTU 2/)
+    assert_refused(model, /cannot read the cooling load of air loop RTU 2: .* does not know the type of its cooling coil RTU 2 Cooling \(OS:Coil:Cooling:DX:TwoStageWithHumidityControlMode\)/)
+  end
+
+  # Cooled beams are the only cooling of the air loop
+  def test_cooling_coil_in_air_terminals
+    model = model_in_climate_zone('4A')
+    air_loop = add_air_loop(model, 'Beams', coil: nil)
+    zone = OpenStudio::Model::ThermalZone.new(model)
+    beam = OpenStudio::Model::AirTerminalSingleDuctConstantVolumeCooledBeam.new(model, model.alwaysOnDiscreteSchedule, OpenStudio::Model::CoilCoolingCooledBeam.new(model))
+    assert(air_loop.addBranchForZone(zone, beam.to_StraightComponent))
+    assert_refused(model, /cannot read the cooling load of air loop Beams: its only cooling coils are in the air terminals/)
   end
 
   # A furnace has no cooling to save

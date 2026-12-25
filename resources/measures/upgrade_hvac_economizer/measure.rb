@@ -77,6 +77,7 @@ class HVACEconomizer < OpenStudio::Measure::ModelMeasure
   #
   # @return [OpenStudio::Model::ModelObject, nil] the coil, the last one in air flow direction when there are several
   def main_cooling_coil(air_loop_hvac)
+    # TODO: with several cooling coils only the last one counts, so the economizer is held closed while another one cools
     clg_coil = nil
     air_loop_hvac.supplyComponents.each do |component|
       case component.iddObjectType.valueName.to_s
@@ -97,11 +98,27 @@ class HVACEconomizer < OpenStudio::Measure::ModelMeasure
     clg_coil
   end
 
-  # check if air loop has a cooling coil of any type, including one #main_cooling_coil does not know
-  def air_loop_hvac_cooling?(model, air_loop_hvac)
-    return true unless main_cooling_coil(air_loop_hvac).nil?
+  # Why #main_cooling_coil finds no coil on an air loop that has one
+  def cooling_coil_problem(air_loop_hvac)
+    coils = cooling_coils(air_loop_hvac)
+    supply = air_loop_hvac.supplyComponents.map { |component| component.handle.to_s }
+    on_supply_side = coils.select do |coil|
+      unit = coil.to_HVACComponent.get.containingHVACComponent
+      supply.include?(coil.handle.to_s) || (unit.is_initialized && supply.include?(unit.get.handle.to_s))
+    end
+    return 'its only cooling coils are in the air terminals of its zones, and this measure reads one on the supply side of the air loop' if on_supply_side.empty?
 
-    OpenstudioStandards::HVAC.select_hvac(model, what: 'component', role: 'cooling_coil', of: { what: 'air_loop', name: air_loop_hvac.name.get }).any?
+    "this measure does not know the type of its cooling coil #{on_supply_side.map { |coil| "#{coil.name} (#{coil.iddObjectType.valueDescription})" }.join(', ')}"
+  end
+
+  # the cooling coils of an air loop, of any type, those in units and air terminals too
+  def cooling_coils(air_loop_hvac)
+    OpenstudioStandards::HVAC.select_hvac(air_loop_hvac.model, what: 'component', role: 'cooling_coil', of: { what: 'air_loop', name: air_loop_hvac.name.get })
+  end
+
+  # check if air loop has a cooling coil of any type, including one #main_cooling_coil does not know
+  def air_loop_hvac_cooling?(air_loop_hvac)
+    !main_cooling_coil(air_loop_hvac).nil? || cooling_coils(air_loop_hvac).any?
   end
 
   # The high limits the standard has for a type of economizer, in IP units: dry bulb, enthalpy, dewpoint.
@@ -178,7 +195,7 @@ class HVACEconomizer < OpenStudio::Measure::ModelMeasure
     # used to determine if there is a cooling load on the air loop
     clg_coil = main_cooling_coil(air_loop_hvac)
     if clg_coil.nil?
-      runner.registerError("cannot read the cooling load of air loop #{air_loop_hvac.name}, which has a cooling coil of a type this measure does not know")
+      runner.registerError("cannot read the cooling load of air loop #{air_loop_hvac.name}: #{cooling_coil_problem(air_loop_hvac)}")
       return nil
     end
 
@@ -206,6 +223,8 @@ class HVACEconomizer < OpenStudio::Measure::ModelMeasure
     elsif air_loop_hvac.autosizedDesignSupplyAirFlowRate.is_initialized
       des_sup_flow_m_3_per_sec = air_loop_hvac.autosizedDesignSupplyAirFlowRate.get
     end
+    # TODO: with a design supply air flow but no minimum outdoor air flow (warned about above) the share is 0, and the
+    # override holds no more than the ventilation request and the zone exhaust
     if (oa_controller.getMinimumLimitType == 'ProportionalMinimum') && (des_sup_flow_m_3_per_sec > 0)
       sensors << { name: "sens_mix_flow_#{ems_name}", variable: 'Air System Mixed Air Mass Flow Rate', keyname: air_loop_name }
       base_min_expr = "#{format('%.6f', min_oa_flow_m_3_per_sec / des_sup_flow_m_3_per_sec)} * sens_mix_flow_#{ems_name}"
@@ -264,7 +283,8 @@ class HVACEconomizer < OpenStudio::Measure::ModelMeasure
   #
   # @return [Hash, nil] the spec; nil after an error
   def upgrade_spec(air_loops, economizer, runner)
-    overrides = air_loops.map { |air_loop_hvac| economizer_override(air_loop_hvac, runner) }
+    # without an economizer there is nothing to override
+    overrides = economizer[:type] == 'NoEconomizer' ? [] : air_loops.map { |air_loop_hvac| economizer_override(air_loop_hvac, runner) }
     return nil if overrides.any?(&:nil?)
 
     {
@@ -324,7 +344,7 @@ class HVACEconomizer < OpenStudio::Measure::ModelMeasure
 
       oa_controller = oa_system.getControllerOutdoorAir
       economizer_type = oa_controller.getEconomizerControlType
-      if economizer_type == 'NoEconomizer' && !air_loop_hvac_cooling?(model, air_loop_hvac)
+      if economizer_type == 'NoEconomizer' && !air_loop_hvac_cooling?(air_loop_hvac)
         runner.registerInfo("Air loop #{air_loop_hvac.name} has no cooling coil and cannot economize.")
         next
       end

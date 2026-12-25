@@ -3,8 +3,8 @@
   <schema_version>3.1</schema_version>
   <name>hvac_economizer</name>
   <uid>8781f87a-daa2-4712-a567-6206a340efa7</uid>
-  <version_id>ce8d1f20-2452-4974-bebf-482138e100ef</version_id>
-  <version_modified>2026-12-25T01:05:07Z</version_modified>
+  <version_id>08f0b580-f3f4-4a66-bac2-23ca8ded4f05</version_id>
+  <version_modified>2026-12-25T01:52:41Z</version_modified>
   <xml_checksum>356BE47F</xml_checksum>
   <class_name>HVACEconomizer</class_name>
   <display_name>HVACEconomizer</display_name>
@@ -60,13 +60,13 @@
       <filename>measure.rb</filename>
       <filetype>rb</filetype>
       <usage_type>script</usage_type>
-      <checksum>7011E845</checksum>
+      <checksum>340C9855</checksum>
     </file>
     <file>
       <filename>hvac_economizer_test.rb</filename>
       <filetype>rb</filetype>
       <usage_type>test</usage_type>
-      <checksum>9B5CD8AB</checksum>
+      <checksum>68032DD5</checksum>
     </file>
   </files>
 </measure>
