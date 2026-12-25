@@ -1,11 +1,10 @@
 <?xml version="1.0"?>
 <measure>
   <schema_version>3.1</schema_version>
-  <error>Failed to infer measure name from 'C:/Repos/NREL/ComStock/resources/measures/upgrade_hvac_rtu_adv/measure.rb'</error>
   <name>upgrade_hvac_rtu_adv</name>
   <uid>16167f07-446a-4b8e-bbf1-0fc2240decb9</uid>
-  <version_id>6a53a3b7-5330-45df-b5e3-c1c91976db27</version_id>
-  <version_modified>2026-09-23T03:38:35Z</version_modified>
+  <version_id>c6beb09b-a625-429b-ba4b-9b90aa15b4f6</version_id>
+  <version_modified>2026-12-25T03:44:33Z</version_modified>
   <xml_checksum>67CFAACE</xml_checksum>
   <class_name>UpgradeHvacRtuAdv</class_name>
   <display_name>upgrade_hvac_rtu_adv</display_name>
@@ -150,7 +149,7 @@
       <filename>README.md</filename>
       <filetype>md</filetype>
       <usage_type>readme</usage_type>
-      <checksum>01DF739F</checksum>
+      <checksum>9A3DBE11</checksum>
     </file>
     <file>
       <filename>README.md.erb</filename>
@@ -167,7 +166,7 @@
       <filename>measure.rb</filename>
       <filetype>rb</filetype>
       <usage_type>script</usage_type>
-      <checksum>25D4AA8C</checksum>
+      <checksum>E0804404</checksum>
     </file>
     <file>
       <filename>lookup_rtu_adv_capacity_0_11_high.json</filename>
@@ -377,7 +376,7 @@
       <filename>measure_test.rb</filename>
       <filetype>rb</filetype>
       <usage_type>test</usage_type>
-      <checksum>BEE9F1CD</checksum>
+      <checksum>9E59F88A</checksum>
     </file>
   </files>
 </measure>
