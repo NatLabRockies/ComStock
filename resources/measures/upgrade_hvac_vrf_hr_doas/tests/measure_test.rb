@@ -1229,4 +1229,49 @@ class HvacVrfHrDoasTest < Minitest::Test
     assert_in_delta(((-0.000009 * unit.autosizedGrossRatedHeatingCapacity.get) + 4.829407).round(3).clamp(4.079, 4.655), unit.ratedHeatingCOP, 1e-9)
     assert(result.stepInfo.any? { |info| info == 'upsizing allowance set to 0.0% so skipping upsizing.' })
   end
+
+  # ---------------------------------------------------------------------------------------------------------------------
+  # how the measure uses the HVAC creator
+  # ---------------------------------------------------------------------------------------------------------------------
+
+  # the HVAC creator can build every part of the spec, without a warning, and every key of it has an effect.
+  # The spec is checked against the JSON schema too only where the json_schemer gem is installed, which the OpenStudio CLI does not have
+  def test_spec_is_valid
+    begin
+      require 'json_schemer'
+      has_schema_checker = true
+    rescue LoadError
+      has_schema_checker = false
+      puts 'json_schemer is not installed: the spec is built, but not checked against the JSON schema'
+    end
+    apply_hvac = OpenstudioStandards::HVAC.method(:apply_hvac)
+    ['3B', '4A'].each do |climate_zone|
+      model = load_test_model('380_vav_air_cooled_chiller_with_gas_boiler_reheat')
+      set_climate_zone(model, climate_zone)
+      set_space_type(model.getThermalZones.min_by(&:nameString), 'FullServiceRestaurant', 'Dining')
+      checks = []
+      check_and_apply = lambda do |target, spec, **options|
+        # the library builds the single zone units in a copy of the model first, to read their spec
+        checks << OpenstudioStandards::HVAC.check_hvac_spec(target, spec) if target.equal?(model)
+        apply_hvac.call(target, spec, **options)
+      end
+      result = nil
+      OpenstudioStandards::HVAC.stub(:apply_hvac, check_and_apply) { result, = apply_measure(model) }
+      assert_equal([[true, [], [], has_schema_checker]], checks.map { |check| check.values_at(:valid, :errors, :warnings, :schema_checked) }, climate_zone)
+      assert_success(result)
+    end
+  end
+
+  # a spec that cannot be built, or a part of it that would have no effect, fails the measure, which stops the workflow
+  def test_a_wrong_spec_fails_the_measure
+    { 'value OpenStudio refuses' => [{ frost_control_type: 'Nonsense' }, 'Nonsense'], 'key that nothing reads' => [{ effectiveness: 0.5 }, "'effectiveness'"] }.each do |what, (change, named)|
+      measure = HvacVrfHrDoas.new
+      measure.define_singleton_method(:heat_exchanger_spec) { |*arguments| super(*arguments).merge(change) }
+      result, returned = apply_measure(load_test_model('380_Small_Office_psz_gas_1zone_6b'), measure: measure)
+      refute(returned, what)
+      assert_equal('Fail', result.value.valueName, what)
+      assert(result.stepErrors.any? { |error| error.include?('Could not replace the HVAC systems') && error.include?(named) }, what)
+      assert_equal(0, SkipSizingRun.runs, what)
+    end
+  end
 end

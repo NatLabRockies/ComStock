@@ -95,225 +95,362 @@ class HvacVrfHrDoas < OpenStudio::Measure::ModelMeasure
   end
 
   # --------------------------------------- #
-  # supporting method
-  # modified version (to read custom json) of same method in OS Standards
+  # HVAC creator specs
   # --------------------------------------- #
-  def model_add_curve(model, curve_name, standards_data_curve, std)
-    # First check model and return curve if it already exists
-    existing_curves = []
-    existing_curves += model.getCurveLinears
-    existing_curves += model.getCurveCubics
-    existing_curves += model.getCurveQuadratics
-    existing_curves += model.getCurveBicubics
-    existing_curves += model.getCurveBiquadratics
-    existing_curves += model.getCurveQuadLinears
-    existing_curves.sort.each do |curve|
-      if curve.name.get.to_s == curve_name
-        # OpenStudio.logFree(OpenStudio::Debug, 'openstudio.standards.Model', "Already added curve: #{curve_name}")
-        return curve
-      end
+
+  # cooling EIR modifier curve (function of part-load ratio) of the outdoor units, in place of the one of the Daikin component
+  # curve derived from comparing PLR performance between Daikin data, Mitsubishi data, and Daikin spec sheet
+  COOLING_EIR_FPLR = { name: 'VRF HR Cooling EIR fPLR', type: 'Cubic', coefficients: [0.431522, -2.159775, 6.030002, -3.301749],
+                       min_x: 0.25, max_x: 1.0, min_out: 0.272542771, max_out: 1.0 }.freeze
+
+  # curves the outdoor units have from the Daikin component: the key of the spec, the curve of the component, and the name
+  DAIKIN_COMPONENT_CURVES = {
+    cooling_cap_fcr: ['coolingCombinationRatioCorrectionFactorCurve', 'VRF HR Cooling Capacity fCR'],
+    cooling_plf_fplr: ['coolingPartLoadFractionCorrelationCurve', 'VRF HR Cooling PLF fPLR'],
+    heating_eir_fplr: ['heatingEnergyInputRatioModifierFunctionofLowPartLoadRatioCurve', 'VRF HR Heating EIR fPLR'],
+    heating_cap_fcr: ['heatingCombinationRatioCorrectionFactorCurve', 'VRF HR Heating Capacity fCR'],
+    heating_plf_fplr: ['heatingPartLoadFractionCorrelationCurve', 'VRF HR Heating PLF fPLR'],
+    defrost_eir_ft: ['defrostEnergyInputRatioModifierFunctionofTemperatureCurve', 'VRF HR Defrost EIR fT']
+  }.freeze
+
+  # curves of temperature the outdoor units have from the performance json. A single curve covers all outdoor temperatures
+  DAIKIN_TEMPERATURE_CURVES = {
+    cooling_cap_ft: 'CCAPFT_Daikin_RELQ_100CR_120MBH',
+    cooling_eir_ft: 'CEIRFT_Daikin_RELQ_100CR_120MBH',
+    heating_cap_ft: 'HCAPFT_Daikin_RELQ_100CR_120MBH',
+    heating_eir_ft: 'HEIRFT_Daikin_RELQ_100CR_120MBH'
+  }.freeze
+
+  # the performance of an outdoor unit, from the data files of the measure
+  # @return [Array] the curves section of an HVAC creator spec and a Hash of keys of a vrf_info entry, or nil after registering an error
+  def outdoor_unit_performance(runner, std)
+    # load data in osc format
+    file_name = 'DAIKIN-REYQ 72 '
+    path_data = OpenStudio::Path.new("#{File.dirname(__FILE__)}/resources/vrf performance curves/outdoor unit/Daikin-REYQ72T/files/#{file_name}.osc")
+    unless OpenStudio.exists(path_data)
+      runner.registerError("Unable to find the file #{file_name}.osc")
+      return nil
     end
-
-    # OpenStudio::logFree(OpenStudio::Info, "openstudio.prototype.addCurve", "Adding curve '#{curve_name}' to the model.")
-
-    # Find curve data
-    data = std.model_find_object(standards_data_curve['tables']['curves'], 'name' => curve_name)
-    if data.nil?
-      # OpenStudio.logFree(OpenStudio::Warn, 'openstudio.Model.Model', "Could not find a curve called '#{curve_name}' in the standards.")
+    component = OpenStudio::OSVersion::VersionTranslator.new.loadComponent(path_data)
+    unit = component.is_initialized ? component.get.getAirConditionerVariableRefrigerantFlows.first : nil
+    if unit.nil?
+      runner.registerError("Cannot load new_object component '#{file_name}.osc'")
       return nil
     end
 
-    # Make the correct type of curve
-    case data['form']
-    when 'Linear'
-      curve = OpenStudio::Model::CurveLinear.new(model)
-      curve.setName(data['name'])
-      curve.setCoefficient1Constant(data['coeff_1'])
-      curve.setCoefficient2x(data['coeff_2'])
-      curve.setMinimumValueofx(data['minimum_independent_variable_1']) if data['minimum_independent_variable_1']
-      curve.setMaximumValueofx(data['maximum_independent_variable_1']) if data['maximum_independent_variable_1']
-      if data['minimum_dependent_variable_output']
-        curve.setMinimumCurveOutput(data['minimum_dependent_variable_output'])
-      end
-      if data['maximum_dependent_variable_output']
-        curve.setMaximumCurveOutput(data['maximum_dependent_variable_output'])
-      end
-      curve
-    when 'Cubic'
-      curve = OpenStudio::Model::CurveCubic.new(model)
-      curve.setName(data['name'])
-      curve.setCoefficient1Constant(data['coeff_1'])
-      curve.setCoefficient2x(data['coeff_2'])
-      curve.setCoefficient3xPOW2(data['coeff_3'])
-      curve.setCoefficient4xPOW3(data['coeff_4'])
-      curve.setMinimumValueofx(data['minimum_independent_variable_1']) if data['minimum_independent_variable_1']
-      curve.setMaximumValueofx(data['maximum_independent_variable_1']) if data['maximum_independent_variable_1']
-      if data['minimum_dependent_variable_output']
-        curve.setMinimumCurveOutput(data['minimum_dependent_variable_output'])
-      end
-      if data['maximum_dependent_variable_output']
-        curve.setMaximumCurveOutput(data['maximum_dependent_variable_output'])
-      end
-      curve
-    when 'Quadratic'
-      curve = OpenStudio::Model::CurveQuadratic.new(model)
-      curve.setName(data['name'])
-      curve.setCoefficient1Constant(data['coeff_1'])
-      curve.setCoefficient2x(data['coeff_2'])
-      curve.setCoefficient3xPOW2(data['coeff_3'])
-      curve.setMinimumValueofx(data['minimum_independent_variable_1']) if data['minimum_independent_variable_1']
-      curve.setMaximumValueofx(data['maximum_independent_variable_1']) if data['maximum_independent_variable_1']
-      if data['minimum_dependent_variable_output']
-        curve.setMinimumCurveOutput(data['minimum_dependent_variable_output'])
-      end
-      if data['maximum_dependent_variable_output']
-        curve.setMaximumCurveOutput(data['maximum_dependent_variable_output'])
-      end
-      curve
-    when 'BiCubic'
-      curve = OpenStudio::Model::CurveBicubic.new(model)
-      curve.setName(data['name'])
-      curve.setCoefficient1Constant(data['coeff_1'])
-      curve.setCoefficient2x(data['coeff_2'])
-      curve.setCoefficient3xPOW2(data['coeff_3'])
-      curve.setCoefficient4y(data['coeff_4'])
-      curve.setCoefficient5yPOW2(data['coeff_5'])
-      curve.setCoefficient6xTIMESY(data['coeff_6'])
-      curve.setCoefficient7xPOW3(data['coeff_7'])
-      curve.setCoefficient8yPOW3(data['coeff_8'])
-      curve.setCoefficient9xPOW2TIMESY(data['coeff_9'])
-      curve.setCoefficient10xTIMESYPOW2(data['coeff_10'])
-      curve.setMinimumValueofx(data['minimum_independent_variable_1']) if data['minimum_independent_variable_1']
-      curve.setMaximumValueofx(data['maximum_independent_variable_1']) if data['maximum_independent_variable_1']
-      curve.setMinimumValueofy(data['minimum_independent_variable_2']) if data['minimum_independent_variable_2']
-      curve.setMaximumValueofy(data['maximum_independent_variable_2']) if data['maximum_independent_variable_2']
-      if data['minimum_dependent_variable_output']
-        curve.setMinimumCurveOutput(data['minimum_dependent_variable_output'])
-      end
-      if data['maximum_dependent_variable_output']
-        curve.setMaximumCurveOutput(data['maximum_dependent_variable_output'])
-      end
-      curve
-    when 'BiQuadratic'
-      curve = OpenStudio::Model::CurveBiquadratic.new(model)
-      curve.setName(data['name'])
-      curve.setCoefficient1Constant(data['coeff_1'])
-      curve.setCoefficient2x(data['coeff_2'])
-      curve.setCoefficient3xPOW2(data['coeff_3'])
-      curve.setCoefficient4y(data['coeff_4'])
-      curve.setCoefficient5yPOW2(data['coeff_5'])
-      curve.setCoefficient6xTIMESY(data['coeff_6'])
-      curve.setMinimumValueofx(data['minimum_independent_variable_1']) if data['minimum_independent_variable_1']
-      curve.setMaximumValueofx(data['maximum_independent_variable_1']) if data['maximum_independent_variable_1']
-      curve.setMinimumValueofy(data['minimum_independent_variable_2']) if data['minimum_independent_variable_2']
-      curve.setMaximumValueofy(data['maximum_independent_variable_2']) if data['maximum_independent_variable_2']
-      if data['minimum_dependent_variable_output']
-        curve.setMinimumCurveOutput(data['minimum_dependent_variable_output'])
-      end
-      if data['maximum_dependent_variable_output']
-        curve.setMaximumCurveOutput(data['maximum_dependent_variable_output'])
-      end
-      curve
-    when 'BiLinear'
-      curve = OpenStudio::Model::CurveBiquadratic.new(model)
-      curve.setName(data['name'])
-      curve.setCoefficient1Constant(data['coeff_1'])
-      curve.setCoefficient2x(data['coeff_2'])
-      curve.setCoefficient4y(data['coeff_3'])
-      curve.setMinimumValueofx(data['minimum_independent_variable_1']) if data['minimum_independent_variable_1']
-      curve.setMaximumValueofx(data['maximum_independent_variable_1']) if data['maximum_independent_variable_1']
-      curve.setMinimumValueofy(data['minimum_independent_variable_2']) if data['minimum_independent_variable_2']
-      curve.setMaximumValueofy(data['maximum_independent_variable_2']) if data['maximum_independent_variable_2']
-      if data['minimum_dependent_variable_output']
-        curve.setMinimumCurveOutput(data['minimum_dependent_variable_output'])
-      end
-      if data['maximum_dependent_variable_output']
-        curve.setMaximumCurveOutput(data['maximum_dependent_variable_output'])
-      end
-      curve
-    when 'QuadLinear'
-      curve = OpenStudio::Model::CurveQuadLinear.new(model)
-      curve.setName(data['name'])
-      curve.setCoefficient1Constant(data['coeff_1'])
-      curve.setCoefficient2w(data['coeff_2'])
-      curve.setCoefficient3x(data['coeff_3'])
-      curve.setCoefficient4y(data['coeff_4'])
-      curve.setCoefficient5z(data['coeff_5'])
-      curve.setMinimumValueofw(data['minimum_independent_variable_w'])
-      curve.setMaximumValueofw(data['maximum_independent_variable_w'])
-      curve.setMinimumValueofx(data['minimum_independent_variable_x'])
-      curve.setMaximumValueofx(data['maximum_independent_variable_x'])
-      curve.setMinimumValueofy(data['minimum_independent_variable_y'])
-      curve.setMaximumValueofy(data['maximum_independent_variable_y'])
-      curve.setMinimumValueofz(data['minimum_independent_variable_z'])
-      curve.setMaximumValueofz(data['maximum_independent_variable_z'])
-      curve.setMinimumCurveOutput(data['minimum_dependent_variable_output'])
-      curve.setMaximumCurveOutput(data['maximum_dependent_variable_output'])
-      curve
-    when 'TableLookup', 'LookupTable', 'TableMultiVariableLookup', 'MultiVariableLookupTable'
-      num_ind_var = data['number_independent_variables'].to_i
-      if model.version < OpenStudio::VersionString.new('3.7.0')
-        # Use TableMultiVariableLookup object
-        table = OpenStudio::Model::TableMultiVariableLookup.new(model, num_ind_var)
-        table.setInterpolationMethod(data['interpolation_method'])
-        table.setNumberofInterpolationPoints(data['number_of_interpolation_points'])
-        table.setCurveType(data['curve_type'])
-        table.setTableDataFormat('SingleLineIndependentVariableWithMatrix')
-        table.setNormalizationReference(data['normalization_reference'].to_f)
+    curves = [COOLING_EIR_FPLR]
+    # TODO: the measure used to read the number of compressors of the component too, which is 1, but never applied it. The units have 3
+    # TODO: the part-load fraction curves have 1 as the lowest and the highest x, so they always give 1 and cycling costs nothing
+    keys = {
+      min_oa_temp_cooling_c: unit.minimumOutdoorTemperatureinCoolingMode,
+      max_oa_temp_cooling_c: unit.maximumOutdoorTemperatureinCoolingMode,
+      max_oa_temp_heating_c: unit.maximumOutdoorTemperatureinHeatingMode,
+      min_oa_temp_hr_c: unit.minimumOutdoorTemperatureinHeatRecoveryMode,
+      max_oa_temp_hr_c: unit.maximumOutdoorTemperatureinHeatRecoveryMode,
+      min_plr: unit.minimumHeatPumpPartLoadRatio,
+      heating_curve_oa_temp_type: unit.heatingPerformanceCurveOutdoorTemperatureType,
+      heat_recovery_transition: {
+        cooling_cap_fraction: unit.initialHeatRecoveryCoolingCapacityFraction,
+        cooling_cap_time_constant_hr: unit.heatRecoveryCoolingCapacityTimeConstant,
+        cooling_energy_fraction: unit.initialHeatRecoveryCoolingEnergyFraction,
+        cooling_energy_time_constant_hr: unit.heatRecoveryCoolingEnergyTimeConstant,
+        heating_cap_fraction: unit.initialHeatRecoveryHeatingCapacityFraction,
+        heating_cap_time_constant_hr: unit.heatRecoveryHeatingCapacityTimeConstant,
+        heating_energy_fraction: unit.initialHeatRecoveryHeatingEnergyFraction,
+        heating_energy_time_constant_hr: unit.heatRecoveryHeatingEnergyTimeConstant
+      },
+      cooling_eir_fplr: COOLING_EIR_FPLR[:name]
+    }
+    DAIKIN_COMPONENT_CURVES.each do |key, (curve, name)|
+      curves << curve_spec(unit.public_send(curve).get, name)
+      keys[key] = name
+    end
 
-        # set table limits
-        table.setMinimumValueofX1(data['minimum_independent_variable_1'].to_f)
-        table.setMaximumValueofX1(data['maximum_independent_variable_1'].to_f)
-        table.setInputUnitTypeforX1(data['input_unit_type_x1'])
-        if num_ind_var == 2
-          table.setMinimumValueofX2(data['minimum_independent_variable_2'].to_f)
-          table.setMaximumValueofX2(data['maximum_independent_variable_2'].to_f)
-          table.setInputUnitTypeforX2(data['input_unit_type_x2'])
-        end
+    # load tables
+    standards_data_curve = JSON.parse(File.read("#{File.dirname(__FILE__)}/resources/performance_maps_Daikin_RELQ_100CR_120MBH.json"))
+    DAIKIN_TEMPERATURE_CURVES.each do |key, name|
+      curves << table_spec(std.model_find_object(standards_data_curve['tables']['curves'], 'name' => name))
+      keys[key] = name
+    end
+    [curves, keys]
+  end
 
-        # add data points
-        data_points = data.each.select { |key, _value| key.include? 'data_point' }
-        data_points.each do |_key, value|
-          if num_ind_var == 1
-            table.addPoint(value.split(',')[0].to_f, value.split(',')[1].to_f)
-          elsif num_ind_var == 2
-            table.addPoint(value.split(',')[0].to_f, value.split(',')[1].to_f, value.split(',')[2].to_f)
-          end
-        end
-      else
-        # Use TableLookup Object
-        table = OpenStudio::Model::TableLookup.new(model)
-        table.setNormalizationDivisor(data['normalization_reference'].to_f)
-
-        # sorting data in ascending order
-        data_points = data.each.select { |key, _value| key.include? 'data_point' }
-        data_points = data_points.sort_by { |item| item[1].split(',').map(&:to_f) }
-        data_points.each do |_key, value|
-          var_dep = value.split(',')[2].to_f
-          table.addOutputValue(var_dep)
-        end
-        num_ind_var.times do |i|
-          table_indvar = OpenStudio::Model::TableIndependentVariable.new(model)
-          table_indvar.setName(data['name'] + "_ind_#{i + 1}")
-          table_indvar.setInterpolationMethod(data['interpolation_method'])
-
-          # set table limits
-          table_indvar.setMinimumValue(data["minimum_independent_variable_#{i + 1}"].to_f)
-          table_indvar.setMaximumValue(data["maximum_independent_variable_#{i + 1}"].to_f)
-          table_indvar.setUnitType(data["input_unit_type_x#{i + 1}"].to_s)
-
-          # add data points
-          var_ind_unique = data_points.map { |_key, value| value.split(',')[i].to_f }.uniq
-          var_ind_unique.each { |var_ind| table_indvar.addValue(var_ind) }
-          table.addIndependentVariable(table_indvar)
-        end
-      end
-      table.setName(data['name'])
-      table.setOutputUnitType(data['output_unit_type'])
-      table
+  # the spec of a cubic or biquadratic curve object, with the limits it has
+  def curve_spec(curve, name)
+    if curve.to_CurveCubic.is_initialized
+      curve = curve.to_CurveCubic.get
+      spec = { type: 'Cubic', coefficients: [curve.coefficient1Constant, curve.coefficient2x, curve.coefficient3xPOW2, curve.coefficient4xPOW3] }
     else
-      # OpenStudio.logFree(OpenStudio::Error, 'openstudio.Model.Model', "#{curve_name}' has an invalid form: #{data['form']}', cannot create this curve.")
-      nil
+      curve = curve.to_CurveBiquadratic.get
+      spec = { type: 'Biquadratic',
+               coefficients: [curve.coefficient1Constant, curve.coefficient2x, curve.coefficient3xPOW2, curve.coefficient4y, curve.coefficient5yPOW2, curve.coefficient6xTIMESY],
+               min_y: curve.minimumValueofy, max_y: curve.maximumValueofy }
+    end
+    spec.merge!(name: name, min_x: curve.minimumValueofx, max_x: curve.maximumValueofx)
+    spec[:min_out] = curve.minimumCurveOutput.get if curve.minimumCurveOutput.is_initialized
+    spec[:max_out] = curve.maximumCurveOutput.get if curve.maximumCurveOutput.is_initialized
+    spec
+  end
+
+  # the spec of a lookup table of the performance json; each data point is a string of its independent variables and then its output
+  def table_spec(data)
+    num_ind_var = data['number_independent_variables'].to_i
+    # data points are sorted in ascending order of the independent variables
+    points = data.select { |key, _value| key.include?('data_point') }.values.map { |value| value.split(',').map(&:to_f) }.sort
+    variables = (0...num_ind_var).map do |i|
+      { values: points.map { |point| point[i] }.uniq,
+        min: data["minimum_independent_variable_#{i + 1}"].to_f,
+        max: data["maximum_independent_variable_#{i + 1}"].to_f,
+        unit_type: data["input_unit_type_x#{i + 1}"].to_s }
+    end
+    { name: data['name'], type: 'TableLookup', independent_variables: variables, output_values: points.map { |point| point[num_ind_var] },
+      output_unit_type: data['output_unit_type'] }
+  end
+
+  # a name no object of a list of names has, numbered like OpenStudio does
+  def unused_name(name, taken)
+    return name unless taken.include?(name)
+
+    number = 1
+    number += 1 while taken.include?("#{name} #{number}")
+    "#{name} #{number}"
+  end
+
+  # HVAC creator spec that takes away the systems of the zones to be upgraded
+  # @param air_loops [Array<OpenStudio::Model::AirLoopHVAC>] air loops to remove
+  # @param thermal_zones [Array<OpenStudio::Model::ThermalZone>] zones to remove the equipment of, but for exhaust fans
+  # @param plant_loops [Array<OpenStudio::Model::PlantLoop>] plant loops to remove if nothing uses them any more
+  # @return [Hash] the spec
+  def removal_spec(air_loops, thermal_zones, plant_loops)
+    operations = [
+      { operation: 'remove', select: { what: 'air_loop', name: air_loops.map { |air_loop| air_loop.name.to_s } } },
+      { operation: 'remove', optional: true,
+        select: { what: 'component', role: ['zone_equipment', 'air_terminal'], of: { what: 'zone', name: thermal_zones.map { |zone| zone.name.to_s } } } }
+    ]
+    unless plant_loops.empty?
+      operations << { operation: 'remove', only_unused: true, select: { what: 'plant_loop', name: plant_loops.map { |plant_loop| plant_loop.name.to_s } } }
+    end
+    { retrofit_info: operations }
+  end
+
+  # HVAC creator spec of the VRF system: an outdoor unit with heat recovery for each floor and an indoor unit in each zone
+  # @param thermal_zones_per_floor [Hash] thermal zones by the z-coordinate of their floor
+  # @param doas_zones [Array<OpenStudio::Model::ThermalZone>] zones the DOAS serves
+  # @param performance [Array] what outdoor_unit_performance returns
+  # @return [Hash] the spec
+  def vrf_spec(model, thermal_zones_per_floor, doas_zones, performance)
+    curves, performance_keys = performance
+    spec = { curves: curves, vrf_info: [], zone_info: [] }
+    unit_names = model.getAirConditionerVariableRefrigerantFlows.map { |unit| unit.name.to_s }
+    thermal_zones_per_floor.each_value do |thermal_zones|
+      # the second floor of a zone over two floors, which is an error
+      next if thermal_zones.empty?
+
+      unit_name = unused_name("#{thermal_zones.size} Zone VRF System", unit_names)
+      unit_names << unit_name
+      max_equiv_distance, max_net_vert_distance = get_max_vrf_pipe_lengths(model, thermal_zones)
+      # TODO: the two arguments about defrost have no effect: the units keep the defrost of the library's default unit, which is with
+      # the reverse cycle and on demand
+      # TODO: the vertical height is that of the zones above the outdoor unit, which is negative for a unit on the roof. EnergyPlus
+      # takes it as the height between the highest and the lowest indoor unit
+      spec[:vrf_info] << {
+        name: unit_name,
+        master_zone_name: thermal_zones[0].name.to_s,
+        priority_control_type: 'LoadPriority',
+        heat_recovery: true,
+        min_oa_temp_heating_c: -30.0,
+        equivalent_pipe_length_m: max_equiv_distance,
+        vertical_pipe_height_m: max_net_vert_distance,
+        **performance_keys
+      }
+      thermal_zones.each { |zone| spec[:zone_info] << vrf_zone_spec(zone.name.to_s, unit_name, doas_zones.include?(zone)) }
+    end
+    spec
+  end
+
+  # HVAC creator spec of the indoor unit of a zone
+  # @param on_doas [Boolean] whether the DOAS serves the zone
+  # @return [Hash] a zone_info entry
+  def vrf_zone_spec(zone_name, unit_name, on_doas)
+    terminal = {
+      obj_type: 'ZoneHVACTerminalUnitVariableRefrigerantFlow',
+      name: "#{zone_name} VRF Terminal Unit",
+      cu_name: unit_name,
+      availability_sch_name: 'AlwaysOn',
+      op_mode_sch_name: 'AlwaysOff',
+      no_ventilation: true,
+      fan: { name: "#{zone_name} VRF Unit Cycling Fan", pressure_rise_pa: 300.0, motor_eff: 0.8, fan_total_eff: 0.6 }
+    }
+    # TODO: the indoor units of zones without outdoor air, which the DOAS does not serve, get no electric backup coil
+    if on_doas
+      terminal[:supplemental_heating_coil] = { obj_type: 'CoilHeatingElectric', name: "#{terminal[:name]} Supplemental Electric Htg Coil" }
+      # the VRF terminal has cooling and heating sequence 1, ahead of the DOAS terminal. Putting the DOAS terminal
+      # first (EnergyPlus I/O guidance) cut unmet heating in the 2026 R1 10k_4 test but raised unmet cooling by
+      # about 230 h in most VRF buildings, so the original order stays
+      terminal[:equipment_list_position] = { cool_priority: 1, heat_priority: 1 }
+    end
+    # supply air at 55F for cooling and 104F for heating
+    { zone_name: zone_name, zone_equipment: [terminal], zone_sizing: { clg_dsgn_sup_air_temp_f: 55.0, htg_dsgn_sup_air_temp_f: 104.0 } }
+  end
+
+  # HVAC creator spec of the DOAS, with energy recovery, two-speed DX cooling and electric resistance heating
+  # Real energy recovery units stop the wheel and open bypass dampers when recovery would not help (90.1 section 6.5.6.1),
+  # which removes the wheel's added fan pressure; EnergyPlus charges Nominal Electric Power whenever the HX is available.
+  # An EMS program keeps the HX available only when it would warm or cool the outdoor air toward its outlet setpoint.
+  # @param name [String] name of the air loop
+  # @param thermal_zones [Array<OpenStudio::Model::ThermalZone>] zones to serve, which all need outdoor air
+  # @param availability_schedule [OpenStudio::Model::Schedule] when the DOAS runs
+  # @param climate_zone_classification [String] ASHRAE climate zone, such as '5A'
+  # @return [Hash] the spec
+  def doas_spec(model, name, thermal_zones, availability_schedule, climate_zone_classification)
+    # DOAS temperature supply settings - colder cooling discharge air for humid climates
+    doas_dat_clg_c, doas_dat_htg_c, doas_type =
+      if ['1A', '2A', '3A', '4A', '5A', '6A', '7', '7A', '8', '8A'].include?(climate_zone_classification)
+        [12.7778, 19.4444, 'ERV']
+      else
+        [15.5556, 19.4444, 'HRV']
+      end
+
+    # get design outdoor air flow rate
+    # this is used to estimate wheel "fan" power
+    # design OA via the standards helper: it honours the Maximum method (Title 24 zones) and divides air changes
+    # per hour by 3600; the old hand sum always added per-area and per-person and divided air changes by 60
+    oa_flow_m3_per_s = thermal_zones.sum { |z| OpenstudioStandards::ThermalZone.thermal_zone_get_outdoor_airflow_rate(z) * z.multiplier }
+    # TODO: energy recovery without latent recovery is called ERV too
+    hx_name = "#{name} ERV"
+    bypass_schedule_name = "#{hx_name} Bypass Control"
+    fan = { obj_type: 'FanConstantVolume', preset: 'Constant_DOAS_Fan', enduse_subcat: 'DOAS Fans', schedule_name: 'AlwaysOn' }
+
+    {
+      schedules: [{ name: bypass_schedule_name, value: 1.0, constant_object: true }],
+      air_system_info: [{
+        name: name,
+        design_info: {
+          des_cool_sat_c: doas_dat_clg_c, des_heat_sat_c: doas_dat_htg_c, load_type: 'VentilationRequirement', sizing_option: 'Coincident',
+          all_oa_in_cooling: true, all_oa_in_heating: true, des_heat_flow_ratio: 1.0,
+          des_return_airflow_frac: 0.9 # 90% return air fraction to account for losses
+        },
+        availability: { schedule_name: availability_schedule.name.to_s, night_cycle: { control_type: 'CycleOnAnyZoneFansOnly' } },
+        oa_control: {
+          controller_name: "#{name} Outdoor Air Controller",
+          ventilation: { min_limit_type: 'FixedMinimum', min_oa_frac_sch_name: 'AlwaysOn', controller_mv_name: "#{name} Mechanical Ventilation Controller", sys_oa_method: 'ZoneSum' },
+          economizer: { type: 'NoEconomizer', reset_min_db: true, reset_max_db: true, reset_max_enthalpy: true, reset_max_oa_frac_sch: true,
+                        heat_recovery_bypass_ctrl_type: 'BypassWhenWithinEconomizerLimits' }
+        },
+        # setpoint manager OA pretreat, on the outlet of the wheel, to control it
+        oa_components: [heat_exchanger_spec(hx_name, doas_type, oa_flow_m3_per_s).merge(schedule_name: bypass_schedule_name),
+                        { spm_type: 'OAPretreat', min_setpt_c: -99.0, max_setpt_c: 99.0, min_setpt_hr_kgpkg: 0.00001, max_setpt_hr_kgpkg: 1.0 }],
+        # 1.5 in. of water for the exhaust, which is 1 in. less than for the supply
+        supply_inlet_components: [fan.merge(name: 'DOAS Exhaust Fan', pressure_rise_inh2o: 1.5)],
+        supply_components: [
+          { obj_type: 'CoilCoolingDXTwoSpeed', name: "#{name} 2spd DX Clg Coil", preset: 'OS default' },
+          { obj_type: 'CoilHeatingElectric', name: "#{name} Backup Htg Coil" },
+          fan.merge(name: 'DOAS Supply Fan')
+        ],
+        controls: [{ spm_type: 'OutdoorAirReset', name: "#{name} Outdoor Air Reset Manager",
+                     oat_low_c: 15.5556, setpoint_at_oat_low_c: doas_dat_htg_c, oat_high_c: 21.1111, setpoint_at_oat_high_c: doas_dat_clg_c }]
+      }],
+      zone_info: thermal_zones.map do |zone|
+        {
+          zone_name: zone.name.to_s,
+          air_loop_name: name,
+          air_terminal_info: {
+            air_terminal_type: 'AirTerminalSingleDuctConstantVolumeNoReheat',
+            name: "#{zone.name} Air Terminal",
+            equipment_list_position: { cool_priority: 2, heat_priority: 2, sequential_cool_fraction: 0.0, sequential_heat_fraction: 0.0 }
+          },
+          zone_sizing: { account_for_doas: true, doas_control_strategy: 'NeutralSupplyAir', doas_low_setpoint_c: doas_dat_clg_c,
+                         doas_high_setpoint_c: doas_dat_htg_c, htg_max_airflow_fraction: 1.0 }
+        }
+      end,
+      ems_info: [bypass_control_spec("erv_bypass_#{model.getEnergyManagementSystemPrograms.size + 1}", name, hx_name, bypass_schedule_name)]
+    }
+  end
+
+  # effectiveness at 100% air flow that the standards give an energy recovery wheel
+  STANDARDS_WHEEL_EFFECTIVENESS = { sens_eff_heat: 0.7, lat_eff_heat: 0.6, sens_eff_cool: 0.75, lat_eff_cool: 0.6 }.freeze
+
+  # HVAC creator spec of an energy recovery wheel
+  # @param doas_type [String] 'ERV' for sensible and latent recovery, 'HRV' for sensible recovery alone
+  # @param oa_flow_m3_per_s [Double] design outdoor air flow rate
+  # @return [Hash] the spec
+  def heat_exchanger_spec(name, doas_type, oa_flow_m3_per_s)
+    # effectiveness at 100% and 75% of the nominal air flow; assumed 90% airflow returned to unit
+    effectiveness =
+      case doas_type
+      when 'ERV'
+        { sens_eff_heat_100: 0.75, sens_eff_heat_75: 0.78, lat_eff_heat_100: 0.61, lat_eff_heat_75: 0.68,
+          sens_eff_cool_100: 0.75, sens_eff_cool_75: 0.78, lat_eff_cool_100: 0.55, lat_eff_cool_75: 0.60 }
+      when 'HRV'
+        { sens_eff_heat_100: 0.84, sens_eff_heat_75: 0.86, lat_eff_heat_100: 0.0, lat_eff_heat_75: 0.0,
+          sens_eff_cool_100: 0.83, sens_eff_cool_75: 0.84, lat_eff_cool_100: 0.0, lat_eff_cool_75: 0.0 }
+      end
+    # the effectiveness at other air flows is a table of what it is over that at 100% air flow
+    # TODO: the wheel should have the values above at 75% air flow. They are divided by the effectiveness of the standards at 100% air
+    # flow instead of that above, as this measure has always had it, so the HRV recovers more than all sensible heat there in heating
+    STANDARDS_WHEEL_EFFECTIVENESS.each do |type, default|
+      kind = { sens_eff_heat: 'SensHeat', lat_eff_heat: 'LatHeat', sens_eff_cool: 'SensCool', lat_eff_cool: 'LatCool' }[type]
+      effectiveness[:"#{type}_ff"] = {
+        type: 'TableLookup',
+        name: "#{name}_#{kind}Eff",
+        independent_variables: [{ values: [0.75, 1.0], min: 0.0, max: 10.0, unit_type: 'Dimensionless', interpolation: 'Linear', extrapolation: 'Linear' }],
+        output_values: [effectiveness.delete(:"#{type}_75"), default],
+        normalization_divisor: default,
+        min_out: 0.0, max_out: 10.0,
+        output_unit_type: 'Dimensionless'
+      }
+    end
+
+    # the wheel power models the static pressure that the wheel adds, so that bypassing the wheel takes it away
+    # fan efficiency ranges from 40-60% (Energy Modeling Guide for Very High Efficiency DOAS Final Report)
+    default_fan_efficiency = 0.55
+    power = (oa_flow_m3_per_s * 174.188 / default_fan_efficiency) + (oa_flow_m3_per_s * 0.9 * 124.42 / default_fan_efficiency)
+    {
+      obj_type: 'HeatExchangerAirToAirSensibleAndLatent',
+      name: name,
+      hx_type: 'Rotary', # rotary is used for fan power modulation when bypass is active. Only affects supply temp control with bypass.
+      sa_temp_ctrl: true,
+      economizer_lockout: true,
+      frost_control_type: 'MinimumExhaustTemperature',
+      threshold_temp_c: 1.66667, # 35F, from E+ recommendation
+      initial_defrost_time_fraction: 0.167,
+      defrost_time_increase_rate: 1.44,
+      nom_elec_power_w: power,
+      **effectiveness
+    }
+  end
+
+  # HVAC creator spec of the EMS program that stops the wheel of an air loop
+  # @param deadband_c [Double] temperature margin before the wheel runs, deg C
+  def bypass_control_spec(tag, air_loop_name, hx_name, schedule_name, deadband_c = 0.5)
+    {
+      sensors: [
+        { name: "#{tag}_toa", variable: 'System Node Temperature', key_node: { air_loop_name: air_loop_name, node: 'outdoor_air' } },
+        { name: "#{tag}_tra", variable: 'System Node Temperature', key_node: { air_loop_name: air_loop_name, node: 'return_air' } },
+        { name: "#{tag}_tsp", variable: 'System Node Setpoint Temperature', key_node: { component_name: hx_name } }
+      ],
+      actuators: [{ name: "#{tag}_avail", component_name: schedule_name, component_type: 'Schedule:Constant', control_type: 'Schedule Value' }],
+      # heating: outdoor air below both the return air and the HX outlet setpoint; cooling: above both
+      programs: [{ name: "#{tag}_program", body: <<~ERL }],
+        IF (#{tag}_toa < (#{tag}_tra - #{deadband_c})) && (#{tag}_toa < (#{tag}_tsp - #{deadband_c}))
+          SET #{tag}_avail = 1
+        ELSEIF (#{tag}_toa > (#{tag}_tra + #{deadband_c})) && (#{tag}_toa > (#{tag}_tsp + #{deadband_c}))
+          SET #{tag}_avail = 1
+        ELSE
+          SET #{tag}_avail = 0
+        ENDIF
+      ERL
+      calling_managers: [{ name: 'ERV Bypass Control', calling_point: 'AfterPredictorAfterHVACManagers', program_names: ["#{tag}_program"] }]
+    }
+  end
+
+  # HVAC creator spec of a single zone rooftop unit for each of the zones that keep a system of their own: what the library adds
+  # as a PSZ-AC system
+  # @return [Hash] the spec
+  def single_zone_unit_spec(model, thermal_zones, htg_type)
+    OpenstudioStandards::HVAC.capture_hvac_spec(model, zone_groups: false) do |copy|
+      zones = thermal_zones.map { |zone| copy.getThermalZone(zone.handle).get }
+      OpenstudioStandards::HVAC.model_add_hvac_system(copy, 'PSZ-AC', nil, htg_type, 'Electricity', zones)
     end
   end
 
@@ -447,399 +584,6 @@ class HvacVrfHrDoas < OpenStudio::Measure::ModelMeasure
 
   # --------------------------------------- #
   # supporting method
-  # extracting VRF object specifications from existing (fully populated) object
-  # this is used to copy specs from (manufacturer provided) osc files
-  # --------------------------------------- #
-  def extract_curves_from_dummy_acvrf_object(model, name)
-    # initialize performance map
-    map_performance_data = {}
-
-    # puts("*** extracting existing curves from dummy AirConditioner:VariableRefrigerantFlow object: #{name}")
-
-    # getting dummy vrf object to extract curves
-    model.getAirConditionerVariableRefrigerantFlows.each do |acvrf|
-      acvrf_name = acvrf.name.to_s
-      next unless acvrf_name == name
-
-      # puts("*** found object: #{acvrf_name}")
-
-      # cooling performance maps
-      # puts("*** extracting performance maps for cooling")
-      map_performance_data['curve_ccapft_boundary'] = if acvrf.coolingCapacityRatioBoundaryCurve.is_initialized
-                                                        acvrf.coolingCapacityRatioBoundaryCurve.get
-                                                      end
-      if acvrf.coolingCapacityRatioModifierFunctionofLowTemperatureCurve.is_initialized
-        map_performance_data['curve_low_ccapft'] = acvrf.coolingCapacityRatioModifierFunctionofLowTemperatureCurve.get
-      else
-        map_performance_data['curve_low_ccapft'] = nil
-      end
-      if acvrf.coolingCapacityRatioModifierFunctionofHighTemperatureCurve.is_initialized
-        map_performance_data['curve_high_ccapft'] =
-          acvrf.coolingCapacityRatioModifierFunctionofHighTemperatureCurve.get
-      else
-        map_performance_data['curve_high_ccapft'] = nil
-      end
-      map_performance_data['curve_ceirft_boundary'] = if acvrf.coolingEnergyInputRatioBoundaryCurve.is_initialized
-                                                        acvrf.coolingEnergyInputRatioBoundaryCurve.get
-                                                      end
-      if acvrf.coolingEnergyInputRatioModifierFunctionofLowTemperatureCurve.is_initialized
-        map_performance_data['curve_low_ceirft'] =
-          acvrf.coolingEnergyInputRatioModifierFunctionofLowTemperatureCurve.get
-      else
-        map_performance_data['curve_low_ceirft'] = nil
-      end
-      if acvrf.coolingEnergyInputRatioModifierFunctionofHighTemperatureCurve.is_initialized
-        map_performance_data['curve_high_ceirft'] =
-          acvrf.coolingEnergyInputRatioModifierFunctionofHighTemperatureCurve.get
-      else
-        map_performance_data['curve_high_ceirft'] = nil
-      end
-      if acvrf.coolingEnergyInputRatioModifierFunctionofLowPartLoadRatioCurve.is_initialized
-        map_performance_data['curve_low_ceirfplr'] =
-          acvrf.coolingEnergyInputRatioModifierFunctionofLowPartLoadRatioCurve.get
-      else
-        map_performance_data['curve_low_ceirfplr'] = nil
-      end
-      if acvrf.coolingEnergyInputRatioModifierFunctionofHighPartLoadRatioCurve.is_initialized
-        map_performance_data['curve_high_ceirfplr'] =
-          acvrf.coolingEnergyInputRatioModifierFunctionofHighPartLoadRatioCurve.get
-      else
-        map_performance_data['curve_high_ceirfplr'] = nil
-      end
-      map_performance_data['curve_ccr'] = if acvrf.coolingCombinationRatioCorrectionFactorCurve.is_initialized
-                                            acvrf.coolingCombinationRatioCorrectionFactorCurve.get
-                                          end
-      map_performance_data['curve_onoff_cplffplr'] = if acvrf.coolingPartLoadFractionCorrelationCurve.is_initialized
-                                                       acvrf.coolingPartLoadFractionCorrelationCurve.get
-                                                     end
-
-      # heating performance maps
-      # puts("*** extracting performance maps for heating")
-      map_performance_data['curve_hcapft_boundary'] = if acvrf.heatingCapacityRatioBoundaryCurve.is_initialized
-                                                        acvrf.heatingCapacityRatioBoundaryCurve.get
-                                                      end
-      if acvrf.heatingCapacityRatioModifierFunctionofLowTemperatureCurve.is_initialized
-        map_performance_data['curve_low_hcapft'] = acvrf.heatingCapacityRatioModifierFunctionofLowTemperatureCurve.get
-      else
-        map_performance_data['curve_low_hcapft'] = nil
-      end
-      if acvrf.heatingCapacityRatioModifierFunctionofHighTemperatureCurve.is_initialized
-        map_performance_data['curve_high_hcapft'] =
-          acvrf.heatingCapacityRatioModifierFunctionofHighTemperatureCurve.get
-      else
-        map_performance_data['curve_high_hcapft'] = nil
-      end
-      map_performance_data['curve_heirft_boundary'] = if acvrf.heatingEnergyInputRatioBoundaryCurve.is_initialized
-                                                        acvrf.heatingEnergyInputRatioBoundaryCurve.get
-                                                      end
-      if acvrf.heatingEnergyInputRatioModifierFunctionofLowTemperatureCurve.is_initialized
-        map_performance_data['curve_low_heirft'] =
-          acvrf.heatingEnergyInputRatioModifierFunctionofLowTemperatureCurve.get
-      else
-        map_performance_data['curve_low_heirft'] = nil
-      end
-      if acvrf.heatingEnergyInputRatioModifierFunctionofHighTemperatureCurve.is_initialized
-        map_performance_data['curve_high_heirft'] =
-          acvrf.heatingEnergyInputRatioModifierFunctionofHighTemperatureCurve.get
-      else
-        map_performance_data['curve_high_heirft'] = nil
-      end
-      if acvrf.heatingEnergyInputRatioModifierFunctionofLowPartLoadRatioCurve.is_initialized
-        map_performance_data['curve_low_heirfplr'] =
-          acvrf.heatingEnergyInputRatioModifierFunctionofLowPartLoadRatioCurve.get
-      else
-        map_performance_data['curve_low_heirfplr'] = nil
-      end
-      if acvrf.heatingEnergyInputRatioModifierFunctionofHighPartLoadRatioCurve.is_initialized
-        map_performance_data['curve_high_heirfplr'] =
-          acvrf.heatingEnergyInputRatioModifierFunctionofHighPartLoadRatioCurve.get
-      else
-        map_performance_data['curve_high_heirfplr'] = nil
-      end
-      map_performance_data['curve_hcr'] = if acvrf.heatingCombinationRatioCorrectionFactorCurve.is_initialized
-                                            acvrf.heatingCombinationRatioCorrectionFactorCurve.get
-                                          end
-      map_performance_data['curve_onoff_hplffplr'] = if acvrf.heatingPartLoadFractionCorrelationCurve.is_initialized
-                                                       acvrf.heatingPartLoadFractionCorrelationCurve.get
-                                                     end
-      if acvrf.defrostEnergyInputRatioModifierFunctionofTemperatureCurve.is_initialized
-        map_performance_data['curve_defrost_heirft'] =
-          acvrf.defrostEnergyInputRatioModifierFunctionofTemperatureCurve.get
-      else
-        map_performance_data['curve_defrost_heirft'] = nil
-      end
-
-      # other configurations to extract
-      # puts("*** extracting other configurations")
-      map_performance_data['heating_oa_temperature_type'] = acvrf.heatingPerformanceCurveOutdoorTemperatureType
-      map_performance_data['min_hp_plr'] = acvrf.minimumHeatPumpPartLoadRatio
-      map_performance_data['cooling_rated_cop'] = acvrf.grossRatedCoolingCOP
-      map_performance_data['heating_rated_cop'] = acvrf.ratedHeatingCOP
-      map_performance_data['num_compressors'] = acvrf.numberofCompressors
-      map_performance_data['min_oa_temp_cooling'] = acvrf.minimumOutdoorTemperatureinCoolingMode
-      map_performance_data['max_oa_temp_cooling'] = acvrf.maximumOutdoorTemperatureinCoolingMode
-      map_performance_data['max_oa_temp_heating'] = acvrf.maximumOutdoorTemperatureinHeatingMode
-      map_performance_data['min_oa_temp_heatrecovery'] = acvrf.minimumOutdoorTemperatureinHeatRecoveryMode
-      map_performance_data['max_oa_temp_heatrecovery'] = acvrf.maximumOutdoorTemperatureinHeatRecoveryMode
-      map_performance_data['initial_heatrecovery_cap_frac_cooling'] = acvrf.initialHeatRecoveryCoolingCapacityFraction
-      map_performance_data['initial_heatrecovery_en_frac_cooling'] = acvrf.initialHeatRecoveryCoolingEnergyFraction
-      map_performance_data['initial_heatrecovery_cap_frac_heating'] = acvrf.initialHeatRecoveryHeatingCapacityFraction
-      map_performance_data['initial_heatrecovery_en_frac_heating'] = acvrf.initialHeatRecoveryHeatingEnergyFraction
-      map_performance_data['initial_heatrecovery_cap_timeconstant_cooling'] =
-        acvrf.heatRecoveryCoolingCapacityTimeConstant
-      map_performance_data['initial_heatrecovery_en_timeconstant_cooling'] = acvrf.heatRecoveryCoolingEnergyTimeConstant
-      map_performance_data['initial_heatrecovery_cap_timeconstant_heating'] =
-        acvrf.heatRecoveryHeatingCapacityTimeConstant
-      map_performance_data['initial_heatrecovery_en_timeconstant_heating'] = acvrf.heatRecoveryHeatingEnergyTimeConstant
-      # map_performance_data["defrost_strategy"] = acvrf.defrostStrategy # unused for now
-      # map_performance_data["defrost_control"] = acvrf.defrostControl # unused for now
-    end
-    map_performance_data
-  end
-
-  # --------------------------------------- #
-  # supporting method
-  # applying VRF object specifications
-  # --------------------------------------- #
-  def apply_vrf_performance_data(
-    vrf_outdoor_unit,
-    map_performance_data,
-    _vrf_defrost_strategy,
-    _disable_defrost
-  )
-    # puts("*** applying performance map to AirConditioner:VariableRefrigerantFlow object: #{vrf_outdoor_unit.name.to_s}")
-
-    # cooling
-    if map_performance_data['curve_ccapft_boundary'].nil?
-      # puts("*** curve not applied because it is nill: curve_ccapft_boundary")
-      vrf_outdoor_unit.resetCoolingCapacityRatioBoundaryCurve
-    else
-      # puts("*** curve applied: curve_ccapft_boundary")
-      vrf_outdoor_unit.setCoolingCapacityRatioBoundaryCurve(map_performance_data['curve_ccapft_boundary'])
-    end
-    if map_performance_data['curve_low_ccapft'].nil?
-      # puts("*** curve not applied because it is nill: curve_low_ccapft")
-      vrf_outdoor_unit.resetCoolingCapacityRatioModifierFunctionofLowTemperatureCurve
-    else
-      # puts("*** curve applied: curve_low_ccapft")
-      vrf_outdoor_unit.setCoolingCapacityRatioModifierFunctionofLowTemperatureCurve(map_performance_data['curve_low_ccapft'])
-    end
-    if map_performance_data['curve_high_ccapft'].nil?
-      # puts("*** curve not applied because it is nill: curve_high_ccapft")
-      vrf_outdoor_unit.resetCoolingCapacityRatioModifierFunctionofHighTemperatureCurve
-    else
-      # puts("*** curve applied: curve_high_ccapft")
-      vrf_outdoor_unit.setCoolingCapacityRatioModifierFunctionofHighTemperatureCurve(map_performance_data['curve_high_ccapft'])
-    end
-    if map_performance_data['curve_ceirft_boundary'].nil?
-      # puts("*** curve not applied because it is nill: curve_ceirft_boundary")
-      vrf_outdoor_unit.resetCoolingEnergyInputRatioBoundaryCurve
-    else
-      # puts("*** curve applied: curve_ceirft_boundary")
-      vrf_outdoor_unit.setCoolingEnergyInputRatioBoundaryCurve(map_performance_data['curve_ceirft_boundary'])
-    end
-    if map_performance_data['curve_low_ceirft'].nil?
-      # puts("*** curve not applied because it is nill: curve_low_ceirft")
-      vrf_outdoor_unit.resetCoolingEnergyInputRatioModifierFunctionofLowTemperatureCurve
-    else
-      # puts("*** curve applied: curve_low_ceirft")
-      vrf_outdoor_unit.setCoolingEnergyInputRatioModifierFunctionofLowTemperatureCurve(map_performance_data['curve_low_ceirft'])
-    end
-    if map_performance_data['curve_high_ceirft'].nil?
-      # puts("*** curve not applied because it is nill: curve_high_ceirft")
-      vrf_outdoor_unit.resetCoolingEnergyInputRatioModifierFunctionofHighTemperatureCurve
-    else
-      # puts("*** curve applied: curve_high_ceirft")
-      vrf_outdoor_unit.setCoolingEnergyInputRatioModifierFunctionofHighTemperatureCurve(map_performance_data['curve_high_ceirft'])
-    end
-    if map_performance_data['curve_low_ceirfplr'].nil?
-      # puts("*** curve not applied because it is nill: curve_low_ceirfplr")
-      vrf_outdoor_unit.resetCoolingEnergyInputRatioModifierFunctionofLowPartLoadRatioCurve
-    else
-      # puts("*** curve applied: curve_low_ceirfplr")
-      vrf_outdoor_unit.setCoolingEnergyInputRatioModifierFunctionofLowPartLoadRatioCurve(map_performance_data['curve_low_ceirfplr'])
-    end
-    if map_performance_data['curve_high_ceirfplr'].nil?
-      # puts("*** curve not applied because it is nill: curve_high_ceirfplr")
-      vrf_outdoor_unit.resetCoolingEnergyInputRatioModifierFunctionofHighPartLoadRatioCurve
-    else
-      # puts("*** curve applied: curve_high_ceirfplr")
-      vrf_outdoor_unit.setCoolingEnergyInputRatioModifierFunctionofHighPartLoadRatioCurve(map_performance_data['curve_high_ceirfplr'])
-    end
-    if map_performance_data['curve_ccr'].nil?
-      # puts("*** curve not applied because it is nill: curve_ccr")
-      vrf_outdoor_unit.resetCoolingCombinationRatioCorrectionFactorCurve
-    else
-      # puts("*** curve applied: curve_ccr")
-      vrf_outdoor_unit.setCoolingCombinationRatioCorrectionFactorCurve(map_performance_data['curve_ccr'])
-    end
-    if map_performance_data['curve_onoff_cplffplr'].nil?
-      # puts("*** curve not applied because it is nill: curve_onoff_cplffplr")
-      vrf_outdoor_unit.resetCoolingPartLoadFractionCorrelationCurve
-    else
-      # puts("*** curve applied: curve_onoff_cplffplr")
-      vrf_outdoor_unit.setCoolingPartLoadFractionCorrelationCurve(map_performance_data['curve_onoff_cplffplr'])
-    end
-
-    # heating
-    if map_performance_data['curve_hcapft_boundary'].nil?
-      # puts("*** curve not applied because it is nill: curve_hcapft_boundary")
-      vrf_outdoor_unit.resetHeatingCapacityRatioBoundaryCurve
-    else
-      # puts("*** curve applied: curve_hcapft_boundary")
-      vrf_outdoor_unit.setHeatingCapacityRatioBoundaryCurve(map_performance_data['curve_hcapft_boundary'])
-    end
-    if map_performance_data['curve_low_hcapft'].nil?
-      # puts("*** curve not applied because it is nill: curve_low_hcapft")
-      vrf_outdoor_unit.resetHeatingCapacityRatioModifierFunctionofLowTemperatureCurve
-    else
-      # puts("*** curve applied: curve_low_hcapft")
-      vrf_outdoor_unit.setHeatingCapacityRatioModifierFunctionofLowTemperatureCurve(map_performance_data['curve_low_hcapft'])
-    end
-    if map_performance_data['curve_high_hcapft'].nil?
-      # puts("*** curve not applied because it is nill: curve_high_hcapft")
-      vrf_outdoor_unit.resetHeatingCapacityRatioModifierFunctionofHighTemperatureCurve
-    else
-      # puts("*** curve applied: curve_high_hcapft")
-      vrf_outdoor_unit.setHeatingCapacityRatioModifierFunctionofHighTemperatureCurve(map_performance_data['curve_high_hcapft'])
-    end
-    if map_performance_data['curve_heirft_boundary'].nil?
-      # puts("*** curve not applied because it is nill: curve_heirft_boundary")
-      vrf_outdoor_unit.resetHeatingEnergyInputRatioBoundaryCurve
-    else
-      # puts("*** curve applied: curve_heirft_boundary")
-      vrf_outdoor_unit.setHeatingEnergyInputRatioBoundaryCurve(map_performance_data['curve_heirft_boundary'])
-    end
-    if map_performance_data['curve_low_heirft'].nil?
-      # puts("*** curve not applied because it is nill: curve_low_heirft")
-      vrf_outdoor_unit.resetHeatingEnergyInputRatioModifierFunctionofLowTemperatureCurve
-    else
-      # puts("*** curve applied: curve_low_heirft")
-      vrf_outdoor_unit.setHeatingEnergyInputRatioModifierFunctionofLowTemperatureCurve(map_performance_data['curve_low_heirft'])
-    end
-    if map_performance_data['curve_high_heirft'].nil?
-      # puts("*** curve not applied because it is nill: curve_high_heirft")
-      vrf_outdoor_unit.resetHeatingEnergyInputRatioModifierFunctionofHighTemperatureCurve
-    else
-      # puts("*** curve applied: curve_high_heirft")
-      vrf_outdoor_unit.setHeatingEnergyInputRatioModifierFunctionofHighTemperatureCurve(map_performance_data['curve_high_heirft'])
-    end
-    if map_performance_data['curve_low_heirfplr'].nil?
-      # puts("*** curve not applied because it is nill: curve_low_heirfplr")
-      vrf_outdoor_unit.resetHeatingEnergyInputRatioModifierFunctionofLowPartLoadRatioCurve
-    else
-      # puts("*** curve applied: curve_low_heirfplr")
-      vrf_outdoor_unit.setHeatingEnergyInputRatioModifierFunctionofLowPartLoadRatioCurve(map_performance_data['curve_low_heirfplr'])
-    end
-    if map_performance_data['curve_high_heirfplr'].nil?
-      # puts("*** curve not applied because it is nill: curve_high_heirfplr")
-      vrf_outdoor_unit.resetHeatingEnergyInputRatioModifierFunctionofHighPartLoadRatioCurve
-    else
-      # puts("*** curve applied: curve_high_heirfplr")
-      vrf_outdoor_unit.setHeatingEnergyInputRatioModifierFunctionofHighPartLoadRatioCurve(map_performance_data['curve_high_heirfplr'])
-    end
-    if map_performance_data['curve_hcr'].nil?
-      # puts("*** curve not applied because it is nill: curve_hcr")
-      vrf_outdoor_unit.resetHeatingCombinationRatioCorrectionFactorCurve
-    else
-      # puts("*** curve applied: curve_hcr")
-      vrf_outdoor_unit.setHeatingCombinationRatioCorrectionFactorCurve(map_performance_data['curve_hcr'])
-    end
-    if map_performance_data['curve_onoff_hplffplr'].nil?
-      # puts("*** curve not applied because it is nill: curve_onoff_hplffplr")
-      vrf_outdoor_unit.resetHeatingPartLoadFractionCorrelationCurve
-    else
-      # puts("*** curve applied: curve_onoff_hplffplr")
-      vrf_outdoor_unit.setHeatingPartLoadFractionCorrelationCurve(map_performance_data['curve_onoff_hplffplr'])
-    end
-    if map_performance_data['curve_defrost_heirft'].nil?
-      # puts("*** curve not applied because it is nill: curve_defrost_heirft")
-      vrf_outdoor_unit.resetDefrostEnergyInputRatioModifierFunctionofTemperatureCurve
-    else
-      # puts("*** curve applied: curve_defrost_heirft")
-      vrf_outdoor_unit.setDefrostEnergyInputRatioModifierFunctionofTemperatureCurve(map_performance_data['curve_defrost_heirft'])
-    end
-
-    # other configurations
-    if map_performance_data['heating_oa_temperature_type'].nil?
-      # puts("*** configuration not applied because it is nill: heating_oa_temperature_type")
-    else
-      # puts("*** configuration applied: heating_oa_temperature_type")
-      vrf_outdoor_unit.setHeatingPerformanceCurveOutdoorTemperatureType(map_performance_data['heating_oa_temperature_type'])
-    end
-    if map_performance_data['min_hp_plr'].nil?
-      # puts("*** configuration not applied because it is nill: min_hp_plr")
-    else
-      # puts("*** configuration applied: min_hp_plr")
-      vrf_outdoor_unit.setMinimumHeatPumpPartLoadRatio(map_performance_data['min_hp_plr'])
-    end
-    if map_performance_data['heating_rated_cop'].nil?
-      # puts("*** configuration not applied because it is nill: heating_rated_cop")
-    else
-      # puts("*** configuration applied: heating_rated_cop")
-      vrf_outdoor_unit.setRatedHeatingCOP(map_performance_data['heating_rated_cop'])
-    end
-    if map_performance_data['cooling_rated_cop'].nil?
-      # puts("*** configuration not applied because it is nill: cooling_rated_cop")
-    else
-      # puts("*** configuration applied: cooling_rated_cop")
-      vrf_outdoor_unit.setGrossRatedCoolingCOP(map_performance_data['cooling_rated_cop'])
-    end
-    if map_performance_data['vrf_defrost_strategy'].nil?
-      # puts("*** configuration not applied because it is nill: vrf_defrost_strategy")
-    else
-      # puts("*** configuration applied: vrf_defrost_strategy")
-      vrf_outdoor_unit.setDefrostStrategy(map_performance_data['vrf_defrost_strategy'])
-    end
-    if map_performance_data['disable_defrost'] == true
-      # puts("*** configuration applied: disabling defrost")
-      vrf_outdoor_unit.setDefrostControl('timed')
-      vrf_outdoor_unit.setDefrostTimePeriodFraction(0.0)
-      vrf_outdoor_unit.setResistiveDefrostHeaterCapacity(0.0)
-    end
-    unless map_performance_data['min_oa_temp_cooling'].nil?
-      vrf_outdoor_unit.setMinimumOutdoorTemperatureinCoolingMode(map_performance_data['min_oa_temp_cooling'])
-    end
-    unless map_performance_data['max_oa_temp_cooling'].nil?
-      vrf_outdoor_unit.setMaximumOutdoorTemperatureinCoolingMode(map_performance_data['max_oa_temp_cooling'])
-    end
-    unless map_performance_data['max_oa_temp_heating'].nil?
-      vrf_outdoor_unit.setMaximumOutdoorTemperatureinHeatingMode(map_performance_data['max_oa_temp_heating'])
-    end
-    unless map_performance_data['min_oa_temp_heatrecovery'].nil?
-      vrf_outdoor_unit.setMinimumOutdoorTemperatureinHeatRecoveryMode(map_performance_data['min_oa_temp_heatrecovery'])
-    end
-    unless map_performance_data['max_oa_temp_heatrecovery'].nil?
-      vrf_outdoor_unit.setMaximumOutdoorTemperatureinHeatRecoveryMode(map_performance_data['max_oa_temp_heatrecovery'])
-    end
-    unless map_performance_data['initial_heatrecovery_cap_frac_cooling'].nil?
-      vrf_outdoor_unit.setInitialHeatRecoveryCoolingCapacityFraction(map_performance_data['initial_heatrecovery_cap_frac_cooling'])
-    end
-    unless map_performance_data['initial_heatrecovery_en_frac_cooling'].nil?
-      vrf_outdoor_unit.setInitialHeatRecoveryCoolingEnergyFraction(map_performance_data['initial_heatrecovery_en_frac_cooling'])
-    end
-    unless map_performance_data['initial_heatrecovery_cap_frac_heating'].nil?
-      vrf_outdoor_unit.setInitialHeatRecoveryHeatingCapacityFraction(map_performance_data['initial_heatrecovery_cap_frac_heating'])
-    end
-    unless map_performance_data['initial_heatrecovery_en_frac_heating'].nil?
-      vrf_outdoor_unit.setInitialHeatRecoveryHeatingEnergyFraction(map_performance_data['initial_heatrecovery_en_frac_heating'])
-    end
-    unless map_performance_data['initial_heatrecovery_cap_timeconstant_cooling'].nil?
-      vrf_outdoor_unit.setHeatRecoveryCoolingCapacityTimeConstant(map_performance_data['initial_heatrecovery_cap_timeconstant_cooling'])
-    end
-    unless map_performance_data['initial_heatrecovery_en_timeconstant_cooling'].nil?
-      vrf_outdoor_unit.setHeatRecoveryCoolingEnergyTimeConstant(map_performance_data['initial_heatrecovery_en_timeconstant_cooling'])
-    end
-    unless map_performance_data['initial_heatrecovery_cap_timeconstant_heating'].nil?
-      vrf_outdoor_unit.setHeatRecoveryHeatingCapacityTimeConstant(map_performance_data['initial_heatrecovery_cap_timeconstant_heating'])
-    end
-    return if map_performance_data['initial_heatrecovery_en_timeconstant_heating'].nil?
-
-    vrf_outdoor_unit.setHeatRecoveryHeatingEnergyTimeConstant(map_performance_data['initial_heatrecovery_en_timeconstant_heating'])
-  end
-
-  # --------------------------------------- #
-  # supporting method
   # check if air loop is evaporative cooler
   # --------------------------------------- #
   def air_loop_hvac_include_evaporative_cooler?(air_loop_hvac)
@@ -853,6 +597,8 @@ class HvacVrfHrDoas < OpenStudio::Measure::ModelMeasure
   # --------------------------------------- #
   # supporting method
   # check if air loop uses district energy
+  # TODO: district heating is never recognized, so air loops with district heating are replaced unless they have district cooling:
+  # OpenStudio calls the fuel type of the zones DistrictHeating, not DistrictHeatingWater
   # --------------------------------------- #
   def air_loop_hvac_served_by_district_energy?(air_loop_hvac)
     served_by_district_energy = false
@@ -984,6 +730,7 @@ class HvacVrfHrDoas < OpenStudio::Measure::ModelMeasure
   # --------------------------------------- #
   # supporting method
   # Return x,y,z coordinates of exterior wall with largest area on the lowest floor
+  # TODO: this is the largest wall of the space that is last by name, not of the floor, and it raises an error for a space without one
   # reference: https://github.com/NREL/openstudio-standards/blob/12bbfabf3962af05b8c267c1da54b8e3a89217a0/lib/openstudio-standards/standards/necb/ECMS/hvac_systems.rb#L136
   # --------------------------------------- #
   def get_lowest_floor_ext_wall_centroid_coords(storeys_clg_zcoords)
@@ -1019,7 +766,7 @@ class HvacVrfHrDoas < OpenStudio::Measure::ModelMeasure
 
   # --------------------------------------- #
   # supporting method
-  # Determine maximum equivalent and net vertical pipe runs for VRF model
+  # Determine maximum equivalent and net vertical pipe runs from a VRF outdoor unit to the indoor units of thermal zones
   # reference: https://github.com/NREL/openstudio-standards/blob/12bbfabf3962af05b8c267c1da54b8e3a89217a0/lib/openstudio-standards/standards/necb/ECMS/hvac_systems.rb#L218
   # --------------------------------------- #
   def get_max_vrf_pipe_lengths(model, thermal_zones)
@@ -1044,15 +791,6 @@ class HvacVrfHrDoas < OpenStudio::Measure::ModelMeasure
     min_vert_distance = 0.0
     thermal_zones.each do |thermal_zone|
       thermal_zone.spaces.each do |space|
-        # Is there a VRF terminal unit in the space/zone?
-        vrf_term_units = []
-        if space.thermalZone.is_initialized
-          vrf_term_units = space.thermalZone.get.equipment.select do |eqpt|
-            eqpt.to_ZoneHVACTerminalUnitVariableRefrigerantFlow.is_initialized
-          end
-        end
-        next if vrf_term_units.empty?
-
         space_centroid_x, space_centroid_y, space_centroid_z = get_space_centroid_coords(space)
         # puts("--- VRF indoor unit location (#{space.name}): space_centroid_z = #{space_centroid_z} m")
         # Update max horizontal and vertical distances if needed
@@ -1076,59 +814,6 @@ class HvacVrfHrDoas < OpenStudio::Measure::ModelMeasure
   end
 
   # define what happens when the measure is run
-  # Real energy recovery units stop the wheel and open bypass dampers when recovery would not help (90.1 section 6.5.6.1),
-  # which removes the wheel's added fan pressure; EnergyPlus charges Nominal Electric Power whenever the HX is available.
-  # An EMS program keeps the HX available only when it would warm or cool the outdoor air toward its outlet setpoint.
-  # @param model [OpenStudio::Model::Model]
-  # @param hx [OpenStudio::Model::HeatExchangerAirToAirSensibleAndLatent] HX in the air loop's outdoor air system
-  # @param oa_sys [OpenStudio::Model::AirLoopHVACOutdoorAirSystem] the outdoor air system holding the HX
-  # @param deadband_c [Double] temperature margin before the wheel runs, deg C
-  # @return [Boolean] true if the bypass control was added
-  def add_erv_bypass_control(model, hx, oa_sys, deadband_c = 0.5)
-    oa_node = oa_sys.outboardOANode
-    ra_node = oa_sys.returnAirModelObject
-    hx_out = hx.primaryAirOutletModelObject
-    return false unless oa_node.is_initialized && ra_node.is_initialized && hx_out.is_initialized
-
-    avail = OpenStudio::Model::ScheduleConstant.new(model)
-    avail.setName("#{hx.name} Bypass Control")
-    avail.setValue(1.0)
-    hx.setAvailabilitySchedule(avail)
-
-    tag = "erv_bypass_#{model.getEnergyManagementSystemPrograms.size + 1}"
-    sensors = { 'toa' => ['System Node Temperature', oa_node.get.name.to_s],
-                'tra' => ['System Node Temperature', ra_node.get.name.to_s],
-                'tsp' => ['System Node Setpoint Temperature', hx_out.get.name.to_s] }
-    sensors.each do |var, (output, key)|
-      sensor = OpenStudio::Model::EnergyManagementSystemSensor.new(model, output)
-      sensor.setName("#{tag}_#{var}")
-      sensor.setKeyName(key)
-    end
-    actuator = OpenStudio::Model::EnergyManagementSystemActuator.new(avail, 'Schedule:Constant', 'Schedule Value')
-    actuator.setName("#{tag}_avail")
-
-    # heating: outdoor air below both the return air and the HX outlet setpoint; cooling: above both
-    program = OpenStudio::Model::EnergyManagementSystemProgram.new(model)
-    program.setName("#{tag}_program")
-    program.setBody(<<~ERL)
-      IF (#{tag}_toa < (#{tag}_tra - #{deadband_c})) && (#{tag}_toa < (#{tag}_tsp - #{deadband_c}))
-        SET #{tag}_avail = 1
-      ELSEIF (#{tag}_toa > (#{tag}_tra + #{deadband_c})) && (#{tag}_toa > (#{tag}_tsp + #{deadband_c}))
-        SET #{tag}_avail = 1
-      ELSE
-        SET #{tag}_avail = 0
-      ENDIF
-    ERL
-    manager = model.getEnergyManagementSystemProgramCallingManagers.find { |m| m.name.to_s == 'ERV Bypass Control' }
-    if manager.nil?
-      manager = OpenStudio::Model::EnergyManagementSystemProgramCallingManager.new(model)
-      manager.setName('ERV Bypass Control')
-      manager.setCallingPoint('AfterPredictorAfterHVACManagers')
-    end
-    manager.addProgram(program)
-    true
-  end
-
   def run(model, runner, user_arguments)
     super(model, runner, user_arguments)
 
@@ -1144,13 +829,12 @@ class HvacVrfHrDoas < OpenStudio::Measure::ModelMeasure
     # puts('### obtain user inputs')
     ######################################################
     apply_measure = runner.getBoolArgumentValue('apply_measure', user_arguments)
-    vrf_defrost_strategy = runner.getStringArgumentValue('vrf_defrost_strategy', user_arguments)
-    disable_defrost = runner.getBoolArgumentValue('disable_defrost', user_arguments)
     upsizing_allowance_pct = runner.getDoubleArgumentValue('upsizing_allowance_pct', user_arguments)
 
     ######################################################
     # puts('### check input argument values')
     ######################################################
+    # TODO: the measure goes on and changes the model after this error
     runner.registerError('Upsizing allowance percentage cannot be a negative value.') if upsizing_allowance_pct < 0
 
     ######################################################
@@ -1513,7 +1197,7 @@ class HvacVrfHrDoas < OpenStudio::Measure::ModelMeasure
         # these will need new single-zone system, so they need to be accounted for seperately
         if (air_loop_hvac.thermalZones.size > 1) & (!airloop_na_tz.empty?)
           # make sure multizone system is VAV
-          if std.air_loop_hvac_multizone_vav_system?(air_loop_hvac) && std.air_loop_hvac_terminal_reheat?(air_loop_hvac)
+          if OpenstudioStandards::HVAC.air_loop_hvac_multizone_vav_system?(air_loop_hvac) && OpenstudioStandards::HVAC.air_loop_hvac_terminal_reheat?(air_loop_hvac)
             na_mz_thermal_zones += airloop_na_tz
           else
             applicability_msg = 'this air loop serves mutliple zones but neither RTU nor VAV/PVAV system. so, skipping this air loop system...'
@@ -1533,7 +1217,7 @@ class HvacVrfHrDoas < OpenStudio::Measure::ModelMeasure
           applicability_msgs << applicability_msg
           applicability << true
           applicable_air_loops << air_loop_hvac
-        elsif std.air_loop_hvac_multizone_vav_system?(air_loop_hvac) && std.air_loop_hvac_terminal_reheat?(air_loop_hvac)
+        elsif OpenstudioStandards::HVAC.air_loop_hvac_multizone_vav_system?(air_loop_hvac) && OpenstudioStandards::HVAC.air_loop_hvac_terminal_reheat?(air_loop_hvac)
           # check for VAV
           applicability_msg = 'this air loop represents VAV system serving multiple zones and not using district energy systems'
           # puts("--- #{applicability_msg}")
@@ -1602,6 +1286,7 @@ class HvacVrfHrDoas < OpenStudio::Measure::ModelMeasure
       end
       z_coords_space = z_coords_space.uniq
       if z_coords_space.size != 1
+        # TODO: the measure goes on and changes the model after this error
         runner.registerError("Thermal zone (#{thermal_zone.name}) includes spaces across different floors. Cannot keep outdoor unit per each floor.")
       end
       if applicable_thermalzone_per_floor.key?(z_coords_space[0])
@@ -1647,438 +1332,50 @@ class HvacVrfHrDoas < OpenStudio::Measure::ModelMeasure
       end
     end
 
-    # Remove air aloops
-    applicable_air_loops.each do |air_loop|
-      # Don't remove airloops representing non-mechanically cooled systems
-      if !air_loop.additionalProperties.hasFeature('non_mechanically_cooled')
-        air_loop.remove
-      else
-        # Remove heating coil on
-        air_loop.supplyComponents.each do |supply_comp|
-          # Remove standalone heating coils
-          if supply_comp.iddObjectType.valueName.to_s.include?('OS_Coil_Heating')
-            supply_comp.remove
-          # Remove heating coils wrapped in a unitary system
-          elsif supply_comp.iddObjectType.valueName.to_s.include?('OS_AirLoopHVAC_UnitarySystem')
-            unitary_system = supply_comp.to_AirLoopHVACUnitarySystem.get
-            htg_coil = unitary_system.heatingCoil
-            if htg_coil.is_initialized
-              htg_coil = htg_coil.get
-              unitary_system.resetCoolingCoil
-              htg_coil.remove
-            end
-          end
-        end
-      end
-    end
-    # Zone equipment for applicable thermal zones or non-applicable mz thermal zones needing new equipment
-    li_zones_to_remove_equipment = (app_tz + na_mz_thermal_zones)
-    li_zones_to_remove_equipment.sort.each do |zone|
-      zone.equipment.each do |zone_equipment|
-        next if zone_equipment.to_FanZoneExhaust.is_initialized
-
-        zone_equipment.remove unless zone.additionalProperties.hasFeature('non_mechanically_cooled')
-      end
-    end
-
-    # Loop through heating coils; remove if no longer connected to anything (which will fail simulation)
-    model.getCoilHeatingWaters.each do |coil|
-      zones_served = []
-      airloops_served = []
-      if coil.airLoopHVAC.is_initialized
-        air_loop = coil.airLoopHVAC.get
-        airloops_served << air_loop
-      elsif coil.containingHVACComponent.is_initialized
-        containing_comp = coil.containingHVACComponent.get
-        if containing_comp.airLoopHVAC.is_initialized
-          air_loop = containing_comp.airLoopHVAC.get
-          zones_served << air_loop.thermalZones
-        end
-      elsif coil.containingZoneHVACComponent.is_initialized
-        zone_hvac = coil.containingZoneHVACComponent.get
-        zones_served << zone_hvac.thermalZone.get if zone_hvac.thermalZone.is_initialized
-      end
-      # Delete the coil is not connected to anything
-      next unless zones_served.empty? && airloops_served.empty?
-
-      # remove
-      coil.remove
-    end
-
-    # Loop through cooling coils; remove if no longer connected to air loops
-    model.getCoilCoolingWaters.each do |coil|
-      zones_served = []
-      airloops_served = []
-      if coil.airLoopHVAC.is_initialized
-        air_loop = coil.airLoopHVAC.get
-        airloops_served << air_loop
-      elsif coil.containingHVACComponent.is_initialized
-        containing_comp = coil.containingHVACComponent.get
-        if containing_comp.airLoopHVAC.is_initialized
-          air_loop = containing_comp.airLoopHVAC.get
-          zones_served << air_loop.thermalZones
-        end
-      elsif coil.containingZoneHVACComponent.is_initialized
-        zone_hvac = coil.containingZoneHVACComponent.get
-        zones_served << zone_hvac.thermalZone.get if zone_hvac.thermalZone.is_initialized
-      end
-
-      # Delete the coil is not connected to anything
-      next unless zones_served.empty? && airloops_served.empty?
-
-      # remove
-      coil.remove
-    end
-
-    # remove plant equipment (for loops that are no longer used)
-    model.getPlantLoops.sort.each do |loop|
-      # Don't remove service water heating loops
-      next if std.plant_loop_swh_loop?(loop)
-      # don't remove the plant loop if there are any non applicable airloops that still use plant loop
-      next unless na_air_loops.empty?
-
-      # check if there is any equipment still connected to this loop
-      has_connected_equipment = false
-      loop.components.each do |component|
-        next unless component.iddObjectType.valueName.to_s.include?('Coil')
-
-        has_connected_equipment = true
-      end
-      next unless has_connected_equipment == false
-
-      # remove the plant loop if it is entirely unused
-      loop.remove
-    end
-
     ######################################################
-    # puts("### add VRF DOAS")
+    # puts("### replace the HVAC systems with VRF and DOAS")
     ######################################################
-    applicable_thermalzone_per_floor.each do |_z_coord, thermal_zones|
-      std.model_add_hvac_system(model, 'VRF', 'Electricity', nil, 'Electricity', thermal_zones,
-                                zone_equipment_ventilation: false)
-    end
+    # everything about the new systems is worked out before the model is changed
+    performance = outdoor_unit_performance(runner, std)
+    return false if performance.nil?
 
-    std.model_add_hvac_system(model, 'DOAS', 'Electricity', nil, 'Electricity', app_tz,
-                              air_loop_heating_type: 'DX',
-                              air_loop_cooling_type: 'DX')
+    # get climate full string and classification (i.e. "5A")
+    climate_zone = OpenstudioStandards::Weather.model_get_climate_zone(model)
+    climate_zone_classification = climate_zone.split('-')[-1]
+
+    # Zone equipment goes for applicable thermal zones or non-applicable mz thermal zones needing new equipment.
+    # Plant loops go if they are no longer used, but for service water heating loops
+    # TODO: no plant loop is removed if there is any non applicable air loop, also one that does not use plant loops
+    plant_loops = na_air_loops.empty? ? model.getPlantLoops.sort.reject { |loop| OpenstudioStandards::HVAC.plant_loop_swh_loop?(loop) } : []
+    specs = [removal_spec(applicable_air_loops, app_tz + na_mz_thermal_zones, plant_loops)]
+
+    # the DOAS serves the zones that need outdoor air
+    doas_zones = app_tz.select { |zone| OpenstudioStandards::ThermalZone.thermal_zone_get_outdoor_airflow_rate(zone) > 0 }
+    specs << vrf_spec(model, applicable_thermalzone_per_floor, doas_zones, performance)
+    doas_name = unused_name("#{app_tz.size} Zone DOAS", air_loop_hvacs.map { |air_loop_hvac| air_loop_hvac.name.to_s })
+    unless doas_zones.empty?
+      # availability schedule of the DOAS
+      sch_ruleset = OpenstudioStandards::ThermalZone.thermal_zones_get_occupancy_schedule(doas_zones, occupied_percentage_threshold: 0.05)
+      specs << doas_spec(model, doas_name, doas_zones, sch_ruleset, climate_zone_classification)
+    end
 
     # add PSZ HVAC system to non applicable zones that were on applicable multizone airloops
     # heating fuel is determined earlier in code based on prevelance of gas reheat (hot water or furnace)
     unless na_mz_thermal_zones.empty?
       # add new systems
       runner.registerInfo("Non-applicable thermal zones were found on applicable multizone system being replace with measure. These thermal zones will recieved new seperate RTU system with #{htg_type} heating. The heating fuel type is assumed to be electricity unless natural gas reheat was found on VAV reheat system.")
-      std.model_add_hvac_system(model, 'PSZ-AC', nil, htg_type, 'Electricity', na_mz_thermal_zones)
+      specs << single_zone_unit_spec(model, na_mz_thermal_zones, htg_type)
     end
 
-    ######################################################
-    # puts("### modify DOAS systems")
-    ######################################################
-    # get climate full string and classification (i.e. "5A")
-    climate_zone = OpenstudioStandards::Weather.model_get_climate_zone(model)
-    climate_zone_classification = climate_zone.split('-')[-1]
-
-    # DOAS temperature supply settings - colder cooling discharge air for humid climates
-    doas_dat_clg_c, doas_dat_htg_c, doas_type =
-      if ['1A', '2A', '3A', '4A', '5A', '6A', '7', '7A', '8', '8A'].include?(climate_zone_classification)
-        [12.7778, 19.4444, 'ERV']
-      else
-        [15.5556, 19.4444, 'HRV']
-      end
-
-    # add ERV/HRV and modify DOAS controls
-    model.getAirLoopHVACs.sort.each do |air_loop_hvac|
-      # only modify new DOAS systems
-      next unless ['doas', 'DOAS', 'Doas'].any? { |word| air_loop_hvac.name.to_s.include?(word) }
-
-      # as a backup, skip non applicable airloops
-      next if na_air_loops.member?(air_loop_hvac)
-
-      # set 90% return air fraction to account for losses
-      air_loop_hvac.setDesignReturnAirFlowFractionofSupplyAirFlow(0.9)
-
-      # set availability schedule for DOAS
-      # get schedule for DOAS and add system
-      sch_ruleset = OpenstudioStandards::ThermalZone.thermal_zones_get_occupancy_schedule(air_loop_hvac.thermalZones,
-                                                                                          occupied_percentage_threshold: 0.05)
-      # set air loop availability controls and night cycle manager, after oa system added
-      air_loop_hvac.setAvailabilitySchedule(sch_ruleset)
-      air_loop_hvac.setNightCycleControlType('CycleOnAnyZoneFansOnly')
-
-      # create new outdoor air reset setpoint manager
-      oar_stpt_manager = OpenStudio::Model::SetpointManagerOutdoorAirReset.new(model)
-      oar_stpt_manager.setName("#{air_loop_hvac.name} Outdoor Air Reset Manager")
-      oar_stpt_manager.addToNode(air_loop_hvac.supplyOutletNode)
-      oar_stpt_manager.setControlVariable('Temperature')
-      oar_stpt_manager.setOutdoorHighTemperature(21.1111)
-      oar_stpt_manager.setOutdoorLowTemperature(15.5556)
-      oar_stpt_manager.setSetpointatOutdoorHighTemperature(doas_dat_clg_c)
-      oar_stpt_manager.setSetpointatOutdoorLowTemperature(doas_dat_htg_c)
-
-      # loop through thermal zones to set DOAS cooling temp
-      # add electric backup coil to VRF zone terminal units
-      air_loop_hvac.thermalZones.each do |thermal_zone|
-        thermal_zone_sizing = thermal_zone.sizingZone
-        thermal_zone_sizing.setDedicatedOutdoorAirLowSetpointTemperatureforDesign(doas_dat_clg_c)
-        thermal_zone_sizing.setDedicatedOutdoorAirHighSetpointTemperatureforDesign(doas_dat_htg_c)
-        # find vrf terminal units
-        thermal_zone.equipment.each do |equip|
-          next unless equip.to_ZoneHVACTerminalUnitVariableRefrigerantFlow.is_initialized
-
-          vrf_terminal = equip.to_ZoneHVACTerminalUnitVariableRefrigerantFlow.get
-          # create new electric heating coil
-          htg_coil = OpenStudio::Model::CoilHeatingElectric.new(model)
-          htg_coil.setName("#{vrf_terminal.name} Supplemental Electric Htg Coil")
-          vrf_terminal.setSupplementalHeatingCoil(htg_coil)
-          htg_coil.setEfficiency(1)
-          htg_coil.autosizeNominalCapacity
-          # the VRF terminal keeps cooling and heating sequence 1, ahead of the DOAS terminal. Putting the DOAS terminal
-          # first (EnergyPlus I/O guidance) cut unmet heating in the 2026 R1 10k_4 test but raised unmet cooling by
-          # about 230 h in most VRF buildings, so the original order stays
-          thermal_zone.setCoolingPriority(vrf_terminal.to_ModelObject.get, 1)
-          thermal_zone.setHeatingPriority(vrf_terminal.to_ModelObject.get, 1)
-        end
-      end
-
-      # align sizing system with DOAS cooling temp
-      air_loop_hvac.sizingSystem.setCentralCoolingDesignSupplyAirTemperature(doas_dat_clg_c)
-      air_loop_hvac.sizingSystem.setCentralHeatingDesignSupplyAirTemperature(doas_dat_htg_c)
-
-      # remove any existing ERV
-      air_loop_hvac.supplyComponents.each do |component|
-        next unless component.to_HeatExchangerAirToAirSensibleAndLatent.is_initialized
-
-        component.remove
-      end
-
-      # remove electric heat pump coil so only electric resistance heating coil remains
-      # this is needed since constructor method does not have electric resistance heating only
-      air_loop_hvac.supplyComponents.each do |component|
-        next unless component.to_CoilHeatingDXSingleSpeed.is_initialized
-
-        component.remove
-      end
-
-      # add ERV/HRV
-      std.air_loop_hvac_apply_energy_recovery_ventilator(air_loop_hvac, climate_zone)
-      # get ERV object
-      erv = air_loop_hvac.oaComponents.find do |component|
-        component_name = component.name.to_s
-        component_name.include?('ERV') && !component_name.include?('Node')
-      end
-      runner.registerError("ERV not found for airloop #{air_loop_hvac.name}") if erv.nil?
-      erv = erv.to_HeatExchangerAirToAirSensibleAndLatent.get
-      # set defrost and other settings
-      erv.setSupplyAirOutletTemperatureControl(true)
-      erv.setFrostControlType('MinimumExhaustTemperature')
-      erv.setThresholdTemperature(1.66667) # 35F, from E+ recommendation
-      erv.setHeatExchangerType('Rotary') # rotary is used for fan power modulation when bypass is active. Only affects supply temp control with bypass.
-      # apply wheel power to account for added static pressure due to ERV/HRV
-      std.heat_exchanger_air_to_air_sensible_and_latent_apply_prototype_nominal_electric_power(erv)
-
-      # Get the OA system
-      oa_system = nil
-      if air_loop_hvac.airLoopHVACOutdoorAirSystem.is_initialized
-        oa_system = air_loop_hvac.airLoopHVACOutdoorAirSystem.get
-      else
-        OpenStudio.logFree(OpenStudio::Info, 'openstudio.standards.AirLoopHVAC',
-                           "For #{air_loop_hvac.name}, ERV not found.")
-        return false
-      end
-      # Add a setpoint manager OA pretreat to control the ERV
-      spm_oa_pretreat = OpenStudio::Model::SetpointManagerOutdoorAirPretreat.new(air_loop_hvac.model)
-      spm_oa_pretreat.setMinimumSetpointTemperature(-99.0)
-      spm_oa_pretreat.setMaximumSetpointTemperature(99.0)
-      spm_oa_pretreat.setMinimumSetpointHumidityRatio(0.00001)
-      spm_oa_pretreat.setMaximumSetpointHumidityRatio(1.0)
-      # Reference setpoint node and mixed air stream node are outlet node of the OA system
-      mixed_air_node = oa_system.mixedAirModelObject.get.to_Node.get
-      spm_oa_pretreat.setReferenceSetpointNode(mixed_air_node)
-      spm_oa_pretreat.setMixedAirStreamNode(mixed_air_node)
-      # Outdoor air node is the outboard OA node of the OA system
-      spm_oa_pretreat.setOutdoorAirStreamNode(oa_system.outboardOANode.get)
-      # Return air node is the inlet node of the OA system
-      return_air_node = oa_system.returnAirModelObject.get.to_Node.get
-      spm_oa_pretreat.setReturnAirStreamNode(return_air_node)
-      # Attach to the outlet of the ERV
-      erv_outlet = erv.primaryAirOutletModelObject.get.to_Node.get
-      spm_oa_pretreat.addToNode(erv_outlet)
-
-      # set parameters for ERV
-      if doas_type == 'ERV'
-        # set efficiencies; assumed 90% airflow returned to unit
-        erv.setSensibleEffectivenessat100HeatingAirFlow(0.75)
-        erv.setSensibleEffectivenessat75HeatingAirFlow(0.78)
-        erv.setLatentEffectivenessat100HeatingAirFlow(0.61)
-        erv.setLatentEffectivenessat75HeatingAirFlow(0.68)
-        erv.setSensibleEffectivenessat100CoolingAirFlow(0.75)
-        erv.setSensibleEffectivenessat75CoolingAirFlow(0.78)
-        erv.setLatentEffectivenessat100CoolingAirFlow(0.55)
-        erv.setLatentEffectivenessat75CoolingAirFlow(0.60)
-      # set parameters for HRV
-      elsif doas_type == 'HRV'
-        # set efficiencies; assumed 90% airflow returned to unit
-        erv.setSensibleEffectivenessat100HeatingAirFlow(0.84)
-        erv.setSensibleEffectivenessat75HeatingAirFlow(0.86)
-        erv.setLatentEffectivenessat100HeatingAirFlow(0)
-        erv.setLatentEffectivenessat75HeatingAirFlow(0)
-        erv.setSensibleEffectivenessat100CoolingAirFlow(0.83)
-        erv.setSensibleEffectivenessat75CoolingAirFlow(0.84)
-        erv.setLatentEffectivenessat100CoolingAirFlow(0)
-        erv.setLatentEffectivenessat75CoolingAirFlow(0)
-      end
-    end
-
-    ######################################################
-    # puts("### override VRF outdoor unit performance/configuration with customized data")
-    ######################################################
-    map_performance_data = {}
-    vrf_outdoor_unit_name = 'DAIKINREYQ 72' # hard-coded
-    model.getAirConditionerVariableRefrigerantFlows.each_with_index do |vrf_outdoor_unit, i|
-      # ----------------------------------------------------
-      # puts("&&& reconfigure specifications of outdoor unit based on customized data for #{vrf_outdoor_unit.name}")
-      # ----------------------------------------------------
-      if i == 0
-        file_name = 'DAIKIN-REYQ 72 '
-
-        # load data in osc format
-        path_data = "#{File.dirname(__FILE__)}/resources/vrf performance curves/outdoor unit/Daikin-REYQ72T/files/#{file_name}.osc"
-        new_object_path = OpenStudio::Path.new(path_data)
-        new_object_file = OpenStudio::IdfFile.load(new_object_path)
-        # puts("--- performance maps part 1: loading data source: #{path_data}")
-
-        # get objects from osc
-        if new_object_file.empty?
-          runner.registerError("Unable to find the file #{file_name}.osc")
-          return false
-        else
-          new_object_file = new_object_file.get
-        end
-
-        # translate osc to idf
-        # puts("--- performance maps part 1: translating original data source (in osc) to idf")
-        vt = OpenStudio::OSVersion::VersionTranslator.new
-        component_objects = vt.loadComponent(OpenStudio::Path.new(new_object_path))
-
-        # add individual idf object (related to curve) to model
-        if component_objects.empty?
-          runner.registerError("Cannot load new_object component '#{new_object_file}'")
-          return false
-        else
-          objects = component_objects.get.modelObjects
-          objects.each do |obj|
-            objec_type = obj.iddObjectType.to_s
-            unless (objec_type.include? 'OS_Curve') || (objec_type.include? 'OS_Table') || (objec_type.include? 'OS_AirConditioner_VariableRefrigerantFlow')
-              next
-            end
-
-            # puts("--- performance maps part 1: adding individual idf object to model: #{obj.name} | #{objec_type}")
-            component_object = obj.createComponent
-            model.insertComponent(component_object)
-          end
-        end
-
-        # extracting performance map from dummy vrf object
-        # puts("--- performance maps part 1: extracting performance maps from the dummy object")
-        map_performance_data = extract_curves_from_dummy_acvrf_object(model, vrf_outdoor_unit_name)
-
-        # load data
-        path_data_curve = "#{File.dirname(__FILE__)}/resources/performance_maps_Daikin_RELQ_100CR_120MBH.json"
-        standards_data_curve = JSON.parse(File.read(path_data_curve))
-        # puts("--- performance maps part 2: loading locally saved standards data: #{path_data_curve}")
-
-        # load curves: cooling
-        # puts("--- performance maps part 2: loading curves for cooling: single curve approach selected")
-        map_performance_data['curve_low_ccapft'] =
-          model_add_curve(model, 'CCAPFT_Daikin_RELQ_100CR_120MBH', standards_data_curve, std)
-        map_performance_data['curve_low_ceirft'] =
-          model_add_curve(model, 'CEIRFT_Daikin_RELQ_100CR_120MBH', standards_data_curve, std)
-        map_performance_data['curve_ccapft_boundary'] = nil
-        map_performance_data['curve_high_ccapft'] = nil
-        map_performance_data['curve_ceirft_boundary'] = nil
-        map_performance_data['curve_high_ceirft'] = nil
-        map_performance_data['curve_high_ceirfplr'] = nil
-
-        # load curves: heating
-        # puts("--- performance maps part 2: loading curves for heating: single curve approach selected")
-        map_performance_data['curve_low_hcapft'] =
-          model_add_curve(model, 'HCAPFT_Daikin_RELQ_100CR_120MBH', standards_data_curve, std)
-        map_performance_data['curve_low_heirft'] =
-          model_add_curve(model, 'HEIRFT_Daikin_RELQ_100CR_120MBH', standards_data_curve, std)
-        map_performance_data['curve_hcapft_boundary'] = nil
-        map_performance_data['curve_high_hcapft'] = nil
-        map_performance_data['curve_heirft_boundary'] = nil
-        map_performance_data['curve_high_heirft'] = nil
-        map_performance_data['curve_high_heirfplr'] = nil
-      end
-
-      # ----------------------------------------------------
-      # puts("&&& configure additional/missed parameters")
-      # ----------------------------------------------------
-      vrf_outdoor_unit.setMinimumOutdoorTemperatureinHeatingMode(-30.0)
-      vrf_outdoor_unit.setHeatPumpWasteHeatRecovery(true)
-      vrf_outdoor_unit.setMasterThermostatPriorityControlType('LoadPriority')
-      first_indoor_unit = vrf_outdoor_unit.terminals[0]
-      zonehvaccomp = first_indoor_unit.to_ZoneHVACComponent.get # assuming all indoor units are on the same floor
-      first_thermalzone = zonehvaccomp.thermalZone.get
-      first_space = first_thermalzone.spaces[0]
-      story = first_space.buildingStory.get
-      z_coord = story.nominalZCoordinate.get
-      thermal_zones = applicable_thermalzone_per_floor[z_coord]
-      max_equiv_distance, max_net_vert_distance = get_max_vrf_pipe_lengths(model, thermal_zones)
-      vrf_outdoor_unit.setEquivalentPipingLengthusedforPipingCorrectionFactorinCoolingMode(max_equiv_distance)
-      vrf_outdoor_unit.setEquivalentPipingLengthusedforPipingCorrectionFactorinHeatingMode(max_equiv_distance)
-      vrf_outdoor_unit.setVerticalHeightusedforPipingCorrectionFactor(max_net_vert_distance)
-      # puts("--- additional outdoor unit configuration: outdoor unit serves the floor with z-coordinate of #{z_coord} m")
-      # puts("--- additional outdoor unit configuration: max_equiv_distance = #{max_equiv_distance} m")
-      # puts("--- additional outdoor unit configuration: max_net_vert_distance = #{max_net_vert_distance} m")
-
-      # ----------------------------------------------------
-      # puts("&&& apply performance map to VRF outdoor unit object for #{vrf_outdoor_unit.name}")
-      # ----------------------------------------------------
-      apply_vrf_performance_data(
-        vrf_outdoor_unit,
-        map_performance_data,
-        vrf_defrost_strategy,
-        disable_defrost
-      )
-    end
-
-    ######################################################
-    # puts("### clean dummy VRF outdoor unit object")
-    ######################################################
-    model.getAirConditionerVariableRefrigerantFlows.each do |obj|
-      if obj.name.to_s == vrf_outdoor_unit_name
-        # puts("&&& deleting dummy VRF object: #{obj.name}")
-        obj.remove
-      end
-    end
-
-    ######################################################
-    # puts("### overriding other curves")
-    ######################################################
-    # modifying cooling EIR modifier curve (function of part-load ratio)")
-    # curve derived from comparing PLR performance between Daikin data, Mitsubishi data, and Daikin spec sheet
-    model.getAirConditionerVariableRefrigerantFlows.each do |obj|
-      # puts("&&& overriding other curves: outdoor unit name = #{obj.name}")
-      next unless obj.coolingEnergyInputRatioModifierFunctionofLowPartLoadRatioCurve.is_initialized
-
-      curve = obj.coolingEnergyInputRatioModifierFunctionofLowPartLoadRatioCurve.get
-      # puts("&&& overriding other curves: curve.name = #{curve.name}")
-      if curve.to_CurveCubic.is_initialized
-        cubic = curve.to_CurveCubic.get
-        # puts("&&& overriding other curves: cubic (before) = #{cubic}")
-        cubic.setCoefficient1Constant(0.431522)
-        cubic.setCoefficient2x(-2.159775)
-        cubic.setCoefficient3xPOW2(6.030002)
-        cubic.setCoefficient4xPOW3(-3.301749)
-        cubic.setMinimumValueofx(0.25)
-        cubic.setMaximumValueofx(1.0)
-        cubic.setMinimumCurveOutput(0.272542771)
-        cubic.setMaximumCurveOutput(1.0)
-        # puts("&&& overriding other curves: cubic (after) = #{cubic}")
-      else
-        runner.registerWarning('cooling EIR modifier (function of PLR) not overriden with Daikin Aurora data because the base curve is not a cubic curve.')
-      end
+    begin
+      # strict, so that a part of the spec that would have no effect is an error too. No trial build in a copy of the model: a measure
+      # that fails stops the workflow, so the model need not be kept as it was. The efficiencies the spec gives, as those of fans, are
+      # only the ones to start with, which the standard replaces after the sizing run, so they are not to be kept
+      spec = specs.reduce { |merged, other| merged.merge(other) { |_section, entries, more| entries + more } }
+      OpenstudioStandards::HVAC.apply_hvac(model, spec, strict: true, trial: false, keep_stated: false)
+    rescue ArgumentError => e
+      runner.registerError("Could not replace the HVAC systems: #{e.message}")
+      return false
     end
 
     ######################################################
@@ -2331,38 +1628,11 @@ class HvacVrfHrDoas < OpenStudio::Measure::ModelMeasure
     end
 
     ######################################################
-    # puts("### Update ERV/HRV wheel power and efficiencies based on sizing run")
-    # ventacity system does not have enthalpy wheel
-    # but wheel power can be used to model added pressure from HR
-    # the added pressure should not be applied when in bypass mode
-    # using the wheel to model the added power fro, the HRV/ERV pressure allows it to be bypassed
+    # puts("### Update DOAS efficiencies based on sizing run")
     ######################################################
-    # add ERV/HRV and modify DOAS controls
     model.getAirLoopHVACs.sort.each do |air_loop_hvac|
-      next unless ['doas', 'DOAS', 'Doas'].any? { |word| air_loop_hvac.name.to_s.include?(word) }
-      # as a backup, skip non applicable airloops
-      next if na_air_loops.member?(air_loop_hvac)
+      next unless air_loop_hvac.name.to_s == doas_name
 
-      # get ERV object
-      erv = air_loop_hvac.oaComponents.find do |component|
-        component_name = component.name.to_s
-        component_name.include?('ERV') && !component_name.include?('Node')
-      end
-      runner.registerError("ERV not found for airloop #{air_loop_hvac.name}") if erv.nil?
-      erv = erv.to_HeatExchangerAirToAirSensibleAndLatent.get
-
-      # get design outdoor air flow rate
-      # this is used to estimate wheel "fan" power
-      # loop through thermal zones
-      # design OA via the standards helper: it honours the Maximum method (Title 24 zones) and divides air changes
-      # per hour by 3600; the old hand sum always added per-area and per-person and divided air changes by 60
-      doas_oa_flow_m3_per_s = air_loop_hvac.thermalZones.sum { |z| OpenstudioStandards::ThermalZone.thermal_zone_get_outdoor_airflow_rate(z) * z.multiplier }
-
-      # fan efficiency ranges from 40-60% (Energy Modeling Guide for Very High Efficiency DOAS Final Report)
-      default_fan_efficiency = 0.55
-      power = (doas_oa_flow_m3_per_s * 174.188 / default_fan_efficiency) + (doas_oa_flow_m3_per_s * 0.9 * 124.42 / default_fan_efficiency)
-      erv.setNominalElectricPower(power)
-      add_erv_bypass_control(model, erv, air_loop_hvac.airLoopHVACOutdoorAirSystem.get) if air_loop_hvac.airLoopHVACOutdoorAirSystem.is_initialized
       # set fan and cooling efficiencies with sizing run data
       air_loop_hvac.supplyComponents.each do |component|
         if component.to_CoilCoolingDXSingleSpeed.is_initialized
@@ -2434,6 +1704,7 @@ class HvacVrfHrDoas < OpenStudio::Measure::ModelMeasure
               clg_coil = clg_coil.to_CoilCoolingDXTwoSpeed.get
               std.coil_cooling_dx_two_speed_apply_efficiency_and_curves(clg_coil, {})
             end
+          # TODO: the fan only gets the efficiency of the standard if the unit has no cooling coil, and each of these has one
           elsif unitary_sys.supplyFan.is_initialized
             sf = unitary_sys.supplyFan.get
             if sf.to_FanOnOff.is_initialized
