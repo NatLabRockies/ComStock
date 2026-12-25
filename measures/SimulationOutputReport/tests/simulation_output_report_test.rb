@@ -3,6 +3,7 @@
 
 # dependencies
 require 'fileutils'
+require 'json'
 require 'minitest/autorun'
 require 'openstudio'
 require 'openstudio/measure/ShowRunnerOutput'
@@ -132,6 +133,36 @@ class SimulationOutputReportTest < Minitest::Test
     # get arguments and test that they are what we are expecting
     arguments = measure.arguments
     assert_equal(0, arguments.size)
+  end
+
+  def test_past_step_values
+    step = lambda do |measure_name, result, values|
+      { 'measure_dir_name' => measure_name, 'arguments' => {},
+        'result' => { 'measure_name' => measure_name, 'completed_at' => '20260101T000000Z', 'step_result' => result, 'step_values' => values.map { |n, v| { 'name' => n, 'value' => v } } } }
+    end
+    workflow = OpenStudio::WorkflowJSON.load(JSON.generate(
+      'steps' => [
+        step.call('build_existing_model', 'Success', [['weight', '42.5']]),
+        step.call('build_existing_model', 'Success', [['weight', '7.0']]),
+        step.call('apply_upgrade', 'Success', [['upgrade_name', 'Test Upgrade'], ['some_measure_applicable', true], ['other_measure_applicable', false]]),
+        step.call('failed_measure', 'Fail', [['value', '1.0']])
+      ]
+    )).get
+    runner = OpenStudio::Measure::OSRunner.new(workflow)
+    measure = SimulationOutputReport.new
+    past_step_values = measure.get_past_step_values(runner)
+
+    # the first step to register a value is used
+    assert_equal('42.5', measure.get_value_from_past_step_values(runner, past_step_values, 'weight', 'build_existing_model'))
+    assert_equal('Test Upgrade', measure.get_value_from_past_step_values(runner, past_step_values, 'upgrade_name', 'apply_upgrade'))
+    # missing values, missing measures and unsuccessful measures
+    assert_nil(measure.get_value_from_past_step_values(runner, past_step_values, 'option_1_cost_1_value_to_apply', 'apply_upgrade', false))
+    assert_nil(measure.get_value_from_past_step_values(runner, past_step_values, 'weight', 'not_a_measure', false))
+    assert_nil(measure.get_value_from_past_step_values(runner, past_step_values, 'value', 'failed_measure', false))
+
+    expected = [{ 'name' => 'some_measure_applicable', 'applicable' => true }, { 'name' => 'other_measure_applicable', 'applicable' => false }]
+    assert_equal(expected, measure.get_multi_measure_upgrade_applicability(past_step_values))
+    assert_empty(measure.get_multi_measure_upgrade_applicability({ 'apply_upgrade' => {} }))
   end
 
   def test_fuel_oil_boiler
