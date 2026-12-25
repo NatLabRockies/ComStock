@@ -853,6 +853,21 @@ class HVACEconomizerTest < Minitest::Test
                            'Water to air unitary' => [unitary, water_to_air], 'Multispeed unitary' => [multispeed_unitary, multispeed])
   end
 
+  # The older kinds of units, which no ComStock model has
+  def test_ems_reads_the_cooling_coil_of_older_units
+    model = model_in_climate_zone('4A')
+    on = model.alwaysOnDiscreteSchedule
+    fan = -> { OpenStudio::Model::FanOnOff.new(model, on) }
+    electric = -> { OpenStudio::Model::CoilHeatingElectric.new(model, on) }
+    coil = OpenStudio::Model::CoilCoolingDXSingleSpeed.new(model)
+    heat_pump = OpenStudio::Model::AirLoopHVACUnitaryHeatPumpAirToAir.new(model, on, fan.call, OpenStudio::Model::CoilHeatingDXSingleSpeed.new(model), coil, electric.call)
+    multispeed_coil = OpenStudio::Model::CoilCoolingDXMultiSpeed.new(model)
+    multispeed_heat_pump = OpenStudio::Model::AirLoopHVACUnitaryHeatPumpAirToAirMultiSpeed.new(model, fan.call, OpenStudio::Model::CoilHeatingDXMultiSpeed.new(model), multispeed_coil, electric.call)
+    bypass_coil = OpenStudio::Model::CoilCoolingDXSingleSpeed.new(model)
+    bypass = OpenStudio::Model::AirLoopHVACUnitaryHeatCoolVAVChangeoverBypass.new(model, fan.call, bypass_coil, electric.call)
+    assert_ems_reads_coils(model, 'Heat pump' => [heat_pump, coil], 'Multispeed heat pump' => [multispeed_heat_pump, multispeed_coil], 'Changeover bypass' => [bypass, bypass_coil])
+  end
+
   # applies the measure to an air loop for each of the systems, and checks that its program follows its own coil
   def assert_ems_reads_coils(model, systems)
     systems.each { |name, (_on_loop, inside)| inside&.setName("#{name} Coil") }
@@ -891,12 +906,59 @@ class HVACEconomizerTest < Minitest::Test
     assert_equal('DifferentialEnthalpy', economizer_of(no_minimum)[0])
   end
 
+  # What the measure cannot do without is an error that says what is missing, and comes before anything is changed
+  def assert_refused(model, message)
+    model.getClimateZones # reading the climate zone makes this object
+    before = model.objects.map(&:to_s).sort
+    result = apply_to(model)
+    assert_equal('Fail', result.value.valueName)
+    assert(result.stepErrors.any? { |error| error.match?(message) }, "no error like #{message}: #{result.stepErrors.to_a}")
+    assert_equal(before, model.objects.map(&:to_s).sort, 'the model is changed')
+  end
+
   def test_missing_climate_zone
     model = OpenStudio::Model::Model.new
     add_air_loop(model, 'RTU 1')
+    assert_refused(model, /Unable to determine climate zone/)
+  end
+
+  def test_missing_minimum_outdoor_air_schedule
+    model = model_in_climate_zone('4A')
+    add_air_loop(model, 'RTU 1')
+    oa_controller_of(add_air_loop(model, 'RTU 2')).resetMinimumOutdoorAirSchedule
+    assert_refused(model, /cannot get minimum outdoor air schedule from RTU 2 OA Controller/)
+  end
+
+  def test_unknown_cooling_coil
+    model = model_in_climate_zone('4A')
+    add_air_loop(model, 'RTU 1')
+    add_air_loop(model, 'RTU 2', coil: OpenStudio::Model::CoilCoolingDXTwoStageWithHumidityControlMode.new(model))
+    assert_refused(model, /cannot read the cooling load of air loop RTU 2/)
+  end
+
+  # A furnace has no cooling to save
+  def test_no_cooling_coil
+    model = model_in_climate_zone('4A')
+    furnace = add_air_loop(model, 'Furnace', coil: OpenStudio::Model::CoilHeatingGas.new(model))
+    before = oa_controller_of(furnace).to_s
+    assert_equal('NA', apply_to(model).value.valueName)
+
+    cooled = add_air_loop(model, 'RTU 1')
+    result = apply_to(model)
+    assert_equal('Success', result.value.valueName)
+    assert_includes(result.stepInfo.to_a, 'Air loop Furnace has no cooling coil and cannot economize.')
+    assert_equal('Added 1 to the model.', result.stepFinalCondition.get)
+    assert_equal(before, oa_controller_of(furnace).to_s)
+    assert_economizes_only_when_cooling(model, cooled, 'RTU 1 Cooling')
+  end
+
+  # Air loops whose names become the same once they are EMS names: no program may end up reading another air loop
+  def test_ems_names_that_would_be_the_same
+    model = model_in_climate_zone('4A')
+    ['AHU-1', 'AHU 1'].each { |name| add_air_loop(model, name) }
     result = apply_to(model)
     assert_equal('Fail', result.value.valueName)
-    assert(result.stepErrors.any? { |message| message.include?('Unable to determine climate zone') })
+    assert(result.stepErrors.any? { |error| error.match?(/ems_AHU_1' was not applied/) }, result.stepErrors.to_a.to_s)
   end
 
   # A hospital with VAV systems, chilled water coils and zone exhaust fans, with the 12.8C limit on its controllers that
