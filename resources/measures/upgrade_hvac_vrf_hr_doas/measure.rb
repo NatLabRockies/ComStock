@@ -1048,6 +1048,7 @@ class HvacVrfHrDoas < OpenStudio::Measure::ModelMeasure
     if model.getBuilding.standardsBuildingType.is_initialized
       model_building_type = model.getBuilding.standardsBuildingType.get
     else
+      # TODO: the measure returns true after this error
       runner.registerError('model.getBuilding.standardsBuildingType is empty.')
       return true
     end
