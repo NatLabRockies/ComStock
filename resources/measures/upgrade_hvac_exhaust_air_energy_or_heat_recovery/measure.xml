@@ -3,8 +3,8 @@
   <schema_version>3.1</schema_version>
   <name>hvac_exhaust_air_energy_or_heat_recovery</name>
   <uid>8860830d-8741-4b5f-ac9c-3d011a523b96</uid>
-  <version_id>4e953946-34e4-4747-b620-988f1ee9ebce</version_id>
-  <version_modified>2026-12-25T01:03:15Z</version_modified>
+  <version_id>bcbb92d9-dcd3-4204-a70d-069e38a45de0</version_id>
+  <version_modified>2026-12-25T02:04:57Z</version_modified>
   <xml_checksum>215F538B</xml_checksum>
   <class_name>HVACExhaustAirEnergyOrHeatRecovery</class_name>
   <display_name>HVAC Exhaust Air Energy or Heat Recovery</display_name>
@@ -81,7 +81,7 @@
       <filename>hvac_exhaust_air_energy_or_heat_recovery_test.rb</filename>
       <filetype>rb</filetype>
       <usage_type>test</usage_type>
-      <checksum>1EA6F640</checksum>
+      <checksum>55708D68</checksum>
     </file>
   </files>
 </measure>

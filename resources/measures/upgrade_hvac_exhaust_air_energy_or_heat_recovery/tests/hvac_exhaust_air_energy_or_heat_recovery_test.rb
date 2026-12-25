@@ -304,6 +304,19 @@ class HVACExhaustAirEnergyOrHeatRecoveryTest < Minitest::Test
     zone.spaces.each { |space| assert(space.setSpaceType(space_type)) }
   end
 
+  # add an air loop that has outdoor air and serves a new zone with one space of a space type
+  def add_air_loop(model, name, building_type, space_type_name)
+    zone = OpenStudio::Model::ThermalZone.new(model)
+    OpenStudio::Model::Space.new(model).setThermalZone(zone)
+    set_space_type(zone, building_type, space_type_name)
+    air_loop = OpenStudio::Model::AirLoopHVAC.new(model)
+    air_loop.setName(name)
+    oa_system = OpenStudio::Model::AirLoopHVACOutdoorAirSystem.new(model, OpenStudio::Model::ControllerOutdoorAir.new(model))
+    assert(oa_system.addToNode(air_loop.supplyInletNode))
+    assert(air_loop.addBranchForZone(zone, OpenStudio::Model::AirTerminalSingleDuctConstantVolumeNoReheat.new(model, model.alwaysOnDiscreteSchedule)))
+    air_loop
+  end
+
   def sorted_air_loops(model)
     model.getAirLoopHVACs.sort_by(&:nameString)
   end
@@ -417,9 +430,12 @@ class HVACExhaustAirEnergyOrHeatRecoveryTest < Minitest::Test
     air_loops = sorted_air_loops(model)
     assert_equal(12, air_loops.size)
     has_wheel, crac, data_center, kitchen, part_kitchen, no_zones, direct_evaporative, no_outdoor_air, indirect_evaporative, coil, all_outdoor_air, no_flow = air_loops
+    # the model has 12 air loops, too few for all the cases
+    add_air_loop(model, 'Room 2 CRAH', 'RetailStandalone', 'RetailSales')
+    add_air_loop(model, 'Dining PSZ-AC', 'FullServiceRestaurant', 'Dining')
     model.getThermalZones.each { |zone| set_outdoor_air(zone, 0.1) }
 
-    # left alone
+    # left alone, as the two above are
     wheel = OpenStudio::Model::HeatExchangerAirToAirSensibleAndLatent.new(model)
     wheel.setName('Existing wheel')
     assert(wheel.addToNode(outdoor_air_system(has_wheel).outboardOANode.get))
@@ -465,7 +481,7 @@ class HVACExhaustAirEnergyOrHeatRecoveryTest < Minitest::Test
                                     model.getEnergyManagementSystemActuators, model.getEnergyManagementSystemProgramCallingManagers].map(&:size))
     assert_equal(4 * 4, model.getTableLookups.size, 'four curves for each wheel')
 
-    assert_equal('The model started with 12 air loops, of which 1 have no outdoor air, 4 have no applicable space types, and 1 already have heat exchangers. ' \
+    assert_equal('The model started with 14 air loops, of which 1 have no outdoor air, 6 have no applicable space types, and 1 already have heat exchangers. ' \
                  '4 air loop(s) are applicable for adding an ERV/HRV.', result.stepInitialCondition.get)
     # 0.6 m3/s is 1271.3 cfm, and the power of the wheels is 0.6 * 520.3 = 312 W
     assert_equal('Added 4 heat exchangers to air loops with 1271.3 total cfm and 312 watts added as rotary wheel power to account for added static pressure. ' \
@@ -576,8 +592,16 @@ class HVACExhaustAirEnergyOrHeatRecoveryTest < Minitest::Test
     assert_equal(before, model.to_s)
   end
 
-  # every part of the HVAC creator spec has to be valid and have an effect
+  # the HVAC creator can build every part of the spec, without a warning, and every key of it has an effect.
+  # The spec is checked against the JSON schema too only where the json_schemer gem is installed, which the OpenStudio CLI does not have
   def test_spec_is_valid
+    begin
+      require 'json_schemer'
+      has_schema_checker = true
+    rescue LoadError
+      has_schema_checker = false
+      puts 'json_schemer is not installed: the spec is built, but not checked against the JSON schema'
+    end
     ['3B', '4A'].each do |climate_zone|
       model = load_test_model('380_doas_with_fan_coil_chiller_with_boiler')
       model.getClimateZones.clear
@@ -590,8 +614,8 @@ class HVACExhaustAirEnergyOrHeatRecoveryTest < Minitest::Test
         spec
       end
       result, = apply_measure(model, measure: measure)
+      assert_equal([[true, [], [], has_schema_checker]], checks.map { |check| check.values_at(:valid, :errors, :warnings, :schema_checked) }, climate_zone)
       assert_equal('Success', result.value.valueName)
-      assert_equal([[true, [], []]], checks.map { |check| [check[:valid], check[:errors], check[:warnings]] }, climate_zone)
     end
   end
 
