@@ -69,6 +69,7 @@ class CondensingBoilers < OpenStudio::Measure::ModelMeasure
   # @param boiler [OpenStudio::Model::BoilerHotWater] the boiler
   # @return [Boolean]
   def supplemental?(boiler)
+    # TODO: goes by the name only, so a supplemental boiler of any other name has its condenser loop changed like a hot water loop
     boiler.name.get.include?('Supplemental')
   end
 
@@ -84,6 +85,7 @@ class CondensingBoilers < OpenStudio::Measure::ModelMeasure
 
     # the loops of all but the supplemental boilers get the new design temperatures, and an outdoor air reset in place of
     # their setpoint managers: hw temp 140F for air temp >50F, hw temp 180F for air temp <20F
+    # TODO: hard sized flows of the loops, pumps, boilers and coils stay as they are, though the design temperature difference changes
     loops = model.getBoilerHotWaters.reject { |boiler| supplemental?(boiler) }.map { |boiler| boiler.plantLoop.get }.uniq(&:handle)
     loop_entries = loops.map do |plant_loop|
       { name: plant_loop.name.to_s, existing: true,
