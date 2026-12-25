@@ -3,8 +3,8 @@
   <schema_version>3.1</schema_version>
   <name>simulation_output_report</name>
   <uid>fc337100-8634-404e-8966-01243d292a79</uid>
-  <version_id>fb07379c-943a-4de1-a7d5-0157236e6b9b</version_id>
-  <version_modified>2025-03-18T22:23:04Z</version_modified>
+  <version_id>949f04d1-9726-4c05-9fec-e815a58b8dfc</version_id>
+  <version_modified>2026-12-25T01:22:32Z</version_modified>
   <xml_checksum>2C8A3EEF</xml_checksum>
   <class_name>SimulationOutputReport</class_name>
   <display_name>Simulation Output Report</display_name>
@@ -79,6 +79,13 @@
       <name>net_site_electricity_kwh</name>
       <display_name>net_site_electricity_kwh</display_name>
       <short_name>net_site_electricity_kwh</short_name>
+      <type>Double</type>
+      <model_dependent>false</model_dependent>
+    </output>
+    <output>
+      <name>purchased_site_electricity_kwh</name>
+      <display_name>purchased_site_electricity_kwh</display_name>
+      <short_name>purchased_site_electricity_kwh</short_name>
       <type>Double</type>
       <model_dependent>false</model_dependent>
     </output>
@@ -396,7 +403,7 @@
       <filename>measure.rb</filename>
       <filetype>rb</filetype>
       <usage_type>script</usage_type>
-      <checksum>9250DFBE</checksum>
+      <checksum>3EE6BDC7</checksum>
     </file>
     <file>
       <filename>USA_MD_Baltimore-Washington.Intl.AP.724060_TMY3.epw</filename>
@@ -438,7 +445,7 @@
       <filename>simulation_output_report_test.rb</filename>
       <filetype>rb</filetype>
       <usage_type>test</usage_type>
-      <checksum>11D38439</checksum>
+      <checksum>9FEE52FF</checksum>
     </file>
   </files>
 </measure>

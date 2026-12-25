@@ -82,42 +82,48 @@ class SimulationOutputReport < OpenStudio::Measure::ReportingMeasure
     result
   end
 
-  def get_value_from_runner_past_results(runner, key_lookup, measure_name, error_if_missing=true)
-    key_lookup = OpenStudio::toUnderscoreCase(key_lookup)
-    success_value = OpenStudio::StepResult.new("Success")
+  # Read the values registered by all prior successful measures.
+  # runner.workflow returns a clone of the entire workflow each time it is called, made by serializing it to JSON
+  # and parsing it again, so call this once and pass the result to the lookup methods below.
+  #
+  # @param runner [OpenStudio::Measure::OSRunner] measure runner
+  # @return [Hash{String => Hash{String => OpenStudio::WorkflowStepValue}}] step values by measure name, then value name
+  def get_past_step_values(runner)
+    past_step_values = Hash.new { |hash, measure_name| hash[measure_name] = {} }
+    success_value = OpenStudio::StepResult.new('Success')
     runner.workflow.workflowSteps.each do |step|
-        next if not step.result.is_initialized
-        step_result = step.result.get
-        next if not step_result.measureName.is_initialized
-        next if step_result.measureName.get != measure_name
-        next if step_result.value != success_value
-        step_result.stepValues.each do |step_value|
-            next if step_value.name != key_lookup
-            return step_value.valueAsString
-        end
+      next unless step.result.is_initialized
+
+      step_result = step.result.get
+      next unless step_result.measureName.is_initialized
+      next if step_result.value != success_value
+
+      measure_values = past_step_values[step_result.measureName.get]
+      step_result.stepValues.each do |step_value|
+        # keep the first value registered under a given name
+        measure_values[step_value.name] ||= step_value
+      end
     end
-    if error_if_missing
-        register_error("Could not find past value for '#{key_lookup}'.", runner)
-    end
+    return past_step_values
+  end
+
+  def get_value_from_past_step_values(runner, past_step_values, key_lookup, measure_name, error_if_missing = true)
+    key_lookup = OpenStudio.toUnderscoreCase(key_lookup)
+    step_value = past_step_values[measure_name][key_lookup]
+    return step_value.valueAsString unless step_value.nil?
+
+    runner.registerError("Could not find past value for '#{key_lookup}'.") if error_if_missing
     return nil
   end
 
-  def get_multi_measure_upgrade_applicability_from_runner_past_results(runner)
-      applics = []
-      success_value = OpenStudio::StepResult.new("Success")
-      runner.workflow.workflowSteps.each do |step|
-          next if not step.result.is_initialized
-          step_result = step.result.get
-          next if not step_result.measureName.is_initialized
-          next if step_result.measureName.get != 'apply_upgrade'
-          next if step_result.value != success_value
-          step_result.stepValues.each do |step_value|
-              next unless step_value.name.include?('_applicable')
-              applics << {'name' => step_value.name, 'applicable' => step_value.valueAsBoolean}
-          end
-      end
+  def get_multi_measure_upgrade_applicability(past_step_values)
+    applics = []
+    past_step_values['apply_upgrade'].each do |name, step_value|
+      next unless name.include?('_applicable')
 
-      return applics
+      applics << { 'name' => name, 'applicable' => step_value.valueAsBoolean }
+    end
+    return applics
   end
 
   # define what happens when the measure is run
@@ -267,22 +273,25 @@ class SimulationOutputReport < OpenStudio::Measure::ReportingMeasure
     runner.registerValue('hvac_heating_capacity_w', heating_capacity_w)
     runner.registerInfo("Registering #{heating_capacity_w.round(2)} for hvac_heating_capacity_w.")
 
+    # Values registered by prior measures, read once because each read clones the workflow
+    past_step_values = get_past_step_values(runner)
+
     # WEIGHT
 
-    weight = get_value_from_runner_past_results(runner, 'weight', 'build_existing_model', false)
+    weight = get_value_from_past_step_values(runner, past_step_values, 'weight', 'build_existing_model', false)
     unless weight.nil?
       runner.registerValue('weight', weight.to_f)
       runner.registerInfo("Registering #{weight} for weight.")
     end
 
     # UPGRADE NAME
-    upgrade_name = get_value_from_runner_past_results(runner, 'upgrade_name', 'apply_upgrade', false)
+    upgrade_name = get_value_from_past_step_values(runner, past_step_values, 'upgrade_name', 'apply_upgrade', false)
     upgrade_name = '' if upgrade_name.nil?
     runner.registerValue('upgrade_name', upgrade_name)
     runner.registerInfo("Registering #{upgrade_name} for upgrade_name.")
 
     # MULTI-MEASURE UPGRADES
-    measures_in_upgrade = get_multi_measure_upgrade_applicability_from_runner_past_results(runner)
+    measures_in_upgrade = get_multi_measure_upgrade_applicability(past_step_values)
     measures_in_upgrade.each do |measure_in_upgrade|
       runner.registerValue("apply_upgrade_#{measure_in_upgrade['name']}", measure_in_upgrade['applicable'])
     end
@@ -294,10 +303,10 @@ class SimulationOutputReport < OpenStudio::Measure::ReportingMeasure
     cost_pairs = []
     for option_num in 1..200 # Sync with ApplyUpgrade measure
       for cost_num in 1..2 # Sync with ApplyUpgrade measure
-        cost_value_result = get_value_from_runner_past_results(runner, "option_#{option_num}_cost_#{cost_num}_value_to_apply", 'apply_upgrade', false)
+        cost_value_result = get_value_from_past_step_values(runner, past_step_values, "option_#{option_num}_cost_#{cost_num}_value_to_apply", 'apply_upgrade', false)
         next if cost_value_result.nil?
 
-        cost_mult_type_result = get_value_from_runner_past_results(runner, "option_#{option_num}_cost_#{cost_num}_multiplier_to_apply", 'apply_upgrade', false)
+        cost_mult_type_result = get_value_from_past_step_values(runner, past_step_values, "option_#{option_num}_cost_#{cost_num}_multiplier_to_apply", 'apply_upgrade', false)
 
         next if cost_mult_type_result.nil?
 

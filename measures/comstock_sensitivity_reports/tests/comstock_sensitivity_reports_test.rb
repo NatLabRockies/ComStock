@@ -210,6 +210,138 @@ class ComStockSensitivityReportsTest < Minitest::Test
     assert(run_test(__method__, osm_path, epw_path))
   end
 
+  # sql file with hourly values for a design day and the annual run period, in the EnergyPlus schema
+  # @param annual_values [Hash{Array(String, String) => Array<Double>}] values by [variable, key]
+  def create_sql_file(test_name, annual_values)
+    FileUtils.mkdir_p(run_dir(test_name))
+    path = "#{run_dir(test_name)}/hourly.sql"
+    FileUtils.rm_f(path)
+    epw_file = OpenStudio::EpwFile.new(OpenStudio::Path.new("#{__dir__}/USA_MI_Detroit.City.725375_2012.epw"))
+    sql = OpenStudio::SqlFile.new(OpenStudio::Path.new(path), epw_file, OpenStudio::DateTime.now, OpenStudio::Calendar.new(2012))
+    sql.execute('DELETE FROM EnvironmentPeriods')
+    sql.execute("INSERT INTO EnvironmentPeriods (EnvironmentPeriodIndex, EnvironmentName) VALUES (1, 'DESIGN DAY'), (2, 'ANNUAL')")
+    sql.execute('DELETE FROM ReportDataDictionary')
+    sql.execute('DELETE FROM ReportData')
+    sql.execute('DELETE FROM Time')
+    num_hours = annual_values.values.map(&:size).max
+    (0..num_hours).each { |i| sql.execute("INSERT INTO Time (TimeIndex, EnvironmentPeriodIndex) VALUES (#{i + 1}, #{i.zero? ? 1 : 2})") }
+    annual_values.each_with_index do |((variable, key), values), i|
+      sql.execute("INSERT INTO ReportDataDictionary (ReportDataDictionaryIndex, Name, KeyValue, ReportingFrequency) VALUES (#{i + 1}, '#{variable}', '#{key.gsub("'", "''")}', 'Hourly')")
+      # the design day value must not be included in annual results
+      [99.0, *values].each_with_index { |value, t| sql.execute("INSERT INTO ReportData (TimeIndex, ReportDataDictionaryIndex, Value) VALUES (#{t + 1}, #{i + 1}, #{value})") }
+    end
+    return sql
+  end
+
+  def output_values(test_name)
+    return JSON.parse(File.read("#{run_dir(test_name)}/output.txt")).to_h { |v| [v['name'], v['value']] }
+  end
+
+  # hourly output requests as arrays of [key, variable]
+  def hourly_requests(model)
+    runner = OpenStudio::Measure::OSRunner.new(OpenStudio::WorkflowJSON.new)
+    runner.setLastOpenStudioModel(model)
+    requests = ComStockSensitivityReports.new.energyPlusOutputRequests(runner, OpenStudio::Measure::OSArgumentMap.new)
+    requests = requests.map { |r| (0...r.numFields).map { |i| r.getString(i).to_s } }
+    return requests.select { |fields| fields.last.casecmp?('Hourly') }.map { |fields| fields.first(2) }
+  end
+
+  def test_average_of_empty_array_is_zero
+    measure = ComStockSensitivityReports.new
+    assert_equal(0.0, measure.get_average_from_array([]))
+    assert_in_delta(2.0, measure.get_average_from_array([1, 2, 3]))
+  end
+
+  def test_hourly_outputs_only_requested_where_used
+    model = OpenStudio::Model::Model.new
+    single_speed = OpenStudio::Model::AirLoopHVACUnitarySystem.new(model)
+    single_speed.setName('Single Speed')
+    single_speed.setCoolingCoil(OpenStudio::Model::CoilCoolingDXSingleSpeed.new(model))
+    two_speed = OpenStudio::Model::AirLoopHVACUnitarySystem.new(model)
+    two_speed.setName('Two Speed')
+    two_speed.setCoolingCoil(OpenStudio::Model::CoilCoolingDXTwoSpeed.new(model))
+    multi_speed = OpenStudio::Model::AirLoopHVACUnitarySystem.new(model)
+    multi_speed.setName('Multi (1)')
+    multi_speed.setCoolingCoil(OpenStudio::Model::CoilCoolingDXMultiSpeed.new(model))
+    multi_speed.setHeatingCoil(OpenStudio::Model::CoilHeatingDXMultiSpeed.new(model))
+    { 'CAV Loop' => OpenStudio::Model::FanConstantVolume, 'VAV Loop' => OpenStudio::Model::FanVariableVolume }.each do |name, fan_class|
+      air_loop_hvac = OpenStudio::Model::AirLoopHVAC.new(model)
+      air_loop_hvac.setName(name)
+      fan_class.new(model).addToNode(air_loop_hvac.supplyOutletNode)
+    end
+
+    requests = hourly_requests(model).reject { |_key, variable| variable.start_with?('Site') }
+    # names with regular expression characters are escaped because EnergyPlus would treat them as a pattern
+    expected = [
+      ['VAV Loop', 'Air System Mixed Air Mass Flow Rate'],
+      ['Two Speed', 'Unitary System Cycling Ratio'],
+      ['Two Speed', 'Unitary System Total Cooling Rate'],
+      ['Two Speed', 'Unitary System Part Load Ratio'],
+      ['Multi \\(1\\)', 'Unitary System DX Coil Cycling Ratio'],
+      ['Multi \\(1\\)', 'Unitary System Total Cooling Rate'],
+      ['Multi \\(1\\)', 'Unitary System Total Heating Rate'],
+      ['Multi \\(1\\)', 'Unitary System Part Load Ratio']
+    ]
+    assert_equal(expected.sort, requests.sort)
+  end
+
+  def test_output_variable_key
+    measure = ComStockSensitivityReports.new
+    assert_equal('PSZ-AC 1 100% OA', measure.output_variable_key('PSZ-AC 1 100% OA'))
+    assert_equal('RTU \\(1\\) \\[a\\]', measure.output_variable_key('RTU (1) [a]'))
+  end
+
+  def test_timeseries_aggregate
+    measure = ComStockSensitivityReports.new
+    sql = create_sql_file(__method__, { ['Air System Mixed Air Mass Flow Rate', "BOB'S LOOP"] => [0.0, 2.0, 4.0], ['Site Outdoor Air Drybulb Temperature', 'Environment'] => [1.0, 2.0, 3.0] })
+
+    # keys are matched regardless of case
+    flow = measure.get_timeseries_index(sql, 'Hourly', 'Air System Mixed Air Mass Flow Rate', "Bob's Loop")
+    refute_nil(flow)
+    refute_nil(measure.get_timeseries_index(sql, 'Hourly', 'Site Outdoor Air Drybulb Temperature', 'Environment'))
+    assert_nil(measure.get_timeseries_index(sql, 'Hourly', 'Air System Mixed Air Mass Flow Rate', 'Other Loop'))
+
+    assert_in_delta(3.0, measure.get_timeseries_aggregate(sql, 'ANNUAL', { flow: flow }, 'AVG(flow)', 'flow <> 0'), 1e-9)
+    assert_nil(measure.get_timeseries_aggregate(sql, 'ANNUAL', { flow: flow }, 'AVG(flow)', 'flow > 1000'))
+  ensure
+    sql&.close
+  end
+
+  def test_unitary_system_cycling_averages
+    measure = ComStockSensitivityReports.new
+    runner = OpenStudio::Measure::OSRunner.new(OpenStudio::WorkflowJSON.new)
+    model = OpenStudio::Model::Model.new
+    # part load fraction = 0.8 + 0.2 * part load ratio
+    curve = OpenStudio::Model::CurveLinear.new(model)
+    curve.setCoefficient1Constant(0.8)
+    curve.setCoefficient2x(0.2)
+    cycling_ratio = 'Unitary System DX Coil Cycling Ratio'
+    cooling_rate = 'Unitary System Total Cooling Rate'
+    part_load_ratio = 'Unitary System Part Load Ratio'
+    timeseries = {
+      [cycling_ratio, 'RUNS'] => [0.9, 0.2, 0.4], [cooling_rate, 'RUNS'] => [0.0, 100.0, 200.0], [part_load_ratio, 'RUNS'] => [0.9, 0.5, 1.0],
+      [cycling_ratio, 'NEVER RUNS'] => [0.0, 0.0, 0.0], [cooling_rate, 'NEVER RUNS'] => [0.0, 0.0, 0.0], [part_load_ratio, 'NEVER RUNS'] => [0.0, 0.0, 0.0],
+      [cycling_ratio, 'NOT REPORTED'] => [0.9, 0.2, 0.4]
+    }
+    sql = create_sql_file(__method__, timeseries)
+    averages = lambda do |name|
+      unitary_system = OpenStudio::Model::AirLoopHVACUnitarySystem.new(model)
+      unitary_system.setName(name)
+      measure.get_unitary_system_cycling_averages(runner, sql, 'ANNUAL', unitary_system, cycling_ratio, cooling_rate, curve)
+    end
+
+    # only hours with cooling are included
+    avg_cycling_ratio, avg_excess_electricity_pcnt = averages.call('Runs')
+    assert_in_delta(0.3, avg_cycling_ratio, 1e-9)
+    assert_in_delta(5.0, avg_excess_electricity_pcnt, 1e-9)
+    # a system that never cools has no average, rather than NaN
+    assert_nil(averages.call('Never Runs'))
+    # missing timeseries are skipped rather than raising
+    assert_nil(averages.call('Not Reported'))
+  ensure
+    sql&.close
+  end
+
   def test_propane_boiler
     # propane_boiler
     puts "\n######\nTEST:#{__method__}\n######\n"
@@ -224,6 +356,14 @@ class ComStockSensitivityReportsTest < Minitest::Test
     osm_path = "#{__dir__}/bldg0146294.osm"
     epw_path = "#{__dir__}/USA_MD_Baltimore-Washington.Intl.AP.724060_TMY3.epw"
     assert(run_test(__method__, osm_path, epw_path))
+
+    # a capacity averaged over systems can not exceed their combined capacity
+    values = output_values(__method__)
+    ['indoor_unit_cooling', 'indoor_unit_heating', 'outdoor_unit_cooling', 'outdoor_unit_heating'].each do |type|
+      average = values["com_report_hvac_vrf_area_average_#{type}_capacity_w"]
+      assert(average.positive?)
+      assert_operator(average, :<, values["com_report_hvac_vrf_total_#{type}_capacity_w"])
+    end
   end
 
   def test_multispeed_heat_pump

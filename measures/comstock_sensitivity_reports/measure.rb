@@ -127,7 +127,6 @@ class ComStockSensitivityReports < OpenStudio::Measure::ReportingMeasure
     end
 
     # request zone variables for the run period
-    result << OpenStudio::IdfObject.load("Output:Variable,*,Zone Electric Equipment #{elec} Energy,RunPeriod;").get
     result << OpenStudio::IdfObject.load('Output:Variable,*,Zone People Occupant Count,RunPeriod;').get
 
     # request service water heating use
@@ -172,25 +171,40 @@ class ComStockSensitivityReports < OpenStudio::Measure::ReportingMeasure
     result << OpenStudio::IdfObject.load('Output:Variable,*,VRF Heat Pump Heat Recovery Energy,RunPeriod;').get # J
     result << OpenStudio::IdfObject.load('Output:Variable,*,Air System Outdoor Air Mass Flow Rate,RunPeriod;').get
     result << OpenStudio::IdfObject.load('Output:Variable,*,Air System Mixed Air Mass Flow Rate,RunPeriod;').get # kg/s
-    result << OpenStudio::IdfObject.load("Output:Variable,*,Air System Mixed Air Mass Flow Rate,#{timeseries_timestep};").get # kg/s
     result << OpenStudio::IdfObject.load("Output:Variable,*,Water Heater #{elec} Energy,RunPeriod;").get # J
     result << OpenStudio::IdfObject.load("Output:Variable,*,Water Heater #{gas} Energy,RunPeriod;").get # J
     result << OpenStudio::IdfObject.load("Output:Variable,*,Water Heater #{fuel_oil} Energy,RunPeriod;").get # J
     result << OpenStudio::IdfObject.load('Output:Variable,*,Water Heater Propane Energy,RunPeriod;').get # J
     result << OpenStudio::IdfObject.load('Output:Variable,*,Water Heater Heating Energy,RunPeriod;').get # J
     result << OpenStudio::IdfObject.load('Output:Variable,*,Water Heater Unmet Demand Heat Transfer Energy,RunPeriod;').get # J
-    result << OpenStudio::IdfObject.load("Output:Variable,*,Unitary System DX Coil Cycling Ratio,#{timeseries_timestep};").get # -
-    result << OpenStudio::IdfObject.load("Output:Variable,*,Unitary System Cycling Ratio,#{timeseries_timestep};").get # -
-    result << OpenStudio::IdfObject.load("Output:Variable,*,Unitary System Part Load Ratio,#{timeseries_timestep};").get # -
-    result << OpenStudio::IdfObject.load("Output:Variable,*,Unitary System Total Cooling Rate,#{timeseries_timestep};").get # W
-    result << OpenStudio::IdfObject.load("Output:Variable,*,Unitary System Total Heating Rate,#{timeseries_timestep};").get # W
-    result << OpenStudio::IdfObject.load("Output:Variable,*,Unitary System Electricity Rate,#{timeseries_timestep};").get # W
     if model.version > OpenStudio::VersionString.new('3.3.0')
       result << OpenStudio::IdfObject.load('Output:Variable,*,Cooling Coil Total Water Heating Energy,RunPeriod;').get # J
       result << OpenStudio::IdfObject.load('Output:Variable,*,Cooling Coil Water Heating Electricity Energy,RunPeriod;').get # J
     else
       result << OpenStudio::IdfObject.load('Output:Variable,*,Heating Coil Total Water Heating Energy,RunPeriod;').get # J
       result << OpenStudio::IdfObject.load('Output:Variable,*,Heating Coil Water Heating Electricity Energy,RunPeriod;').get # J
+    end
+
+    # Timeseries outputs are expensive: every series is written to both the sql and eso files, and the eso file is
+    # converted in full by TimeseriesCSVExport. Request them by name, only for the equipment that uses them in the run method.
+    # request mixed air flow rate for air loops with a variable volume supply fan
+    model.getAirLoopHVACs.sort.each do |air_loop_hvac|
+      next unless air_loop_hvac_variable_volume_supply_fan?(air_loop_hvac)
+
+      result << OpenStudio::IdfObject.load("Output:Variable,#{output_variable_key(air_loop_hvac.name.get)},Air System Mixed Air Mass Flow Rate,#{timeseries_timestep};").get # kg/s
+    end
+
+    # request cycling variables for unitary systems with two speed or multi speed DX coils
+    model.getAirLoopHVACUnitarySystems.sort.each do |unitary_system|
+      cooling_variable = unitary_system_cooling_cycling_ratio_variable(unitary_system)
+      heating_variable = unitary_system_heating_cycling_ratio_variable(unitary_system)
+      variables = []
+      variables.push(cooling_variable, 'Unitary System Total Cooling Rate') unless cooling_variable.nil? # -, W
+      variables.push(heating_variable, 'Unitary System Total Heating Rate') unless heating_variable.nil? # -, W
+      variables << 'Unitary System Part Load Ratio' unless variables.empty? # -
+      variables.uniq.each do |variable|
+        result << OpenStudio::IdfObject.load("Output:Variable,#{output_variable_key(unitary_system.name.get)},#{variable},#{timeseries_timestep};").get
+      end
     end
 
     # request zoneHVACComponents mixed air and outdoor air nodes mass flow rate
@@ -210,11 +224,11 @@ class ComStockSensitivityReports < OpenStudio::Measure::ReportingMeasure
 
       base_obj_name = actual_zone_hvac.name.get
       outlet_node = actual_zone_hvac.outletNode.get
-      result << OpenStudio::IdfObject.load("Output:Variable, #{outlet_node.name.get}, System Node Mass Flow Rate,RunPeriod;").get # kg/s
+      result << OpenStudio::IdfObject.load("Output:Variable, #{output_variable_key(outlet_node.name.get)}, System Node Mass Flow Rate,RunPeriod;").get # kg/s
       if actual_zone_hvac.respond_to?('outdoorAirMixerName')
-        result << OpenStudio::IdfObject.load("Output:Variable,#{base_obj_name} OA Node, System Node Mass Flow Rate,RunPeriod;").get # kg/s
+        result << OpenStudio::IdfObject.load("Output:Variable,#{output_variable_key(base_obj_name)} OA Node, System Node Mass Flow Rate,RunPeriod;").get # kg/s
       elsif actual_zone_hvac.respond_to?('vrfSystem')
-        result << OpenStudio::IdfObject.load("Output:Variable,#{base_obj_name} Outdoor Air Node, System Node Mass Flow Rate,RunPeriod;").get # kg/s
+        result << OpenStudio::IdfObject.load("Output:Variable,#{output_variable_key(base_obj_name)} Outdoor Air Node, System Node Mass Flow Rate,RunPeriod;").get # kg/s
       else
         next
       end
@@ -224,8 +238,8 @@ class ComStockSensitivityReports < OpenStudio::Measure::ReportingMeasure
     # used to calculate DX heating load during timesteps when the gas coil is also heating
     # requested only for these coils to limit output size
     hybrid_heating_coil_pairs(model).each do |pair|
-      result << OpenStudio::IdfObject.load("Output:Variable,#{pair[:dx_coil]},Heating Coil Heating Energy,Timestep;").get # J
-      result << OpenStudio::IdfObject.load("Output:Variable,#{pair[:gas_coil]},Heating Coil Heating Energy,Timestep;").get # J
+      result << OpenStudio::IdfObject.load("Output:Variable,#{output_variable_key(pair[:dx_coil])},Heating Coil Heating Energy,Timestep;").get # J
+      result << OpenStudio::IdfObject.load("Output:Variable,#{output_variable_key(pair[:gas_coil])},Heating Coil Heating Energy,Timestep;").get # J
     end
 
     # result << OpenStudio::IdfObject.load("Output:Variable,*,Fan #{elec} Energy,RunPeriod;").get # J
@@ -325,22 +339,99 @@ class ComStockSensitivityReports < OpenStudio::Measure::ReportingMeasure
     end
   end
 
-  def convert_timeseries_to_list(timeseries)
-    if timeseries.is_initialized
-      ts_list = []
-      vals = timeseries.get.values
-      for i in 0..(vals.size - 1)
-        ts_list << vals[i]
-      end
-    end
-    return ts_list
+  # EnergyPlus reports object names in upper case, but some keys such as 'Environment' in mixed case
+  # @return [Integer] sql data dictionary index of a timeseries, or nil if it was not reported
+  def get_timeseries_index(sql, reporting_frequency, variable, key)
+    name, key_value = [variable, key].map { |s| s.gsub("'", "''") }
+    index = sql.execAndReturnFirstInt("SELECT ReportDataDictionaryIndex FROM ReportDataDictionary WHERE Name = '#{name}' AND KeyValue = '#{key_value}' COLLATE NOCASE AND ReportingFrequency = '#{reporting_frequency}'")
+    return index.is_initialized ? index.get : nil
   end
 
+  # Subquery with one row per timestep and one column per timeseries.
+  # Aggregating timeseries in sql is several times faster than SqlFile.timeSeries, which builds an object from every row.
+  #
+  # @param env_period [String] environment period name
+  # @param indexes [Hash{Symbol => Integer}] data dictionary index by column name
+  # @return [String] subquery
+  def timeseries_subquery(env_period, indexes)
+    columns = indexes.map { |column, index| "MAX(CASE WHEN ReportData.ReportDataDictionaryIndex = #{index} THEN ReportData.Value END) AS #{column}" }
+    # cross join makes sqlite look up the requested timeseries first, rather than starting from every timestep
+    return "(SELECT #{columns.join(', ')} FROM ReportData CROSS JOIN Time ON Time.TimeIndex = ReportData.TimeIndex " \
+           "WHERE ReportData.ReportDataDictionaryIndex IN (#{indexes.values.join(', ')}) " \
+           "AND Time.EnvironmentPeriodIndex = (SELECT EnvironmentPeriodIndex FROM EnvironmentPeriods WHERE EnvironmentName = '#{env_period.gsub("'", "''")}') " \
+           'GROUP BY ReportData.TimeIndex)'
+  end
+
+  # @param aggregate [String] sql aggregate expression, such as 'AVG(flow)'
+  # @param condition [String] sql condition selecting the timesteps to include
+  # @return [Double] aggregate value, or nil if no timesteps meet the condition
+  def get_timeseries_aggregate(sql, env_period, indexes, aggregate, condition)
+    # OpenStudio reads a null result as zero, so leave out nulls
+    value = sql.execAndReturnFirstDouble("SELECT value FROM (SELECT #{aggregate} AS value FROM #{timeseries_subquery(env_period, indexes)} WHERE #{condition}) WHERE value IS NOT NULL")
+    return value.is_initialized ? value.get : nil
+  end
+
+  # @return [Double] average of the array, or 0.0 if it is empty
   def get_average_from_array(array)
-    sum = array.sum
-    count = array.size
-    average = sum.to_f / count
-    return average
+    return 0.0 if array.empty?
+
+    return array.sum.to_f / array.size
+  end
+
+  # EnergyPlus treats an output variable key containing regular expression characters as a pattern,
+  # so escape them to match the object name literally
+  # @param name [String] object name
+  # @return [String] Output:Variable key value
+  def output_variable_key(name)
+    return name.gsub(/[*+?()|\[\]{}^$\\.]/) { |char| "\\#{char}" }
+  end
+
+  # @return [Boolean] true if the air loop has a variable volume supply fan
+  def air_loop_hvac_variable_volume_supply_fan?(air_loop_hvac)
+    supply_fan = air_loop_hvac.supplyFan
+    return supply_fan.is_initialized && supply_fan.get.to_FanVariableVolume.is_initialized
+  end
+
+  # EnergyPlus reports the cycling ratio under a different variable name depending on the coil type
+  # @return [String] cooling cycling ratio variable name, or nil if cycling is not reported for this cooling coil type
+  def unitary_system_cooling_cycling_ratio_variable(unitary_system)
+    return nil unless unitary_system.coolingCoil.is_initialized
+
+    coil = unitary_system.coolingCoil.get
+    return 'Unitary System Cycling Ratio' if coil.to_CoilCoolingDXTwoSpeed.is_initialized
+    return 'Unitary System DX Coil Cycling Ratio' if coil.to_CoilCoolingDXMultiSpeed.is_initialized
+
+    return nil
+  end
+
+  # @return [String] heating cycling ratio variable name, or nil if cycling is not reported for this heating coil type
+  def unitary_system_heating_cycling_ratio_variable(unitary_system)
+    return nil unless unitary_system.heatingCoil.is_initialized
+    return 'Unitary System DX Coil Cycling Ratio' if unitary_system.heatingCoil.get.to_CoilHeatingDXMultiSpeed.is_initialized
+
+    return nil
+  end
+
+  # Average cycling ratio and excess electricity use due to cycling over the hours a unitary system runs in one mode
+  # @param load_rate_variable [String] variable that is positive when the system runs in the mode of interest
+  # @param curve_plr_to_plf [OpenStudio::Model::Curve] part load fraction correlation curve
+  # @return [Array<Double>] average cycling ratio (-) and average excess electricity (%),
+  #   or nil if the timeseries are not available or the system never runs in this mode
+  def get_unitary_system_cycling_averages(runner, sql, env_period, unitary_system, cycling_ratio_variable, load_rate_variable, curve_plr_to_plf)
+    indexes = { cycling_ratio: cycling_ratio_variable, load_rate: load_rate_variable, part_load_ratio: 'Unitary System Part Load Ratio' }
+    indexes = indexes.transform_values { |variable| get_timeseries_index(sql, timeseries_timestep, variable, unitary_system.name.get) }
+    if indexes.values.any?(&:nil?)
+      runner.registerWarning("Timeseries needed for '#{cycling_ratio_variable}' not available for unitary system '#{unitary_system.name}'.")
+      return nil
+    end
+
+    avg_cycling_ratio = get_timeseries_aggregate(sql, env_period, indexes, 'AVG(cycling_ratio)', 'load_rate > 0')
+    return nil if avg_cycling_ratio.nil?
+
+    # excess electricity as a fraction of electricity used is one minus the part load fraction
+    part_load_ratios = sql.execAndReturnVectorOfDouble("SELECT part_load_ratio FROM #{timeseries_subquery(env_period, indexes)} WHERE load_rate > 0").get
+    avg_excess_electricity_pcnt = get_average_from_array(part_load_ratios.map { |plr| (1.0 - curve_plr_to_plf.evaluate(plr)) * 100.0 })
+    return avg_cycling_ratio, avg_excess_electricity_pcnt
   end
 
   def get_cooling_coil_curves(runner, coil)
@@ -692,8 +783,8 @@ class ComStockSensitivityReports < OpenStudio::Measure::ReportingMeasure
       gas = 'NaturalGas'
     end
 
-    # build standard to access methods
-    std = Standard.build('ComStock 90.1-2013')
+    # access methods shared by all standards; Standard.build would also load the data of a specific template, which is not used here
+    std = Standard.new
 
     standard_air_density = 1.225 #kg/m3, using standard air density since need a single value
 
@@ -871,7 +962,7 @@ class ComStockSensitivityReports < OpenStudio::Measure::ReportingMeasure
     var_val_query = "SELECT Value FROM TabularDataWithStrings WHERE ReportName = 'LightingSummary' AND ReportForString = 'Entire Facility' AND TableName = 'Exterior Lighting' AND RowName = 'Exterior Lighting Total' AND ColumnName = 'Total Watts'"
     val = sql.execAndReturnFirstDouble(var_val_query)
     if val.is_initialized
-      exterior_lighting_power_w = sql.execAndReturnFirstDouble(var_val_query).get
+      exterior_lighting_power_w = val.get
       runner.registerValue('com_report_exterior_lighting_power_w', exterior_lighting_power_w, 'W')
     else
       runner.registerWarning('Total exterior lighting power not available.')
@@ -927,7 +1018,6 @@ class ComStockSensitivityReports < OpenStudio::Measure::ReportingMeasure
     # Interior electric equipment calculations
     total_zone_electric_equipment_area_m2 = 0.0
     total_zone_electric_equipment_power_w = 0.0
-    total_zone_electric_equipment_energy_gj = 0
     model.getThermalZones.sort.each do |zone|
       # get design plug load power
       zone_electric_equipment_power_w = 0.0
@@ -951,30 +1041,6 @@ class ComStockSensitivityReports < OpenStudio::Measure::ReportingMeasure
 
       total_zone_electric_equipment_area_m2 += floor_area_m2
       total_zone_electric_equipment_power_w += zone_electric_equipment_power_w
-
-      # get zone electric equipment energy (may include kitchen or elevator equipment)
-      zone_electric_equipment_energy_gj = 0.0
-      var_data_id_query = "SELECT ReportVariableDataDictionaryIndex FROM ReportVariableDataDictionary WHERE VariableName = 'Zone Electric Equipment #{elec} Energy' AND ReportingFrequency = 'Run Period' AND KeyValue = '#{zone.name.get.to_s.upcase}'"
-      var_data_id = sql.execAndReturnFirstDouble(var_data_id_query)
-      if var_data_id.is_initialized
-        var_val_query = "SELECT VariableValue FROM ReportVariableData WHERE ReportVariableDataDictionaryIndex = '#{var_data_id.get}'"
-        val = sql.execAndReturnFirstDouble(var_val_query)
-        if val.is_initialized
-          zone_electric_equipment_energy_gj = val.get
-        else
-          runner.registerWarning("'Zone Electric Equipment #{elec} Energy' value not available for zone '#{zone.name}'.")
-        end
-      else
-        runner.registerWarning("'Zone Electric Equipment #{elec} Energy' data index not available for zone '#{zone.name}'.  Trying to use meter data instead.")
-        var_val_query = "SELECT Value FROM TabularDataWithStrings WHERE ReportName = 'EnergyMeters' AND RowName = 'InteriorEquipment:Electricity:Zone:#{zone.name.to_s.upcase}' AND ColumnName = 'Electricity Annual Value' AND Units = 'GJ'"
-        val = sql.execAndReturnFirstDouble(var_val_query)
-        if val.is_initialized
-          zone_electric_equipment_energy_gj = val.get
-        else
-          runner.registerWarning("'Zone Electric Equipment #{elec} Energy' value not available for zone '#{zone.name}'.")
-        end
-      end
-      total_zone_electric_equipment_energy_gj += zone_electric_equipment_energy_gj
     end
 
     # Whole building level plug load, minus elevators
@@ -996,7 +1062,6 @@ class ComStockSensitivityReports < OpenStudio::Measure::ReportingMeasure
       interior_electric_equipment_eflh = (total_bldg_electric_equipment_energy_gj * 1e9) / (total_zone_electric_equipment_power_w * 3600.0)
       runner.registerValue('com_report_interior_electric_equipment_eflh', interior_electric_equipment_eflh, 'hr')
       # runner.registerInfo("total_bldg_electric_equipment_energy_gj: #{total_bldg_electric_equipment_energy_gj}")
-      # runner.registerInfo("total_zone_electric_equipment_energy_gj: #{total_zone_electric_equipment_energy_gj}")
       # runner.registerInfo("total_zone_electric_equipment_power_w: #{total_zone_electric_equipment_power_w}")
     else
       runner.registerWarning('Interior electric equipment power is not available; cannot calculate equivalent full load hours.')
@@ -1101,9 +1166,6 @@ class ComStockSensitivityReports < OpenStudio::Measure::ReportingMeasure
       # get Air System Outdoor Air Mass Flow Rate
       air_loop_oa_mass_flow_rate_kg_s = sql_get_report_variable_data_double(runner, sql, air_loop_hvac, 'Air System Outdoor Air Mass Flow Rate')
 
-      # get Air System Outdoor Air Economizer Status
-      air_loop_econ_status = sql_get_report_variable_data_double(runner, sql, air_loop_hvac, 'Air System Outdoor Air Economizer Status')
-
       # get Air System Mixed Air Mass Flow Rate
       air_loop_mass_flow_rate_kg_s = sql_get_report_variable_data_double(runner, sql, air_loop_hvac, 'Air System Mixed Air Mass Flow Rate')
 
@@ -1177,14 +1239,11 @@ class ComStockSensitivityReports < OpenStudio::Measure::ReportingMeasure
         }
       end
 
-      # Get airflow time series for average flow rate
-      ts_ahu_ma_flow_rate_kg_s = sql.timeSeries(ann_env_pd, timeseries_timestep, 'Air System Mixed Air Mass Flow Rate', air_loop_hvac.name.to_s.upcase)
-      ts_ahu_ma_flow_rate_kg_s_list = convert_timeseries_to_list(ts_ahu_ma_flow_rate_kg_s)
-
-      unless ts_ahu_ma_flow_rate_kg_s_list.nil?
-        average_non_zero_loop_mass_flow_kg_s = ts_ahu_ma_flow_rate_kg_s_list.reject(&:zero?).sum.to_f / ts_ahu_ma_flow_rate_kg_s_list.reject(&:zero?).count
-      else
-        average_non_zero_loop_mass_flow_kg_s = 0.0
+      # Get airflow time series for average flow rate, only requested for variable volume fans
+      average_non_zero_loop_mass_flow_kg_s = 0.0
+      if fan_var_vol
+        flow_index = get_timeseries_index(sql, timeseries_timestep, 'Air System Mixed Air Mass Flow Rate', air_loop_hvac.name.get)
+        average_non_zero_loop_mass_flow_kg_s = get_timeseries_aggregate(sql, ann_env_pd, { flow: flow_index }, 'AVG(flow)', 'flow <> 0') || 0.0 unless flow_index.nil?
       end
 
       # Add to weighted
@@ -1782,6 +1841,8 @@ class ComStockSensitivityReports < OpenStudio::Measure::ReportingMeasure
       vrf_area_m2 = 0.0
       vrf_cooling_load_j = 0.0
       vrf_heating_load_j = 0.0
+      vrf_supplemental_electric_j = 0.0
+      vrf_supplemental_gas_j = 0.0
       indoor_unit_cooling_capacity_w = 0.0
       indoor_unit_heating_capacity_w = 0.0
       vrf.terminals.each do |terminal|
@@ -1876,6 +1937,8 @@ class ComStockSensitivityReports < OpenStudio::Measure::ReportingMeasure
           vrf_total_heating_supplemental_load_j += supplemental_coil_heating_energy_j
           vrf_total_heating_supplemental_electric_j += supplemental_electric_j
           vrf_total_heating_supplemental_gas_j += supplemental_gas_j
+          vrf_supplemental_electric_j += supplemental_electric_j
+          vrf_supplemental_gas_j += supplemental_gas_j
         end
 
         # get Zone VRF Air Terminal Total Cooling Energy
@@ -1888,9 +1951,9 @@ class ComStockSensitivityReports < OpenStudio::Measure::ReportingMeasure
       end
       total_vrf_area_m2 += vrf_area_m2
       vrf_total_indoor_unit_cooling_capacity_w += indoor_unit_cooling_capacity_w
-      vrf_area_weighted_indoor_unit_cooling_capacity_w += indoor_unit_cooling_capacity_w * total_vrf_area_m2
+      vrf_area_weighted_indoor_unit_cooling_capacity_w += indoor_unit_cooling_capacity_w * vrf_area_m2
       vrf_total_indoor_unit_heating_capacity_w += indoor_unit_heating_capacity_w
-      vrf_area_weighted_indoor_unit_heating_capacity_w += indoor_unit_heating_capacity_w * total_vrf_area_m2
+      vrf_area_weighted_indoor_unit_heating_capacity_w += indoor_unit_heating_capacity_w * vrf_area_m2
 
       # record equipment counts
       vrf_outdoor_unit_count += 1.0
@@ -1914,7 +1977,7 @@ class ComStockSensitivityReports < OpenStudio::Measure::ReportingMeasure
         runner.registerWarning("VRF cooling capacity not available for vrf '#{vrf.name}'.")
       end
       vrf_total_outdoor_unit_cooling_capacity_w += outdoor_unit_cooling_capacity_w
-      vrf_area_weighted_outdoor_unit_cooling_capacity_w += outdoor_unit_cooling_capacity_w * total_vrf_area_m2
+      vrf_area_weighted_outdoor_unit_cooling_capacity_w += outdoor_unit_cooling_capacity_w * vrf_area_m2
 
       outdoor_unit_heating_capacity_w = 0.0
       if vrf.grossRatedHeatingCapacity.is_initialized
@@ -1925,7 +1988,7 @@ class ComStockSensitivityReports < OpenStudio::Measure::ReportingMeasure
         runner.registerWarning("VRF heating capacity not available for vrf '#{vrf.name}'.")
       end
       vrf_total_outdoor_unit_heating_capacity_w += outdoor_unit_heating_capacity_w
-      vrf_area_weighted_outdoor_unit_heating_capacity_w += outdoor_unit_heating_capacity_w * total_vrf_area_m2
+      vrf_area_weighted_outdoor_unit_heating_capacity_w += outdoor_unit_heating_capacity_w * vrf_area_m2
 
       # get VRF Heat Pump Cooling Electricity Energy
       vrf_cooling_electric_j = sql_get_report_variable_data_double(runner, sql, vrf, 'VRF Heat Pump Cooling Electricity Energy')
@@ -2103,7 +2166,7 @@ class ComStockSensitivityReports < OpenStudio::Measure::ReportingMeasure
       # calculate annual cops
       vrf_cooling_cop = vrf_cooling_electric_j > 0.0 ? vrf_cooling_load_j / vrf_cooling_electric_j : 0.0
       vrf_heating_cop = vrf_heating_electric_j > 0.0 ? vrf_heating_load_j / vrf_heating_electric_j : 0.0
-      vrf_heating_total_input_energy_j = vrf_heating_electric_j + vrf_defrost_electric_j + vrf_crankcase_electric_j + vrf_total_heating_supplemental_electric_j + vrf_total_heating_supplemental_gas_j
+      vrf_heating_total_input_energy_j = vrf_heating_electric_j + vrf_defrost_electric_j + vrf_crankcase_electric_j + vrf_supplemental_electric_j + vrf_supplemental_gas_j
       vrf_heating_total_cop = vrf_heating_total_input_energy_j > 0.0 ? vrf_heating_load_j / vrf_heating_total_input_energy_j : 0.0
 
       # record data
@@ -2900,122 +2963,35 @@ class ComStockSensitivityReports < OpenStudio::Measure::ReportingMeasure
     total_capacity_w_cooling = 0.0
     total_capacity_w_heating = 0.0
     # loop through airloophvac unitary systems
-    model.getAirLoopHVACUnitarySystems.each do |airloopunisys|
-      # initialize variables
-      avg_cycling_ratio_cooling = 0.0
-      avg_cycling_ratio_heating = 0.0
-      capacity_w_cooling = 0.0
-      capacity_w_heating = 0.0
-      avg_excess_electricity_used_in_pcnt_c = 0.0
-      avg_excess_electricity_used_in_pcnt_h = 0.0
-      # get timeseries data from unitary system
-      ts_cycling_ratio_multi_spd = sql.timeSeries(ann_env_pd, timeseries_timestep, 'Unitary System DX Coil Cycling Ratio', airloopunisys.name.to_s.upcase) # dimensionless
-      ts_cycling_ratio_multi_spd = convert_timeseries_to_list(ts_cycling_ratio_multi_spd)
-      ts_cycling_ratio_two_spd = sql.timeSeries(ann_env_pd, timeseries_timestep, 'Unitary System Cycling Ratio', airloopunisys.name.to_s.upcase) # dimensionless
-      ts_cycling_ratio_two_spd = convert_timeseries_to_list(ts_cycling_ratio_two_spd)
-      ts_part_load_ratio = sql.timeSeries(ann_env_pd, timeseries_timestep, 'Unitary System Part Load Ratio', airloopunisys.name.to_s.upcase) # dimensionless
-      ts_part_load_ratio = convert_timeseries_to_list(ts_part_load_ratio)
-      ts_tot_cooling_rate = sql.timeSeries(ann_env_pd, timeseries_timestep, 'Unitary System Total Cooling Rate', airloopunisys.name.to_s.upcase) # W
-      ts_tot_cooling_rate = convert_timeseries_to_list(ts_tot_cooling_rate)
-      ts_tot_heating_rate = sql.timeSeries(ann_env_pd, timeseries_timestep, 'Unitary System Total Heating Rate', airloopunisys.name.to_s.upcase) # W
-      ts_tot_heating_rate = convert_timeseries_to_list(ts_tot_heating_rate)
-      ts_tot_electricity_rate = sql.timeSeries(ann_env_pd, timeseries_timestep, 'Unitary System Electricity Rate', airloopunisys.name.to_s.upcase) # W
-      ts_tot_electricity_rate = convert_timeseries_to_list(ts_tot_electricity_rate)
-
-      if airloopunisys.coolingCoil.is_initialized
-        # get coil object
+    # systems that never run in a mode have no cycling ratio in that mode, and are left out of its capacity weighted average
+    model.getAirLoopHVACUnitarySystems.sort.each do |airloopunisys|
+      # calculation on cooling side
+      cooling_variable = unitary_system_cooling_cycling_ratio_variable(airloopunisys)
+      unless cooling_variable.nil?
         coil_cooling = airloopunisys.coolingCoil.get
-        # get appropriate cycling ratio timeseries depending on coil type
-        ts_cycling_ratio = nil
-        if coil_cooling.to_CoilCoolingDXTwoSpeed.is_initialized
-          ts_cycling_ratio = ts_cycling_ratio_two_spd
-        elsif coil_cooling.to_CoilCoolingDXMultiSpeed.is_initialized
-          ts_cycling_ratio = ts_cycling_ratio_multi_spd
-        end
-        # caculation on cooling side
-        if !ts_cycling_ratio.nil? | ts_tot_cooling_rate.nil?
-          # get coil capacity and cop
+        curve_plr_to_plf_c = get_cooling_coil_curves(runner, coil_cooling)
+        avg_cycling_ratio, avg_excess_electricity_pcnt = get_unitary_system_cycling_averages(runner, sql, ann_env_pd, airloopunisys, cooling_variable, 'Unitary System Total Cooling Rate', curve_plr_to_plf_c)
+        unless avg_cycling_ratio.nil?
           capacity_w_cooling, = get_cooling_coil_capacity_and_cop(runner, model, coil_cooling)
           total_capacity_w_cooling += capacity_w_cooling
-          # get part load fraction correlation curve
-          curve_plr_to_plf_c = get_cooling_coil_curves(runner, coil_cooling)
-          # filter cycling ratio when cooling and calculate average
-          ts_cycling_ratio_filtered = ts_cycling_ratio.zip(ts_tot_cooling_rate).select do |_ai, bi|
-            bi.positive?
-          end.map(&:first)
-          avg_cycling_ratio_cooling = get_average_from_array(ts_cycling_ratio_filtered)
-          # filter part load ratio when cooling
-          ts_part_load_ratio_filtered = ts_part_load_ratio.zip(ts_tot_cooling_rate).select do |_ai, bi|
-            bi.positive?
-          end.map(&:first)
-          # filter electricity used (W) when cooling
-          ts_tot_electricity_rate_filtered = ts_tot_electricity_rate.zip(ts_tot_cooling_rate).select do |_ai, bi|
-            bi.positive?
-          end.map(&:first)
-          # get part load fraction from part load ratio
-          ts_part_load_fraction_filtered = ts_part_load_ratio_filtered.map do |value|
-            curve_plr_to_plf_c.evaluate(value)
-          end
-          # calculate excessive electricity used due to cycling
-          ts_excess_electricity_rate_filtered = ts_tot_electricity_rate_filtered.zip(ts_part_load_fraction_filtered).map do |ai, bi|
-            ai * (1 - bi)
-          end
-          # calculate excessive electricity used due to cycling in % and calculate average
-          ts_excess_electricity_pcnt_filtered = ts_excess_electricity_rate_filtered.zip(ts_tot_electricity_rate_filtered).map do |ai, bi|
-            ai / bi.to_f * 100
-          end
-          avg_excess_electricity_used_in_pcnt_c = get_average_from_array(ts_excess_electricity_pcnt_filtered)
+          cycling_ratio_cooling_weighted_sum += avg_cycling_ratio * capacity_w_cooling
+          cycling_excess_electricity_used_cooling_pcnt += avg_excess_electricity_pcnt * capacity_w_cooling
         end
       end
 
-      # caculation on heating side
-      if airloopunisys.heatingCoil.is_initialized
-        # get coil object
-        coil_heating = airloopunisys.heatingCoil.get
-        # get appropriate cycling ratio timeseries depending on coil type
-        ts_cycling_ratio = nil
-        if coil_heating.to_CoilHeatingDXMultiSpeed.is_initialized
-          ts_cycling_ratio = ts_cycling_ratio_multi_spd
-        end
-        if !ts_cycling_ratio.nil? | ts_tot_heating_rate.nil?
-          # get coil capacity and cop
-          capacity_w_heating, = get_heating_coil_capacity_and_cop(runner, model, coil_heating)
-          total_capacity_w_heating += capacity_w_heating
-          # get part load fraction correlation curve
-          curve_plr_to_plf_h = get_heating_coil_curves(runner, coil_heating)
-          # filter cycling ratio when cooling and calculate average
-          ts_cycling_ratio_filtered = ts_cycling_ratio.zip(ts_tot_heating_rate).select do |_ai, bi|
-            bi.positive?
-          end.map(&:first)
-          avg_cycling_ratio_heating = get_average_from_array(ts_cycling_ratio_filtered)
-          # filter part load ratio when cooling
-          ts_part_load_ratio_filtered = ts_part_load_ratio.zip(ts_tot_heating_rate).select do |_ai, bi|
-            bi.positive?
-          end.map(&:first)
-          # filter electricity used (W) when cooling
-          ts_tot_electricity_rate_filtered = ts_tot_electricity_rate.zip(ts_tot_heating_rate).select do |_ai, bi|
-            bi.positive?
-          end.map(&:first)
-          # get part load fraction from part load ratio
-          ts_part_load_fraction_filtered = ts_part_load_ratio_filtered.map do |value|
-            curve_plr_to_plf_h.evaluate(value)
-          end
-          # calculate excessive electricity used due to cycling
-          ts_excess_electricity_rate_filtered = ts_tot_electricity_rate_filtered.zip(ts_part_load_fraction_filtered).map do |ai, bi|
-            ai * (1 - bi)
-          end
-          # calculate excessive electricity used due to cycling in % and calculate average
-          ts_excess_electricity_pcnt_filtered = ts_excess_electricity_rate_filtered.zip(ts_tot_electricity_rate_filtered).map do |ai, bi|
-            ai / bi.to_f * 100
-          end
-          avg_excess_electricity_used_in_pcnt_h = get_average_from_array(ts_excess_electricity_pcnt_filtered)
-        end
-      end
-      # calculate weighted sum
-      cycling_ratio_cooling_weighted_sum += avg_cycling_ratio_cooling * capacity_w_cooling
-      cycling_ratio_heating_weighted_sum += avg_cycling_ratio_heating * capacity_w_heating
-      cycling_excess_electricity_used_cooling_pcnt += avg_excess_electricity_used_in_pcnt_c * capacity_w_cooling
-      cycling_excess_electricity_used_heating_pcnt += avg_excess_electricity_used_in_pcnt_h * capacity_w_heating
+      # calculation on heating side
+      heating_variable = unitary_system_heating_cycling_ratio_variable(airloopunisys)
+      next if heating_variable.nil?
+
+      coil_heating = airloopunisys.heatingCoil.get
+      curve_plr_to_plf_h = get_heating_coil_curves(runner, coil_heating)
+      avg_cycling_ratio, avg_excess_electricity_pcnt = get_unitary_system_cycling_averages(runner, sql, ann_env_pd, airloopunisys, heating_variable, 'Unitary System Total Heating Rate', curve_plr_to_plf_h)
+      next if avg_cycling_ratio.nil?
+
+      capacity_w_heating, = get_heating_coil_capacity_and_cop(runner, model, coil_heating)
+      total_capacity_w_heating += capacity_w_heating
+      cycling_ratio_heating_weighted_sum += avg_cycling_ratio * capacity_w_heating
+      cycling_excess_electricity_used_heating_pcnt += avg_excess_electricity_pcnt * capacity_w_heating
     end
     # calculate weighted average
     com_report_unitary_sys_cycling_ratio_cooling = total_capacity_w_cooling > 0.0 ? cycling_ratio_cooling_weighted_sum / total_capacity_w_cooling : 0.0
@@ -3037,16 +3013,14 @@ class ComStockSensitivityReports < OpenStudio::Measure::ReportingMeasure
     # zone timestep is used because hourly averages would count DX heating in an entire hour when the gas coil runs for part of it
     com_report_hvac_dx_heating_load_during_hybrid_heating_j = 0.0
     hybrid_heating_coil_pairs(model).each do |pair|
-      dx_heating_j = convert_timeseries_to_list(sql.timeSeries(ann_env_pd, 'Zone Timestep', 'Heating Coil Heating Energy', pair[:dx_coil].upcase))
-      gas_heating_j = convert_timeseries_to_list(sql.timeSeries(ann_env_pd, 'Zone Timestep', 'Heating Coil Heating Energy', pair[:gas_coil].upcase))
-      if dx_heating_j.nil? || gas_heating_j.nil? || dx_heating_j.size != gas_heating_j.size
+      indexes = { dx_heating: pair[:dx_coil], gas_heating: pair[:gas_coil] }
+      indexes = indexes.transform_values { |coil_name| get_timeseries_index(sql, 'Zone Timestep', 'Heating Coil Heating Energy', coil_name) }
+      if indexes.values.any?(&:nil?)
         runner.registerWarning("Zone timestep heating coil energy not available for '#{pair[:unitary_system]}'; excluded from DX heating load during hybrid heating.")
         next
       end
 
-      dx_heating_j.each_with_index do |dx_j, i|
-        com_report_hvac_dx_heating_load_during_hybrid_heating_j += dx_j if gas_heating_j[i] > 0.0
-      end
+      com_report_hvac_dx_heating_load_during_hybrid_heating_j += get_timeseries_aggregate(sql, ann_env_pd, indexes, 'SUM(dx_heating)', 'gas_heating > 0') || 0.0
     end
     runner.registerValue('com_report_hvac_dx_heating_load_during_hybrid_heating_j', com_report_hvac_dx_heating_load_during_hybrid_heating_j)
 
@@ -3078,15 +3052,11 @@ class ComStockSensitivityReports < OpenStudio::Measure::ReportingMeasure
     hdd65f = -999
     cdd50f = -999
     cdd65f = -999
-    oa_temps_f = nil
-    oa_temps_ts = sql.timeSeries(ann_env_pd, 'Hourly', 'Site Outdoor Air Drybulb Temperature', 'Environment')
-    if oa_temps_ts.is_initialized
-      # Put values into array
-      oa_temps_f = []
-      vals = oa_temps_ts.get.values
-      for i in 0..(vals.size - 1)
-        oa_temps_f << OpenStudio.convert(vals[i], 'C', 'F').get
-      end
+    oa_temp_index = get_timeseries_index(sql, 'Hourly', 'Site Outdoor Air Drybulb Temperature', 'Environment')
+    if oa_temp_index
+      # convert from C to F through absolute temperature, as OpenStudio.convert does;
+      # this puts exactly 10 C a rounding error below 50 F, so those hours count as below 50 F
+      oa_temps_f = sql.execAndReturnVectorOfDouble("SELECT (oa_temp + 273.15) * 1.8 - 459.67 FROM #{timeseries_subquery(ann_env_pd, { oa_temp: oa_temp_index })}").get
       hours_below_minus_20_F = oa_temps_f.count { |val| val < -20.0 }
       hours_below_0_F = oa_temps_f.count { |val| val < 0.0 }
       hours_below_5_F = oa_temps_f.count { |val| val < 5.0 }
@@ -3215,7 +3185,7 @@ class ComStockSensitivityReports < OpenStudio::Measure::ReportingMeasure
       capacity_w = 0.0
       if heat_pump.referenceCapacity.is_initialized
         capacity_w = heat_pump.referenceCapacity.get
-      elsif boiler.autosizedReferenceCapacity.is_initialized
+      elsif heat_pump.autosizedReferenceCapacity.is_initialized
         capacity_w = heat_pump.autosizedReferenceCapacity.get
       else
         runner.registerWarning("Capacity not available for HeatPumpPlantLoopEIRCooling '#{heat_pump.name}'.")
@@ -3277,7 +3247,7 @@ class ComStockSensitivityReports < OpenStudio::Measure::ReportingMeasure
       capacity_w = 0.0
       if heat_pump.referenceCapacity.is_initialized
         capacity_w = heat_pump.referenceCapacity.get
-      elsif boiler.autosizedReferenceCapacity.is_initialized
+      elsif heat_pump.autosizedReferenceCapacity.is_initialized
         capacity_w = heat_pump.autosizedReferenceCapacity.get
       else
         runner.registerWarning("Capacity not available for HeatPumpPlantLoopEIRHeating '#{heat_pump.name}'.")
@@ -3348,10 +3318,11 @@ class ComStockSensitivityReports < OpenStudio::Measure::ReportingMeasure
         if component.to_GroundHeatExchangerVertical.is_initialized
           is_ground_loop = true
           ghx = component.to_GroundHeatExchangerVertical.get
-          num_boreholes += ghx.numberofBoreHoles.is_initialized ? ghx.numberofBoreHoles.get : 0.0
+          ghx_num_boreholes = ghx.numberofBoreHoles.is_initialized ? ghx.numberofBoreHoles.get : 0.0
+          num_boreholes += ghx_num_boreholes
           borehole_depth_m = ghx.boreHoleLength.is_initialized ? ghx.boreHoleLength.get : 0.0
           borehole_depth_ft = OpenStudio.convert(borehole_depth_m, 'm', 'ft').get
-          total_borehole_depth_ft += borehole_depth_ft
+          total_borehole_depth_ft += borehole_depth_ft * ghx_num_boreholes
           ghx_design_flow_rate_m3_per_s = ghx.designFlowRate.is_initialized ? ghx.designFlowRate.get : 0.0
           ghx_design_flow_rate_ft3_per_min = OpenStudio.convert(ghx_design_flow_rate_m3_per_s, 'm^3/s', 'ft^3/min').get
           total_ghx_design_flow_rate_ft3_per_min += ghx_design_flow_rate_ft3_per_min
@@ -3390,7 +3361,7 @@ class ComStockSensitivityReports < OpenStudio::Measure::ReportingMeasure
       heat_exchanger_weighted_demand_outlet_temperature_c += heat_exchanger_energy_j * heat_exchanger_demand_outlet_temperature_c
     end
     runner.registerValue('com_report_hvac_ghx_num_boreholes', num_boreholes)
-    average_borehole_depth_ft = num_boreholes > 0.0 ? total_borehole_depth_ft.to_f : 0.0
+    average_borehole_depth_ft = num_boreholes > 0.0 ? total_borehole_depth_ft / num_boreholes : 0.0
     runner.registerValue('com_report_hvac_ghx_average_borehole_depth_ft', average_borehole_depth_ft)
     average_ghx_design_flow_rate_ft3_per_min = num_boreholes > 0.0 ? total_ghx_design_flow_rate_ft3_per_min / num_boreholes.to_f : 0.0
     runner.registerValue('com_report_hvac_average_ghx_design_flow_rate_ft3_per_min', average_ghx_design_flow_rate_ft3_per_min)
@@ -3712,7 +3683,7 @@ class ComStockSensitivityReports < OpenStudio::Measure::ReportingMeasure
       if volume_gal == 0.0
         runner.registerWarning("Heat pump water heater #{hpwh} has a zero gallon tank.")
       elsif  volume_gal < 40.0
-        heat_pump_water_heater_0_to_40_gal_capacity_w = heating_capacity_w * volume_gal
+        heat_pump_water_heater_0_to_40_gal_capacity_w += heating_capacity_w * volume_gal
         heat_pump_water_heater_0_to_40_gal_cop += hpwh_cop * hpwh_total_output_energy_j
         heat_pump_water_heater_0_to_40_gal_output_j += hpwh_total_output_energy_j
         heat_pump_water_heater_0_to_40_gal_input_j += hpwh_total_input_energy_j
