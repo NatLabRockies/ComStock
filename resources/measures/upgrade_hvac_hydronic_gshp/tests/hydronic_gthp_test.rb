@@ -1109,6 +1109,33 @@ class HydronicGTHPTest < Minitest::Test
     assert(economizer.plantLoop.is_initialized && economizer.secondaryPlantLoop.empty?)
   end
 
+  # The scheme of a loop keeps what stays on the loop. The heat exchanger is not in it and does without, as nothing controls it
+  def test_loops_with_an_operation_scheme
+    model = small_vav_model
+    boiler = only(model.getBoilerHotWaters)
+    chiller = only(model.getChillerElectricEIRs)
+    hot_water_loop = plant_loop(model, 'Hot Water Loop')
+    chilled_water_loop = plant_loop(model, 'Chilled Water Loop')
+    heating = OpenStudio::Model::PlantComponentTemperatureSource.new(model)
+    cooling = OpenStudio::Model::PlantComponentTemperatureSource.new(model)
+    hot_water_loop.addSupplyBranchForComponent(heating)
+    chilled_water_loop.addSupplyBranchForComponent(cooling)
+    heating_scheme = OpenStudio::Model::PlantEquipmentOperationHeatingLoad.new(model)
+    [boiler, heating].each { |equipment| heating_scheme.addEquipment(equipment) }
+    hot_water_loop.setPlantEquipmentOperationHeatingLoad(heating_scheme)
+    cooling_scheme = OpenStudio::Model::PlantEquipmentOperationCoolingLoad.new(model)
+    [chiller, cooling].each { |equipment| cooling_scheme.addEquipment(equipment) }
+    chilled_water_loop.setPlantEquipmentOperationCoolingLoad(cooling_scheme)
+    result, = apply_with_stubbed_runs(__method__, model)
+    assert_equal('Success', result.value.valueName, result.stepErrors.join)
+    { hot_water_loop => [hot_water_loop.plantEquipmentOperationHeatingLoad, heating],
+      chilled_water_loop => [chilled_water_loop.plantEquipmentOperationCoolingLoad, cooling] }.each do |loop, (scheme, stays)|
+      assert_equal([stays.handle], scheme.get.equipment(scheme.get.maximumUpperLimit).map(&:handle), loop.nameString)
+      exchanger = only(loop.supplyComponents('OS:HeatExchanger:FluidToFluid'.to_IddObjectType))
+      assert_equal('UncontrolledOn', exchanger.to_HeatExchangerFluidToFluid.get.controlType)
+    end
+  end
+
   # There is no other setpoint to give the hot water loop, so this is an error, and one before the first run
   def test_keep_setpoint_with_a_boiler
     model = small_vav_model
