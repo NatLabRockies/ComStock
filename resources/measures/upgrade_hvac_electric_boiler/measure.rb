@@ -64,6 +64,26 @@ class ElectricResistanceBoilers < OpenStudio::Measure::ModelMeasure
   end
   ## END USER ARGS -----------------------------------------------------------------------------------------------------
 
+  # The HVAC creator spec of the upgrade: every boiler becomes an electric one where it is. See
+  # OpenstudioStandards::HVAC.apply_hvac, and docs/HVACCreator.md of comstock-typical, for what it can hold.
+  #
+  # @return [Hash] the spec
+  def upgrade_spec
+    {
+      retrofit_info: [{
+        operation: 'change', select: { what: 'component', type: 'BoilerHotWater' },
+        # should not make a difference if running standalone measure, but could downsize if run with other upgrades.
+        autosize: true,
+        set: {
+          obj_type: 'BoilerHotWater', fuel_type: 'Electricity', eff: 1.0,
+          # linear performance curve EIR = 0.02*PLR + 0.98 (from MASControl3 database)
+          # TODO: the boiler takes this as a curve of efficiency, not of EIR, so the efficiency falls at part load where the EIR should
+          eff_curve: { type: 'Linear', name: 'Electric Boiler Efficiency Curve', coefficients: [0.98, 0.02] }
+        }
+      }]
+    }
+  end
+
   # define what happens when the measure is run
   def run(model, runner, user_arguments)
     super(model, runner, user_arguments)
@@ -78,35 +98,22 @@ class ElectricResistanceBoilers < OpenStudio::Measure::ModelMeasure
       return true
     end
 
-    # create new linear performance curve EIR = 0.02*PLR + 0.98 (from MASControl3 database)
-    elec_boiler_curve = OpenStudio::Model::CurveLinear.new(model)
-    elec_boiler_curve.setName('Electric Boiler Efficiency Curve')
-    elec_boiler_curve.setCoefficient1Constant(0.98)
-    elec_boiler_curve.setCoefficient2x(0.02)
-
     boilers = model.getBoilerHotWaters
     boilers.each do |boiler|
-      # get existing fuel type and efficiency
-      existing_boiler_fuel_type = boiler.fuelType
-      existing_boiler_efficiency = boiler.nominalThermalEfficiency
-      existing_boiler_capacity = boiler.nominalCapacity
-
-      runner.registerInfo("Existing boiler #{boiler.name} has nominal efficiency #{existing_boiler_efficiency}, fuel type #{existing_boiler_fuel_type}, and nominal capacity #{existing_boiler_capacity} W.")
-
-      # set fuel to electricity and efficiency to 1.0 to reflect electric boiler
-      boiler.setFuelType('Electricity')
-      boiler.setNominalThermalEfficiency(1.0)
-
-      # set new performance curve
-      boiler.setNormalizedBoilerEfficiencyCurve(elec_boiler_curve)
-
-      # autosize the boiler capacity. should not make a difference if running standalone measure, but could downsize if run with other upgrades.
-      boiler.autosizeNominalCapacity
-      boiler.autosizeDesignWaterFlowRate
-
-      # rename boiler
-      boiler.setName('Electric Boiler Thermal Eff 1.0')
+      runner.registerInfo("Existing boiler #{boiler.name} has nominal efficiency #{boiler.nominalThermalEfficiency}, fuel type #{boiler.fuelType}, and nominal capacity #{boiler.nominalCapacity} W.")
     end
+
+    begin
+      # strict, so that a part of the spec that would have no effect is an error too. No trial build in a copy of the model: a measure
+      # that fails stops the workflow, so the model need not be kept as it was
+      OpenstudioStandards::HVAC.apply_hvac(model, upgrade_spec, strict: true, trial: false)
+    rescue ArgumentError => e
+      runner.registerError("Could not upgrade the boilers: #{e.message}")
+      return false
+    end
+
+    # rename the boilers. All get the same name, which OpenStudio numbers
+    boilers.each { |boiler| boiler.setName('Electric Boiler Thermal Eff 1.0') }
 
     # Register final condition
     runner.registerFinalCondition("The building finished with #{num_boilers} electric boilers.")

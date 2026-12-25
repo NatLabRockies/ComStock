@@ -64,6 +64,56 @@ class CondensingBoilers < OpenStudio::Measure::ModelMeasure
   end
   ## END USER ARGS -----------------------------------------------------------------------------------------------------
 
+  # Whether a boiler is a supplemental boiler located on a condenser loop, whose loop temperatures stay as they are
+  #
+  # @param boiler [OpenStudio::Model::BoilerHotWater] the boiler
+  # @return [Boolean]
+  def supplemental?(boiler)
+    # TODO: goes by the name only, so a supplemental boiler of any other name has its condenser loop changed like a hot water loop
+    boiler.name.get.include?('Supplemental')
+  end
+
+  # The HVAC creator spec of the upgrade: what the measure changes of the boilers, their loops and the hot water coils.
+  # See OpenstudioStandards::HVAC.apply_hvac, and docs/HVACCreator.md of comstock-typical, for what it can hold.
+  #
+  # @param model [OpenStudio::Model::Model] the model, which this only reads
+  # @return [Hash] the spec
+  def upgrade_spec(model)
+    # design supply temperature of 180F, with a delta T of 22.2 C for a return temperature of 140F
+    hw_setpoint_c = OpenStudio.convert(180, 'F', 'C').get
+    hw_delta_t_c = 22.2
+
+    # the loops of all but the supplemental boilers get the new design temperatures, and an outdoor air reset in place of
+    # their setpoint managers: hw temp 140F for air temp >50F, hw temp 180F for air temp <20F
+    # TODO: hard sized flows of the loops, pumps, boilers and coils stay as they are, though the design temperature difference changes
+    loops = model.getBoilerHotWaters.reject { |boiler| supplemental?(boiler) }.map { |boiler| boiler.plantLoop.get }.uniq(&:handle)
+    loop_entries = loops.map do |plant_loop|
+      { name: plant_loop.name.to_s, existing: true,
+        design_info: { supply_temp_c: hw_setpoint_c, temp_delta_k: hw_delta_t_c },
+        controls: [{ spm_type: 'OutdoorAirReset', setpoint_at_oat_low_f: 180.0, oat_low_f: 20.0, setpoint_at_oat_high_f: 140.0, oat_high_f: 50.0 }] }
+    end
+
+    # TODO: this is every boiler, so an electric boiler of 100% efficiency gets the 95% and the curve of a condensing gas boiler too
+    boilers = {
+      operation: 'change', select: { what: 'component', type: 'BoilerHotWater' },
+      set: {
+        obj_type: 'BoilerHotWater', eff: 0.95, outlet_temp_limit_c: hw_setpoint_c, eff_curve_temp_eval_var: 'EnteringBoiler',
+        eff_curve: { type: 'Biquadratic', name: 'Condensing Boiler Biquadratic Curve',
+                     coefficients: [1.144514, -0.02399, -0.01156, -0.00439, 0.000019, 0.000393],
+                     min_x: 0.05, max_x: 1.0, max_out: 1.032,
+                     min_y: OpenStudio.convert(90, 'F', 'C').get, max_y: OpenStudio.convert(160, 'F', 'C').get }
+      }
+    }
+
+    # TODO: this is every hot water coil, so those on loops whose temperatures the measure does not change get new rated temperatures too
+    coils = {
+      operation: 'change', optional: true, select: { what: 'component', type: 'CoilHeatingWater' },
+      set: { obj_type: 'CoilHeatingWater', ewt_c: hw_setpoint_c, lwt_c: hw_setpoint_c - hw_delta_t_c }
+    }
+
+    { plant_loop_info: loop_entries, retrofit_info: [boilers, coils] }
+  end
+
   # define what happens when the measure is run
   def run(model, runner, user_arguments)
     super(model, runner, user_arguments)
@@ -78,166 +128,33 @@ class CondensingBoilers < OpenStudio::Measure::ModelMeasure
       return true
     end
 
-    # set new boiler supply temp to 140F to represent condensing boiler
-    hw_setpoint_f = 180
-    hw_setpoint_c = OpenStudio.convert(hw_setpoint_f, 'F', 'C').get
-
-    # set delta T for hw loop to 22.2 C, which corresponds to 100 F return temp
-    hw_delta_t_c = 22.2
-    hw_return_temp_c = hw_setpoint_c - hw_delta_t_c
-
-    # create new setpoint manager for new supply temp of 140F
-    new_setpoint_sched = OpenStudio::Model::ScheduleConstant.new(model)
-    new_setpoint_sched.setValue(hw_setpoint_c)
-    new_setpoint_sched.setName('Condensing Boiler Heating Temperature Setpoint')
-
-    # create biquadratic curve and set upper and lower limit
-    condensing_boiler_curve = OpenStudio::Model::CurveBiquadratic.new(model)
-    condensing_boiler_curve.setName('Condensing Boiler Biquadratic Curve')
-    condensing_boiler_curve.setCoefficient1Constant(1.144514)
-    condensing_boiler_curve.setCoefficient2x(-0.02399)
-    condensing_boiler_curve.setCoefficient3xPOW2(-0.01156)
-    condensing_boiler_curve.setCoefficient4y(-0.00439)
-    condensing_boiler_curve.setCoefficient5yPOW2(0.000019)
-    condensing_boiler_curve.setCoefficient6xTIMESY(0.000393)
-    condensing_boiler_curve.setMinimumValueofy(OpenStudio.convert(90, 'F', 'C').get)
-    condensing_boiler_curve.setMaximumValueofy(OpenStudio.convert(160, 'F', 'C').get)
-    condensing_boiler_curve.setMinimumValueofx(0.05)
-    condensing_boiler_curve.setMaximumValueofx(1.0)
-    condensing_boiler_curve.setMaximumCurveOutput(1.032)
-
-    sizing_systems = model.getSizingSystems
-    sizing_systems.each do |sizing_system|
-      # sizing_system.autosizeHeatingDesignCapacity
-    end
-
-    # set empty array for hot water coils
-
     boilers = model.getBoilerHotWaters
+    loose = boilers.find { |boiler| !supplemental?(boiler) && boiler.plantLoop.empty? }
+    unless loose.nil?
+      runner.registerError("Boiler #{loose.name} is not on a plant loop, so the hot water temperatures cannot be changed.")
+      return false
+    end
+
+    names = boilers.map { |boiler| "#{supplemental?(boiler) ? 'Supplemental' : 'Main'} Condensing Boiler Thermal Eff 0.95" }
     boilers.each do |boiler|
-      # get existing fuel type and efficiency
-      existing_boiler_fuel_type = boiler.fuelType
-      existing_boiler_efficiency = boiler.nominalThermalEfficiency
-      existing_boiler_capacity = boiler.nominalCapacity
-      existing_boiler_name = boiler.name
+      runner.registerInfo("Existing boiler #{boiler.name} has nominal efficiency #{boiler.nominalThermalEfficiency}, fuel type #{boiler.fuelType}, and nominal capacity #{boiler.nominalCapacity} W.")
+      next if supplemental?(boiler)
 
-      runner.registerInfo("Existing boiler #{existing_boiler_name} has nominal efficiency #{existing_boiler_efficiency}, fuel type #{existing_boiler_fuel_type}, and nominal capacity #{existing_boiler_capacity} W.")
-
-      # set efficiency to 0.95 to reflect condensing boiler
-      boiler.setNominalThermalEfficiency(0.95)
-
-      # set new performance curve
-      boiler.setNormalizedBoilerEfficiencyCurve(condensing_boiler_curve)
-      boiler.setEfficiencyCurveTemperatureEvaluationVariable('EnteringBoiler')
-      boiler.setWaterOutletUpperTemperatureLimit(hw_setpoint_c)
-
-      # autosize the boiler capacity. should not make a difference if running standalone measure, but could downsize if run with other upgrades.
-      # boiler.autosizeDesignWaterFlowRate
-      # boiler.autosizeNominalCapacity
-
-      if existing_boiler_name.get.include?('Supplemental')
-        # denotes boiler is a supplemental boiler located on a condenser loop. do not resize pump or reset loop temp.
-        boiler.setName('Supplemental Condensing Boiler Thermal Eff 0.95')
-      else
-        # get plant loop and set new supply temp and setpoint manager to 140F
-        boiler.inletModelObject.get.to_Node.get
-        boiler.outletModelObject.get.to_Node.get
-        htg_loop = boiler.plantLoop.get
-        htg_loop_sizing = htg_loop.sizingPlant
-        htg_loop_sizing.setDesignLoopExitTemperature(hw_setpoint_c)
-        htg_loop_sizing.setLoopDesignTemperatureDifference(hw_delta_t_c)
-        # htg_loop.autosizeMaximumLoopFlowRate
-        # htg_loop.autocalculatePlantLoopVolume
-
-        htg_loop.supplyOutletNode.setpointManagers.each(&:remove)
-
-        # original method: set sp manager to constant 140F
-        # spm.to_SetpointManagerScheduled.get.setSchedule(new_setpoint_sched)
-
-        # create new OA reset setpoint manager with settings: hw temp 140f for air temp >50F, hw temp 180F for air temp <20F
-        oa_reset_sp_mgr = OpenStudio::Model::SetpointManagerOutdoorAirReset.new(model)
-        oa_reset_sp_mgr.setSetpointatOutdoorHighTemperature(OpenStudio.convert(140, 'F', 'C').get)
-        oa_reset_sp_mgr.setOutdoorHighTemperature(OpenStudio.convert(50, 'F', 'C').get)
-        oa_reset_sp_mgr.setSetpointatOutdoorLowTemperature(OpenStudio.convert(180, 'F', 'C').get)
-        oa_reset_sp_mgr.setOutdoorLowTemperature(OpenStudio.convert(20, 'F', 'C').get)
-
-        # add to supply outlet node
-        oa_reset_sp_mgr.addToNode(htg_loop.supplyOutletNode)
-        runner.registerInfo('Added outdoor air reset setpoint manager to hot water loop with 140F for ≤20F and 120F for ≥50F.')
-
-        # autosize boiler supply pump
-        htg_loop.supplyComponents.each do |sup_comp|
-          next unless sup_comp.to_PumpVariableSpeed.is_initialized
-
-          sup_comp.to_PumpVariableSpeed.get
-          # runner.registerInfo('at pump')
-          # pump.autosizeRatedFlowRate
-          # pump.autosizeRatedPowerConsumption
-        end
-
-        boiler.setName('Main Condensing Boiler Thermal Eff 0.95')
-      end
+      # TODO: the setpoints are 180F for ≤20F and 140F for ≥50F
+      runner.registerInfo('Added outdoor air reset setpoint manager to hot water loop with 140F for ≤20F and 120F for ≥50F.')
     end
 
-    # re-autosize all supply fans on airloop
-    model.getAirLoopHVACs.each do |air_loop|
-      air_loop.supplyComponents.each do |sup_comp|
-        if sup_comp.to_FanConstantVolume.is_initialized
-          sup_comp.to_FanConstantVolume.get
-          # const_vol_fan.autosizeMaximumFlowRate
-        elsif sup_comp.to_FanVariableVolume.is_initialized
-          sup_comp.to_FanVariableVolume.get
-          # var_vol_fan.autosizeMaximumFlowRate
-        end
-      end
+    begin
+      # strict, so that a part of the spec that would have no effect is an error too. No trial build in a copy of the model: a measure
+      # that fails stops the workflow, so the model need not be kept as it was
+      OpenstudioStandards::HVAC.apply_hvac(model, upgrade_spec(model), strict: true, trial: false)
+    rescue ArgumentError => e
+      runner.registerError("Could not upgrade the boilers: #{e.message}")
+      return false
     end
 
-    # re-autosize traditional hot water coils
-    hw_coils = model.getCoilHeatingWaters
-    hw_coils.each do |coil|
-      # get hot water coils and reset inlet and outlet temps and autosize
-      coil.setRatedInletWaterTemperature(hw_setpoint_c)
-      coil.setRatedOutletWaterTemperature(hw_return_temp_c)
-      # coil.setRatedInletAirTemperature(12.8) #set to 55F
-      # coil.setRatedOutletAirTemperature(32.2) #set return air temp to 90F
-      # coil.autosizeMaximumWaterFlowRate
-      # coil.autosizeUFactorTimesAreaValue
-      # coil.autosizeRatedCapacity
-    end
-
-    # also check for hot water baseboard coils
-    baseboard_hw_coils = model.getCoilHeatingWaterBaseboards
-    baseboard_hw_coils.each do |coil|
-      # get hot water baseboard coils and  autosize
-      # coil.autosizeMaximumWaterFlowRate
-      # coil.autosizeUFactorTimesAreaValue
-      # coil.autosizeHeatingDesignCapacity
-    end
-
-    # re-autosize zone air terminals and fan coil units to accommodate for new air flow rates
-    thermal_zones = model.getThermalZones
-    thermal_zones.each do |zone|
-      zone.equipment.each do |equip|
-        if equip.to_ZoneHVACFourPipeFanCoil.is_initialized
-          zone_fan_coil = equip.to_ZoneHVACFourPipeFanCoil.get
-          # zone_fan_coil.autosizeMaximumSupplyAirFlowRate
-          # zone_fan_coil.autosizeMaximumHotWaterFlowRate
-          if zone_fan_coil.supplyAirFan.to_FanOnOff.is_initialized
-            zone_fan_coil.supplyAirFan.to_FanOnOff.get
-            # fan.autosizeMaximumFlowRate
-          end
-        elsif equip.to_AirTerminalSingleDuctVAVReheat.is_initialized
-          equip.to_AirTerminalSingleDuctVAVReheat.get
-          # vav_terminal.autosizeMaximumAirFlowRate
-          # vav_terminal.autosizeConstantMinimumAirFlowFraction
-          # vav_terminal.autosizeFixedMinimumAirFlowRate
-          # vav_terminal.autosizeMaximumHotWaterOrSteamFlowRate
-        elsif equip.to_AirTerminalSingleDuctConstantVolumeNoReheat.is_initialized
-          equip.to_AirTerminalSingleDuctConstantVolumeNoReheat.get
-          # air_terminal.autosizeMaximumAirFlowRate
-        end
-      end
-    end
+    # rename the boilers. Those of a kind all get the same name, which OpenStudio numbers
+    boilers.zip(names) { |boiler, name| boiler.setName(name) }
 
     # Register final condition
     runner.registerFinalCondition("The building finished with #{num_boilers} condensing boilers.")
