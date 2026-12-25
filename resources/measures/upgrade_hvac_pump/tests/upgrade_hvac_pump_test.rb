@@ -437,6 +437,265 @@ class UpgradeHvacPumpTest < Minitest::Test
     end
   end
 
+  # supporting method: a model of the test directory by its name
+  def model_named(name)
+    load_model(models_for_tests.find { |path| File.basename(path, '.osm') == name })
+  end
+
+  # supporting method: run the measure on a model with the defaults of its arguments except the ones given
+  def run_measure(model, values = {})
+    measure = UpgradeHvacPump.new
+    runner = OpenStudio::Measure::OSRunner.new(OpenStudio::WorkflowJSON.new)
+    argument_map = OpenStudio::Measure.convertOSArgumentVectorToMap(measure.arguments(model))
+    values.each do |name, value|
+      argument = argument_map[name.to_s].clone
+      assert(argument.setValue(value))
+      argument_map[name.to_s] = argument
+    end
+    measure.run(model, runner, argument_map)
+    runner.result
+  end
+
+  # supporting method: every pump of the model with its size and performance
+  def pumps_by_name(model)
+    (model.getPumpConstantSpeeds.to_a + model.getPumpVariableSpeeds.to_a).to_h { |pump| [pump.name.get, pump] }
+  end
+
+  # supporting method: hard size a pump
+  def size_pump(pump, flow_m3_per_s, head_pa, power_w, motor_efficiency)
+    assert(pump.setRatedFlowRate(flow_m3_per_s))
+    assert(pump.setRatedPumpHead(head_pa))
+    assert(pump.setRatedPowerConsumption(power_w))
+    assert(pump.setMotorEfficiency(motor_efficiency))
+  end
+
+  # supporting method: what is on each side of a plant loop in order of flow, with a pump of any type as 'Pump'
+  def loop_layout(plant_loop)
+    [plant_loop.supplyComponents, plant_loop.demandComponents].map do |components|
+      components.map { |component| component.iddObjectType.valueName.sub(/\AOS_Pump_.*/, 'Pump') }
+    end
+  end
+
+  # supporting method: the type and name of the setpoint managers at the supply outlet of each plant loop
+  def setpoint_managers(model)
+    model.getPlantLoops.to_h do |plant_loop|
+      [plant_loop.name.get, plant_loop.supplyOutletNode.setpointManagers.map { |spm| [spm.iddObjectType.valueName, spm.name.get] }]
+    end
+  end
+
+  # supporting method: the outdoor air reset at the supply outlet of a plant loop, as
+  # [outdoor low, setpoint there, outdoor high, setpoint there] in F
+  def outdoor_air_reset_f(plant_loop)
+    spms = plant_loop.supplyOutletNode.setpointManagers
+    assert_equal(1, spms.size, "#{plant_loop.name} should have one setpoint manager")
+    assert(spms[0].to_SetpointManagerOutdoorAirReset.is_initialized, "#{plant_loop.name} has no outdoor air reset")
+    spm = spms[0].to_SetpointManagerOutdoorAirReset.get
+    assert_equal('Temperature', spm.controlVariable)
+    [spm.outdoorLowTemperature, spm.setpointatOutdoorLowTemperature, spm.outdoorHighTemperature, spm.setpointatOutdoorHighTemperature].map { |temp_c| (temp_c * 1.8) + 32.0 }
+  end
+
+  # supporting method: compare lists of numbers
+  def assert_all_in_delta(expected, actual, delta, message)
+    assert_equal(expected.size, actual.size, message)
+    expected.zip(actual).each { |e, a| assert_in_delta(e, a, delta, "#{message}: expected #{expected}, got #{actual}") }
+  end
+
+  # The pumps of the boiler, chiller and cooling tower loops are replaced, each in its place, and nothing else is.
+  #
+  # The expected motor power P in W and motor efficiency e solve P = flow * head / (0.75 * e) together with the measure's
+  # regression of the efficiency in % on P in kW, 92.25875553 + 1.64644705 ln(P) up to 5 kW and
+  # e(5 kW) + 50.22494607 (exp(-0.00061996 * 5) - exp(-0.00061996 P)) above, within 90.53 and 95.95. They were worked out
+  # by substitution until the values no longer changed. The measure stops at 0.001 of the efficiency.
+  def test_pumps_replaced_in_place
+    model = model_named('380_vav_chiller_with_gas_boiler_reheat')
+    old = pumps_by_name(model)
+    # above and below the 5 kW where the regression changes, constant and variable speed, supply and demand side
+    size_pump(old['Hot Water Loop Pump'], 0.02, 179_352.0, 6000.0, 0.895)
+    size_pump(old['Condenser Water Loop Constant Pump'], 0.1, 250_000.0, 40_000.0, 0.93)
+    size_pump(old['Chilled Water Loop Primary Pump'], 0.004, 150_000.0, 2000.0, 0.80)
+    # an existing power that is lower than the new one, 176.7 W
+    size_pump(old['Chilled Water Loop Secondary Pump'], 0.002, 60_000.0, 100.0, 0.80)
+    # names that become the same
+    old['Chilled Water Loop Primary Pump'].setName('Plant Constant Pump')
+    old['Chilled Water Loop Secondary Pump'].setName('Plant Variable Pump')
+    service_pump = 'Office Shared Service Water Loop Circulator Pump'
+    service_pump_before = old[service_pump].to_s
+    layouts = model.getPlantLoops.to_h { |plant_loop| [plant_loop.name.get, loop_layout(plant_loop)] }
+    spms = setpoint_managers(model)
+
+    result = run_measure(model)
+    assert_equal('Success', result.value.valueName)
+    assert_includes(result.stepInitialCondition.get, '2 constant speed pumps found with 0.104 m3/s')
+    assert_includes(result.stepInitialCondition.get, '2 variable speed pumps found with 0.022 m3/s')
+    assert_includes(result.stepFinalCondition.get, '0 constant speed pumps updated with 0.0 m3/s')
+    assert_includes(result.stepFinalCondition.get, '4 variable speed pumps updated with 0.126 m3/s')
+    refute(result.stepInfo.any? { |message| message.include?('###') }, 'debugging messages without debug_verbose')
+
+    new = pumps_by_name(model)
+    expected = {
+      'Hot Water Loop Pump_upgrade' => ['Hot Water Loop', 0.02, 179_352.0, 5039.2, 0.94910],
+      'Condenser Water Loop Variable Pump_upgrade' => ['Condenser Water Loop', 0.1, 250_000.0, 34_785.7, 0.95825],
+      'Plant Variable Pump_upgrade' => ['Chilled Water Loop', 0.004, 150_000.0, 869.30, 0.92028],
+      # TODO: 'skipping power update' leaves the new pump autosized. It does not keep the power of the existing one.
+      'Plant Variable Pump_upgrade 1' => ['Chilled Water Loop', 0.002, 60_000.0, nil, 0.9053]
+    }
+    assert_equal((expected.keys + [service_pump]).sort, new.keys.sort)
+    expected.each do |name, (loop_name, flow, head, power, efficiency)|
+      assert(new[name].to_PumpVariableSpeed.is_initialized, "#{name} should have variable speed")
+      pump = new[name].to_PumpVariableSpeed.get
+      assert_equal(loop_name, pump.plantLoop.get.name.get, name)
+      assert_in_delta(flow, pump.ratedFlowRate.get, 1e-9, name)
+      assert_in_delta(head, pump.ratedPumpHead, 1e-3, name)
+      if power.nil?
+        assert(pump.isRatedPowerConsumptionAutosized, name)
+      else
+        assert_in_epsilon(power, pump.ratedPowerConsumption.get, 0.001, name)
+      end
+      assert_in_delta(efficiency, pump.motorEfficiency, 0.0001, name)
+      assert_all_in_delta([0.0, 0.0, 0.1055, 0.8945],
+                          [pump.coefficient1ofthePartLoadPerformanceCurve, pump.coefficient2ofthePartLoadPerformanceCurve,
+                           pump.coefficient3ofthePartLoadPerformanceCurve, pump.coefficient4ofthePartLoadPerformanceCurve], 1e-9, name)
+      assert_equal('Intermittent', pump.pumpControlType, name)
+      assert_equal(0.0, pump.minimumFlowRate, name)
+    end
+
+    # in the same places, and nothing else changed: the setpoints neither, as both resets are off by default
+    model.getPlantLoops.each { |plant_loop| assert_equal(layouts[plant_loop.name.get], loop_layout(plant_loop), "layout of #{plant_loop.name}") }
+    assert_equal(spms, setpoint_managers(model))
+    assert_equal(service_pump_before, new[service_pump].to_s)
+  end
+
+  # A pump that is better than the measure's is reported as such.
+  def test_pumps_better_than_the_upgrade
+    # new values for this flow and head: 5039 W and 94.9%
+    base = model_named('380_psz_ac_with_gas_boiler')
+    { [6000.0, 0.99] => 'Success', [100.0, 0.80] => 'Success', [100.0, 0.99] => 'NA' }.each do |(power, efficiency), status|
+      model = base.clone(true).to_Model
+      size_pump(pumps_by_name(model)['Hot Water Loop Pump'], 0.02, 179_352.0, power, efficiency)
+      spms = setpoint_managers(model)
+      result = run_measure(model, chw_hw_oat_reset: true)
+      message = "existing power #{power} W, efficiency #{efficiency}"
+      assert_equal(status, result.value.valueName, message)
+      infos = result.stepInfo.to_a
+      assert_equal(power == 100.0, infos.any? { |info| info.include?('skipping power update') }, message)
+      assert_equal(efficiency == 0.99, infos.any? { |info| info.include?('skipping efficiency update') }, message)
+
+      # TODO: the pump is replaced also where the measure says that it does not apply, and what is skipped is not taken
+      # from the existing pump: the power is autosized, and the efficiency is OpenStudio's default
+      pump = pumps_by_name(model)['Hot Water Loop Pump_upgrade']
+      power == 100.0 ? assert(pump.isRatedPowerConsumptionAutosized, message) : assert_in_epsilon(5039.2, pump.ratedPowerConsumption.get, 0.001, message)
+      assert_in_delta(efficiency == 0.99 ? 0.9 : 0.9491, pump.motorEfficiency, 0.0001, message)
+      if status == 'Success'
+        assert_all_in_delta([20.0, 180.0, 50.0, 150.0], outdoor_air_reset_f(pump.plantLoop.get), 0.01, message)
+      else
+        assert_equal(spms, setpoint_managers(model), 'a measure that does not apply should not change the setpoints')
+      end
+    end
+  end
+
+  # A building whose only water loops are for service water is left alone.
+  def test_not_applicable_to_service_water
+    model = model_named('380_Small_Office_PSZ_Gas_2A')
+    before = model.to_s
+    result = run_measure(model, chw_hw_oat_reset: true, cw_oat_reset: true)
+    assert_equal('NA', result.value.valueName)
+    assert_equal(before, model.to_s)
+  end
+
+  # Supply temperature reset of the chilled and hot water loops, and only by the argument for it.
+  def test_chilled_and_hot_water_reset
+    base = model_named('380_vav_chiller_with_gas_boiler_reheat')
+    model = base.clone(true).to_Model
+    spms = setpoint_managers(model)
+    assert_equal('Success', run_measure(model, chw_hw_oat_reset: true).value.valueName)
+    # design temperature 44 F at 80 F outdoors and 10 F more at 60 F, 180 F at 20 F outdoors and 30 F less at 50 F
+    assert_all_in_delta([60.0, 54.0, 80.0, 44.0], outdoor_air_reset_f(model.getPlantLoopByName('Chilled Water Loop').get), 0.01, 'chilled water')
+    assert_all_in_delta([20.0, 180.0, 50.0, 150.0], outdoor_air_reset_f(model.getPlantLoopByName('Hot Water Loop').get), 0.01, 'hot water')
+    after = setpoint_managers(model)
+    ['Condenser Water Loop', 'Office Shared Service Water Loop'].each { |name| assert_equal(spms[name], after[name]) }
+
+    # a loop that has a reset keeps it, and the design temperature is the loop's own
+    model = base.clone(true).to_Model
+    model.getPlantLoopByName('Chilled Water Loop').get.sizingPlant.setDesignLoopExitTemperature(10.0)
+    reset = OpenStudio::Model::SetpointManagerOutdoorAirReset.new(model)
+    reset.setName('Existing Reset')
+    reset.setOutdoorLowTemperature(-10.0)
+    reset.setSetpointatOutdoorLowTemperature(70.0)
+    reset.setOutdoorHighTemperature(10.0)
+    reset.setSetpointatOutdoorHighTemperature(60.0)
+    reset.addToNode(model.getPlantLoopByName('Hot Water Loop').get.supplyOutletNode)
+    assert_equal('Success', run_measure(model, chw_hw_oat_reset: true).value.valueName)
+    assert_all_in_delta([60.0, 60.0, 80.0, 50.0], outdoor_air_reset_f(model.getPlantLoopByName('Chilled Water Loop').get), 0.01, 'chilled water of 50 F')
+    assert_all_in_delta([14.0, 158.0, 50.0, 140.0], outdoor_air_reset_f(model.getPlantLoopByName('Hot Water Loop').get), 0.01, 'existing reset')
+    assert_equal('Existing Reset', setpoint_managers(model)['Hot Water Loop'][0][1])
+  end
+
+  # Condenser water temperatures by 90.1 Appendix G: approach = 25.72 - 0.24 x the design wet bulb temperature in F, range
+  # 10 F, and a setpoint that follows the wet bulb temperature from 70 F up to the leaving temperature at design.
+  def test_condenser_water_reset
+    base = model_named('380_vav_chiller_with_gas_boiler_reheat')
+    # design day wet bulb in C => wet bulb for the tower, approach, leaving temperature, highest setpoint, in F
+    cases = {
+      19.0 => [68.0, 9.832, 76.032, 76.032], # 66.2 F, and EnergyPlus takes no less than 68 F for the tower
+      25.0 => [77.0, 7.24, 84.24, 84.24],
+      28.0 => [80.0, 6.52, 86.52, 86.52],    # 82.4 F, limited to 80 F
+      10.0 => [68.0, 12.52, 67.52, 70.0],    # 50 F, below the 55 F of Appendix G, and leaves below 70 F
+      nil => [78.0, 7.0, 85.0, 85.0]         # no design day for the wet bulb temperature
+    }
+    cases.each do |wet_bulb_c, (tower_wet_bulb_f, approach_f, leaving_f, highest_f)|
+      model = base.clone(true).to_Model
+      design_days = model.getDesignDays.select { |day| day.name.get.include?('WB=>MDB') }
+      assert_equal(1, design_days.size)
+      wet_bulb_c.nil? ? design_days[0].remove : design_days[0].setWetBulbOrDewPointAtMaximumDryBulb(wet_bulb_c)
+      spms = setpoint_managers(model)
+      assert_equal('Success', run_measure(model, cw_oat_reset: true).value.valueName)
+      message = "design day wet bulb #{wet_bulb_c.inspect} C"
+
+      plant_loop = model.getPlantLoopByName('Condenser Water Loop').get
+      assert_in_delta((leaving_f - 32.0) / 1.8, plant_loop.sizingPlant.designLoopExitTemperature, 0.001, message)
+      assert_in_delta(10.0 / 1.8, plant_loop.sizingPlant.loopDesignTemperatureDifference, 0.001, message)
+      assert_in_delta((34.0 - 32.0) / 1.8, plant_loop.minimumLoopTemperature, 0.001, message)
+      assert_in_delta((200.0 - 32.0) / 1.8, plant_loop.maximumLoopTemperature, 0.001, message)
+
+      tower = model.getCoolingTowerVariableSpeeds[0]
+      assert_in_delta((tower_wet_bulb_f - 32.0) / 1.8, tower.designInletAirWetBulbTemperature.get, 0.001, message)
+      assert_in_delta(approach_f / 1.8, tower.designApproachTemperature.get, 0.001, message)
+      assert_in_delta(10.0 / 1.8, tower.designRangeTemperature.get, 0.001, message)
+
+      assert_equal(1, plant_loop.supplyOutletNode.setpointManagers.size, message)
+      spm = plant_loop.supplyOutletNode.setpointManagers[0].to_SetpointManagerFollowOutdoorAirTemperature.get
+      assert_equal("Condenser Water Loop Setpoint Manager Follow OATwb with #{approach_f.round(1)}F Approach", spm.name.get)
+      assert_equal('OutdoorAirWetBulb', spm.referenceTemperatureType)
+      assert_in_delta(approach_f / 1.8, spm.offsetTemperatureDifference, 0.001, message)
+      assert_in_delta((highest_f - 32.0) / 1.8, spm.maximumSetpointTemperature, 0.001, message)
+      assert_in_delta((70.0 - 32.0) / 1.8, spm.minimumSetpointTemperature, 0.001, message)
+      assert_equal(spms.except('Condenser Water Loop'), setpoint_managers(model).except('Condenser Water Loop'), message)
+    end
+  end
+
+  # The loop of water source heat pumps, with a boiler and a cooling tower, has a pump the measure is for.
+  def test_heat_pump_loop
+    model = model_named('380_wshp_boiler')
+    assert_equal('Success', run_measure(model, chw_hw_oat_reset: true, cw_oat_reset: true).value.valueName)
+    assert_equal(['Outpatient Shared Service Water Loop Circulator Pump'], model.getPumpConstantSpeeds.map { |pump| pump.name.get })
+    # 0.0275199 m3/s at 179344 Pa
+    pump = pumps_by_name(model)['Heat Pump Loop Pump_upgrade']
+    assert_equal('Heat Pump Loop', pump.plantLoop.get.name.get)
+    assert_in_epsilon(6929.4, pump.ratedPowerConsumption.get, 0.001)
+    assert_in_delta(0.9497, pump.motorEfficiency, 0.0001)
+  end
+
+  # A pump with no sizes is an error, and the pumps stay as they are.
+  def test_pump_without_sizes
+    model = model_named('380_psz_ac_with_gas_boiler')
+    pumps_by_name(model)['Hot Water Loop Pump'].autosizeRatedPowerConsumption
+    before = model.to_s
+    result = run_measure(model)
+    assert_equal('Fail', result.value.valueName)
+    assert(result.stepErrors.any? { |error| error.include?('Hot Water Loop Pump') && error.include?('rated power') }, result.stepErrors.to_a.to_s)
+    assert_equal(before, model.to_s)
+  end
+
   # # test 3: check model with simulation
   # def test_models_with_simulations
   #   # test models
