@@ -122,8 +122,9 @@ class HvacVrfHrDoas < OpenStudio::Measure::ModelMeasure
   }.freeze
 
   # the performance of an outdoor unit, from the data files of the measure
+  # @param names [Set<String>] names that are taken
   # @return [Array] the curves section of an HVAC creator spec and a Hash of keys of a vrf_info entry, or nil after registering an error
-  def outdoor_unit_performance(runner, std)
+  def outdoor_unit_performance(runner, std, names)
     # load data in osc format
     file_name = 'DAIKIN-REYQ 72 '
     path_data = OpenStudio::Path.new("#{File.dirname(__FILE__)}/resources/vrf performance curves/outdoor unit/Daikin-REYQ72T/files/#{file_name}.osc")
@@ -138,7 +139,7 @@ class HvacVrfHrDoas < OpenStudio::Measure::ModelMeasure
       return nil
     end
 
-    curves = [COOLING_EIR_FPLR]
+    curves = [COOLING_EIR_FPLR.merge(name: unused_name(COOLING_EIR_FPLR[:name], names))]
     # TODO: the measure used to read the number of compressors of the component too, which is 1, but never applied it. The units have 3
     # TODO: the part-load fraction curves have 1 as the lowest and the highest x, so they always give 1 and cycling costs nothing
     keys = {
@@ -159,18 +160,18 @@ class HvacVrfHrDoas < OpenStudio::Measure::ModelMeasure
         heating_energy_fraction: unit.initialHeatRecoveryHeatingEnergyFraction,
         heating_energy_time_constant_hr: unit.heatRecoveryHeatingEnergyTimeConstant
       },
-      cooling_eir_fplr: COOLING_EIR_FPLR[:name]
+      cooling_eir_fplr: curves.first[:name]
     }
     DAIKIN_COMPONENT_CURVES.each do |key, (curve, name)|
-      curves << curve_spec(unit.public_send(curve).get, name)
-      keys[key] = name
+      keys[key] = unused_name(name, names)
+      curves << curve_spec(unit.public_send(curve).get, keys[key])
     end
 
     # load tables
     standards_data_curve = JSON.parse(File.read("#{File.dirname(__FILE__)}/resources/performance_maps_Daikin_RELQ_100CR_120MBH.json"))
     DAIKIN_TEMPERATURE_CURVES.each do |key, name|
-      curves << table_spec(std.model_find_object(standards_data_curve['tables']['curves'], 'name' => name))
-      keys[key] = name
+      keys[key] = unused_name(name, names)
+      curves << table_spec(std.model_find_object(standards_data_curve['tables']['curves'], 'name' => name)).merge(name: keys[key])
     end
     [curves, keys]
   end
@@ -207,13 +208,37 @@ class HvacVrfHrDoas < OpenStudio::Measure::ModelMeasure
       output_unit_type: data['output_unit_type'] }
   end
 
-  # a name no object of a list of names has, numbered like OpenStudio does
+  # a name for a new object that no other has, numbered like OpenStudio does
+  # @param taken [Set<String>] the names there are, in lower case. The new name is added
   def unused_name(name, taken)
-    return name unless taken.include?(name)
+    number = 0
+    unused = name
+    unused = "#{name} #{number += 1}" while taken.include?(unused.downcase)
+    taken << unused.downcase
+    unused
+  end
 
-    number = 1
-    number += 1 while taken.include?("#{name} #{number}")
-    "#{name} #{number}"
+  # names of the objects of the model that stay when the systems to be replaced are gone
+  # @param air_loops [Array<OpenStudio::Model::AirLoopHVAC>] air loops that go
+  # @param thermal_zones [Array<OpenStudio::Model::ThermalZone>] zones whose equipment goes, but for exhaust fans
+  # @return [Set<String>] the names, in lower case
+  def names_that_stay(model, air_loops, thermal_zones)
+    going = air_loops.flat_map do |air_loop|
+      outdoor_air = air_loop.airLoopHVACOutdoorAirSystem
+      components = air_loop.components.reject { |component| component.to_ThermalZone.is_initialized }
+      [air_loop, *components, *(outdoor_air.is_initialized ? outdoor_air.get.components : [])]
+    end
+    going += thermal_zones.flat_map { |zone| zone.equipment.reject { |equipment| equipment.to_FanZoneExhaust.is_initialized } }
+    going_handles = Set.new
+    until going.empty?
+      object = going.pop
+      next unless going_handles.add?(object.handle.to_s)
+
+      # what is inside, such as the coils of a unitary system
+      parent = object.to_ParentObject
+      going.concat(parent.get.children) if parent.is_initialized
+    end
+    model.modelObjects.reject { |object| going_handles.include?(object.handle.to_s) }.to_set { |object| object.name.to_s.downcase }
   end
 
   # HVAC creator spec that takes away the systems of the zones to be upgraded
@@ -237,22 +262,20 @@ class HvacVrfHrDoas < OpenStudio::Measure::ModelMeasure
   # @param thermal_zones_per_floor [Hash] thermal zones by the z-coordinate of their floor
   # @param doas_zones [Array<OpenStudio::Model::ThermalZone>] zones the DOAS serves
   # @param performance [Array] what outdoor_unit_performance returns
+  # @param names [Set<String>] names that are taken
   # @return [Hash] the spec
-  def vrf_spec(model, thermal_zones_per_floor, doas_zones, performance)
+  def vrf_spec(model, thermal_zones_per_floor, doas_zones, performance, names)
     curves, performance_keys = performance
     spec = { curves: curves, vrf_info: [], zone_info: [] }
-    unit_names = model.getAirConditionerVariableRefrigerantFlows.map { |unit| unit.name.to_s }
     thermal_zones_per_floor.each_value do |thermal_zones|
       # the second floor of a zone over two floors, which is an error
       next if thermal_zones.empty?
 
-      unit_name = unused_name("#{thermal_zones.size} Zone VRF System", unit_names)
-      unit_names << unit_name
+      unit_name = unused_name("#{thermal_zones.size} Zone VRF System", names)
       max_equiv_distance, max_net_vert_distance = get_max_vrf_pipe_lengths(model, thermal_zones)
       # TODO: the two arguments about defrost have no effect: the units keep the defrost of the library's default unit, which is with
       # the reverse cycle and on demand
-      # TODO: the vertical height is that of the zones above the outdoor unit, which is negative for a unit on the roof. EnergyPlus
-      # takes it as the height between the highest and the lowest indoor unit
+      # the vertical height is negative for a unit above its zones, as the EnergyPlus Input Output Reference has it
       spec[:vrf_info] << {
         name: unit_name,
         master_zone_name: thermal_zones[0].name.to_s,
@@ -263,27 +286,28 @@ class HvacVrfHrDoas < OpenStudio::Measure::ModelMeasure
         vertical_pipe_height_m: max_net_vert_distance,
         **performance_keys
       }
-      thermal_zones.each { |zone| spec[:zone_info] << vrf_zone_spec(zone.name.to_s, unit_name, doas_zones.include?(zone)) }
+      thermal_zones.each { |zone| spec[:zone_info] << vrf_zone_spec(zone.name.to_s, unit_name, doas_zones.include?(zone), names) }
     end
     spec
   end
 
   # HVAC creator spec of the indoor unit of a zone
   # @param on_doas [Boolean] whether the DOAS serves the zone
+  # @param names [Set<String>] names that are taken
   # @return [Hash] a zone_info entry
-  def vrf_zone_spec(zone_name, unit_name, on_doas)
+  def vrf_zone_spec(zone_name, unit_name, on_doas, names)
     terminal = {
       obj_type: 'ZoneHVACTerminalUnitVariableRefrigerantFlow',
-      name: "#{zone_name} VRF Terminal Unit",
+      name: unused_name("#{zone_name} VRF Terminal Unit", names),
       cu_name: unit_name,
       availability_sch_name: 'AlwaysOn',
       op_mode_sch_name: 'AlwaysOff',
       no_ventilation: true,
-      fan: { name: "#{zone_name} VRF Unit Cycling Fan", pressure_rise_pa: 300.0, motor_eff: 0.8, fan_total_eff: 0.6 }
+      fan: { name: unused_name("#{zone_name} VRF Unit Cycling Fan", names), pressure_rise_pa: 300.0, motor_eff: 0.8, fan_total_eff: 0.6 }
     }
     # TODO: the indoor units of zones without outdoor air, which the DOAS does not serve, get no electric backup coil
     if on_doas
-      terminal[:supplemental_heating_coil] = { obj_type: 'CoilHeatingElectric', name: "#{terminal[:name]} Supplemental Electric Htg Coil" }
+      terminal[:supplemental_heating_coil] = { obj_type: 'CoilHeatingElectric', name: unused_name("#{terminal[:name]} Supplemental Electric Htg Coil", names) }
       # the VRF terminal has cooling and heating sequence 1, ahead of the DOAS terminal. Putting the DOAS terminal
       # first (EnergyPlus I/O guidance) cut unmet heating in the 2026 R1 10k_4 test but raised unmet cooling by
       # about 230 h in most VRF buildings, so the original order stays
@@ -301,8 +325,9 @@ class HvacVrfHrDoas < OpenStudio::Measure::ModelMeasure
   # @param thermal_zones [Array<OpenStudio::Model::ThermalZone>] zones to serve, which all need outdoor air
   # @param availability_schedule [OpenStudio::Model::Schedule] when the DOAS runs
   # @param climate_zone_classification [String] ASHRAE climate zone, such as '5A'
+  # @param names [Set<String>] names that are taken
   # @return [Hash] the spec
-  def doas_spec(model, name, thermal_zones, availability_schedule, climate_zone_classification)
+  def doas_spec(model, name, thermal_zones, availability_schedule, climate_zone_classification, names)
     # DOAS temperature supply settings - colder cooling discharge air for humid climates
     doas_dat_clg_c, doas_dat_htg_c, doas_type =
       if ['1A', '2A', '3A', '4A', '5A', '6A', '7', '7A', '8', '8A'].include?(climate_zone_classification)
@@ -317,8 +342,11 @@ class HvacVrfHrDoas < OpenStudio::Measure::ModelMeasure
     # per hour by 3600; the old hand sum always added per-area and per-person and divided air changes by 60
     oa_flow_m3_per_s = thermal_zones.sum { |z| OpenstudioStandards::ThermalZone.thermal_zone_get_outdoor_airflow_rate(z) * z.multiplier }
     # TODO: energy recovery without latent recovery is called ERV too
-    hx_name = "#{name} ERV"
-    bypass_schedule_name = "#{hx_name} Bypass Control"
+    hx_name = unused_name("#{name} ERV", names)
+    bypass_schedule_name = unused_name("#{hx_name} Bypass Control", names)
+    program_number = model.getEnergyManagementSystemPrograms.size + 1
+    program_number += 1 while names.any? { |other| other.start_with?("erv_bypass_#{program_number}_") }
+    tag = "erv_bypass_#{program_number}"
     fan = { obj_type: 'FanConstantVolume', preset: 'Constant_DOAS_Fan', enduse_subcat: 'DOAS Fans', schedule_name: 'AlwaysOn' }
 
     {
@@ -332,22 +360,22 @@ class HvacVrfHrDoas < OpenStudio::Measure::ModelMeasure
         },
         availability: { schedule_name: availability_schedule.name.to_s, night_cycle: { control_type: 'CycleOnAnyZoneFansOnly' } },
         oa_control: {
-          controller_name: "#{name} Outdoor Air Controller",
-          ventilation: { min_limit_type: 'FixedMinimum', min_oa_frac_sch_name: 'AlwaysOn', controller_mv_name: "#{name} Mechanical Ventilation Controller", sys_oa_method: 'ZoneSum' },
+          controller_name: unused_name("#{name} Outdoor Air Controller", names),
+          ventilation: { min_limit_type: 'FixedMinimum', min_oa_frac_sch_name: 'AlwaysOn', controller_mv_name: unused_name("#{name} Mechanical Ventilation Controller", names), sys_oa_method: 'ZoneSum' },
           economizer: { type: 'NoEconomizer', reset_min_db: true, reset_max_db: true, reset_max_enthalpy: true, reset_max_oa_frac_sch: true,
                         heat_recovery_bypass_ctrl_type: 'BypassWhenWithinEconomizerLimits' }
         },
         # setpoint manager OA pretreat, on the outlet of the wheel, to control it
-        oa_components: [heat_exchanger_spec(hx_name, doas_type, oa_flow_m3_per_s).merge(schedule_name: bypass_schedule_name),
+        oa_components: [heat_exchanger_spec(hx_name, doas_type, oa_flow_m3_per_s, names).merge(schedule_name: bypass_schedule_name),
                         { spm_type: 'OAPretreat', min_setpt_c: -99.0, max_setpt_c: 99.0, min_setpt_hr_kgpkg: 0.00001, max_setpt_hr_kgpkg: 1.0 }],
         # 1.5 in. of water for the exhaust, which is 1 in. less than for the supply
-        supply_inlet_components: [fan.merge(name: 'DOAS Exhaust Fan', pressure_rise_inh2o: 1.5)],
+        supply_inlet_components: [fan.merge(name: unused_name('DOAS Exhaust Fan', names), pressure_rise_inh2o: 1.5)],
         supply_components: [
-          { obj_type: 'CoilCoolingDXTwoSpeed', name: "#{name} 2spd DX Clg Coil", preset: 'OS default' },
-          { obj_type: 'CoilHeatingElectric', name: "#{name} Backup Htg Coil" },
-          fan.merge(name: 'DOAS Supply Fan')
+          { obj_type: 'CoilCoolingDXTwoSpeed', name: unused_name("#{name} 2spd DX Clg Coil", names), preset: 'OS default' },
+          { obj_type: 'CoilHeatingElectric', name: unused_name("#{name} Backup Htg Coil", names) },
+          fan.merge(name: unused_name('DOAS Supply Fan', names))
         ],
-        controls: [{ spm_type: 'OutdoorAirReset', name: "#{name} Outdoor Air Reset Manager",
+        controls: [{ spm_type: 'OutdoorAirReset', name: unused_name("#{name} Outdoor Air Reset Manager", names),
                      oat_low_c: 15.5556, setpoint_at_oat_low_c: doas_dat_htg_c, oat_high_c: 21.1111, setpoint_at_oat_high_c: doas_dat_clg_c }]
       }],
       zone_info: thermal_zones.map do |zone|
@@ -356,14 +384,14 @@ class HvacVrfHrDoas < OpenStudio::Measure::ModelMeasure
           air_loop_name: name,
           air_terminal_info: {
             air_terminal_type: 'AirTerminalSingleDuctConstantVolumeNoReheat',
-            name: "#{zone.name} Air Terminal",
+            name: unused_name("#{zone.name} Air Terminal", names),
             equipment_list_position: { cool_priority: 2, heat_priority: 2, sequential_cool_fraction: 0.0, sequential_heat_fraction: 0.0 }
           },
           zone_sizing: { account_for_doas: true, doas_control_strategy: 'NeutralSupplyAir', doas_low_setpoint_c: doas_dat_clg_c,
                          doas_high_setpoint_c: doas_dat_htg_c, htg_max_airflow_fraction: 1.0 }
         }
       end,
-      ems_info: [bypass_control_spec("erv_bypass_#{model.getEnergyManagementSystemPrograms.size + 1}", name, hx_name, bypass_schedule_name)]
+      ems_info: [bypass_control_spec(tag, name, hx_name, bypass_schedule_name)]
     }
   end
 
@@ -373,8 +401,9 @@ class HvacVrfHrDoas < OpenStudio::Measure::ModelMeasure
   # HVAC creator spec of an energy recovery wheel
   # @param doas_type [String] 'ERV' for sensible and latent recovery, 'HRV' for sensible recovery alone
   # @param oa_flow_m3_per_s [Double] design outdoor air flow rate
+  # @param names [Set<String>] names that are taken
   # @return [Hash] the spec
-  def heat_exchanger_spec(name, doas_type, oa_flow_m3_per_s)
+  def heat_exchanger_spec(name, doas_type, oa_flow_m3_per_s, names)
     # effectiveness at 100% and 75% of the nominal air flow; assumed 90% airflow returned to unit
     effectiveness =
       case doas_type
@@ -392,7 +421,7 @@ class HvacVrfHrDoas < OpenStudio::Measure::ModelMeasure
       kind = { sens_eff_heat: 'SensHeat', lat_eff_heat: 'LatHeat', sens_eff_cool: 'SensCool', lat_eff_cool: 'LatCool' }[type]
       effectiveness[:"#{type}_ff"] = {
         type: 'TableLookup',
-        name: "#{name}_#{kind}Eff",
+        name: unused_name("#{name}_#{kind}Eff", names),
         independent_variables: [{ values: [0.75, 1.0], min: 0.0, max: 10.0, unit_type: 'Dimensionless', interpolation: 'Linear', extrapolation: 'Linear' }],
         output_values: [effectiveness.delete(:"#{type}_75"), default],
         normalization_divisor: default,
@@ -440,6 +469,7 @@ class HvacVrfHrDoas < OpenStudio::Measure::ModelMeasure
           SET #{tag}_avail = 0
         ENDIF
       ERL
+      # one that is there already, from a DOAS this measure made before, takes the program as well
       calling_managers: [{ name: 'ERV Bypass Control', calling_point: 'AfterPredictorAfterHVACManagers', program_names: ["#{tag}_program"] }]
     }
   end
@@ -1337,7 +1367,8 @@ class HvacVrfHrDoas < OpenStudio::Measure::ModelMeasure
     # puts("### replace the HVAC systems with VRF and DOAS")
     ######################################################
     # everything about the new systems is worked out before the model is changed
-    performance = outdoor_unit_performance(runner, std)
+    names = names_that_stay(model, applicable_air_loops, app_tz + na_mz_thermal_zones)
+    performance = outdoor_unit_performance(runner, std, names)
     return false if performance.nil?
 
     # get climate full string and classification (i.e. "5A")
@@ -1346,18 +1377,20 @@ class HvacVrfHrDoas < OpenStudio::Measure::ModelMeasure
 
     # Zone equipment goes for applicable thermal zones or non-applicable mz thermal zones needing new equipment.
     # Plant loops go if they are no longer used, but for service water heating loops
+    # TODO: a condenser loop stays while its chiller does, as when a fan coil is left on the chilled water. Before it was built from a
+    # spec, this measure deleted the condenser loop then, for want of a coil on it, and the chiller became an air cooled one
     # TODO: no plant loop is removed if there is any non applicable air loop, also one that does not use plant loops
     plant_loops = na_air_loops.empty? ? model.getPlantLoops.sort.reject { |loop| OpenstudioStandards::HVAC.plant_loop_swh_loop?(loop) } : []
     specs = [removal_spec(applicable_air_loops, app_tz + na_mz_thermal_zones, plant_loops)]
 
     # the DOAS serves the zones that need outdoor air
     doas_zones = app_tz.select { |zone| OpenstudioStandards::ThermalZone.thermal_zone_get_outdoor_airflow_rate(zone) > 0 }
-    specs << vrf_spec(model, applicable_thermalzone_per_floor, doas_zones, performance)
-    doas_name = unused_name("#{app_tz.size} Zone DOAS", air_loop_hvacs.map { |air_loop_hvac| air_loop_hvac.name.to_s })
+    specs << vrf_spec(model, applicable_thermalzone_per_floor, doas_zones, performance, names)
+    doas_name = unused_name("#{app_tz.size} Zone DOAS", names)
     unless doas_zones.empty?
       # availability schedule of the DOAS
       sch_ruleset = OpenstudioStandards::ThermalZone.thermal_zones_get_occupancy_schedule(doas_zones, occupied_percentage_threshold: 0.05)
-      specs << doas_spec(model, doas_name, doas_zones, sch_ruleset, climate_zone_classification)
+      specs << doas_spec(model, doas_name, doas_zones, sch_ruleset, climate_zone_classification, names)
     end
 
     # add PSZ HVAC system to non applicable zones that were on applicable multizone airloops
@@ -1404,6 +1437,7 @@ class HvacVrfHrDoas < OpenStudio::Measure::ModelMeasure
       sql = sql.get if sql.is_initialized
 
       # loop through each outdoor unit
+      # TODO: this is every unit in the model, so one that was there before is upsized too
       model.getAirConditionerVariableRefrigerantFlows.each do |ou|
         # puts("### ####################################")
         # puts("### OU name = #{ou.name}")
@@ -1725,6 +1759,7 @@ class HvacVrfHrDoas < OpenStudio::Measure::ModelMeasure
     ######################################################
     total_cooling_capacity_w = 0
     total_heating_capacity_w = 0
+    # TODO: this is every unit in the model, so one that was there before gets these COPs too, and is counted as added
     counts_vrf = model.getAirConditionerVariableRefrigerantFlows.size
     model.getAirConditionerVariableRefrigerantFlows.each do |vrf_outdoor_unit|
       # update cooling COP based on sized cooling capacity

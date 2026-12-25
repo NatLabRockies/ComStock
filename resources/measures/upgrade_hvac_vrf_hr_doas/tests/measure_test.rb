@@ -528,6 +528,7 @@ class HvacVrfHrDoasTest < Minitest::Test
     air_loop.supplyComponents.reject { |component| component.to_Node.is_initialized }
   end
 
+  # the DOAS of a model that has one
   def doas_of(model)
     loops = model.getAirLoopHVACs.select { |air_loop| air_loop.nameString.end_with?('Zone DOAS') }
     assert_equal(1, loops.size)
@@ -615,7 +616,8 @@ class HvacVrfHrDoasTest < Minitest::Test
   }.freeze
 
   # check the performance and the controls of an outdoor unit, whose capacity is that of SkipSizingRun
-  def check_unit(unit)
+  # @param table_names [Boolean] whether its tables have the names of the data, which only those of the first unit of a model have
+  def check_unit(unit, table_names: true)
     # COPs of an air cooled heat recovery unit of 40 kW, on the lines of 5.520555 - 0.022 / kW and 4.829407 - 0.009 / kW
     assert_in_delta(4.641, unit.grossRatedCoolingCOP, 1e-9)
     assert_in_delta(4.469, unit.ratedHeatingCOP, 1e-9)
@@ -625,6 +627,8 @@ class HvacVrfHrDoasTest < Minitest::Test
       expected.is_a?(Numeric) ? assert_in_delta(expected, value, 1e-9, name) : assert_equal(expected, value, name)
     end
     NO_CURVES.each { |name| refute(unit.public_send(name).is_initialized, name) }
+    # the master zone, which load priority does not use, is the one of the first terminal
+    assert_equal(zone_of(unit.terminals.first).nameString, unit.zoneforMasterThermostatLocation.get.nameString)
 
     FORMULA_CURVES.each do |name, expected|
       curve = unit.public_send(name).get
@@ -648,7 +652,7 @@ class HvacVrfHrDoasTest < Minitest::Test
     TABLE_CURVES.each do |name, table_name|
       expected = data.find { |table| table['name'] == table_name }
       table = unit.public_send(name).get.to_TableLookup.get
-      assert_equal(table_name, table.nameString)
+      assert_equal(table_name, table.nameString) if table_names
       assert_in_delta(1.0, table.normalizationDivisor, 1e-9)
       refute(table.minimumOutput.is_initialized)
       refute(table.maximumOutput.is_initialized)
@@ -685,26 +689,31 @@ class HvacVrfHrDoasTest < Minitest::Test
   # @param type [String] 'ERV' or 'HRV'
   # @param tag [String] what the names of the EMS objects of the wheel start with
   # @param zones_in_name [Integer] number of zones its name gives, which counts those without outdoor air
-  def check_doas(air_loop, zones, type, tag, zones_in_name: zones.size)
+  # @param number [String] what the names of the loop and the fans end with, where the model had such names already
+  def check_doas(air_loop, zones, type, tag, zones_in_name: zones.size, number: '')
     name = air_loop.nameString
     model = air_loop.model
     cooling_c = type == 'ERV' ? 12.7778 : 15.5556
-    assert_equal("#{zones_in_name} Zone DOAS", name)
+    assert_equal("#{zones_in_name} Zone DOAS#{number}", name)
     assert_equal(zones.map(&:nameString).sort, air_loop.thermalZones.map(&:nameString).sort)
     types = supply_components(air_loop).map { |component| component.iddObjectType.valueName }
     assert_equal(%w[OS_Fan_ConstantVolume OS_AirLoopHVAC_OutdoorAirSystem OS_Coil_Cooling_DX_TwoSpeed OS_Coil_Heating_Electric OS_Fan_ConstantVolume], types)
     exhaust_fan, outdoor_air, cooling, heating, supply_fan = supply_components(air_loop)
-    assert_equal(['DOAS Exhaust Fan', "#{name} OA System", "#{name} Backup Htg Coil", 'DOAS Supply Fan'], [exhaust_fan, outdoor_air, heating, supply_fan].map(&:nameString))
+    assert_equal(["DOAS Exhaust Fan#{number}", "#{name} OA System", "#{name} Backup Htg Coil", "DOAS Supply Fan#{number}"], [exhaust_fan, outdoor_air, heating, supply_fan].map(&:nameString))
     assert(cooling.nameString.start_with?("#{name} 2spd DX Clg Coil"), cooling.nameString)
     # 2.5 in. of water for the supply and 1.5 in. for the exhaust
     pressures = [supply_fan, exhaust_fan].map { |fan| fan.to_FanConstantVolume.get.pressureRise }
     assert_in_delta(622.722, pressures.first, 0.01)
     assert_in_delta(373.633, pressures.last, 0.01)
+    [supply_fan, exhaust_fan].map { |fan| fan.to_FanConstantVolume.get }.each do |fan|
+      assert_equal('DOAS Fans', fan.endUseSubcategory, fan.nameString)
+      assert_always(1.0, fan.availabilitySchedule, fan.nameString)
+    end
 
     # controls
     assert_in_delta(0.9, air_loop.designReturnAirFlowFractionofSupplyAirFlow, 1e-9)
     schedule = air_loop.availabilitySchedule.to_ScheduleRuleset.get
-    assert_equal("#{zones.size} zone Occ Sch", schedule.nameString)
+    assert_equal("#{zones.size} zone Occ Sch#{number}", schedule.nameString)
     occupied = OpenstudioStandards::ThermalZone.thermal_zones_get_occupancy_schedule(air_loop.thermalZones, occupied_percentage_threshold: 0.05)
     hours = [occupied, schedule].map { |ruleset| OpenstudioStandards::Schedules.schedule_ruleset_get_hourly_values(ruleset).to_a }
     assert_equal(8760, hours.first.size)
@@ -718,14 +727,22 @@ class HvacVrfHrDoasTest < Minitest::Test
     assert_equal([15.5556, 19.4444, 21.1111, cooling_c],
                  [reset.outdoorLowTemperature, reset.setpointatOutdoorLowTemperature, reset.outdoorHighTemperature, reset.setpointatOutdoorHighTemperature])
     sizing = air_loop.sizingSystem
-    assert_equal([cooling_c, 19.4444, true, true, 'VentilationRequirement'],
-                 [sizing.centralCoolingDesignSupplyAirTemperature, sizing.centralHeatingDesignSupplyAirTemperature, sizing.allOutdoorAirinCooling, sizing.allOutdoorAirinHeating, sizing.typeofLoadtoSizeOn])
+    assert_equal([cooling_c, 19.4444, true, true, 'VentilationRequirement', 'Coincident', 'ZoneSum', 1.0],
+                 [sizing.centralCoolingDesignSupplyAirTemperature, sizing.centralHeatingDesignSupplyAirTemperature, sizing.allOutdoorAirinCooling, sizing.allOutdoorAirinHeating, sizing.typeofLoadtoSizeOn,
+                  sizing.sizingOption, sizing.systemOutdoorAirMethod, sizing.centralHeatingMaximumSystemAirFlowRatio.get])
     controller = outdoor_air.to_AirLoopHVACOutdoorAirSystem.get.getControllerOutdoorAir
-    assert_equal('NoEconomizer', controller.getEconomizerControlType)
+    assert_equal(%w[NoEconomizer FixedMinimum BypassWhenWithinEconomizerLimits],
+                 [controller.getEconomizerControlType, controller.getMinimumLimitType, controller.getHeatRecoveryBypassControlType.get])
+    assert_always(1.0, controller.minimumFractionofOutdoorAirSchedule.get, 'minimum outdoor air fraction')
+    refute(controller.maximumFractionofOutdoorAirSchedule.is_initialized)
+    limits = [controller.getEconomizerMinimumLimitDryBulbTemperature, controller.getEconomizerMaximumLimitDryBulbTemperature, controller.getEconomizerMaximumLimitEnthalpy]
+    assert_equal([false] * 3, limits.map(&:is_initialized))
+    assert_equal('ZoneSum', controller.controllerMechanicalVentilation.systemOutdoorAirMethod)
     zones.each do |zone|
       zone_sizing = zone.sizingZone
       assert(zone_sizing.accountforDedicatedOutdoorAirSystem, zone.nameString)
       assert_equal([cooling_c, 19.4444], [zone_sizing.dedicatedOutdoorAirLowSetpointTemperatureforDesign.get, zone_sizing.dedicatedOutdoorAirHighSetpointTemperatureforDesign.get], zone.nameString)
+      assert_equal(['NeutralSupplyAir', 1.0], [zone_sizing.dedicatedOutdoorAirSystemControlStrategy, zone_sizing.heatingMaximumAirFlowFraction], zone.nameString)
     end
 
     # energy recovery
@@ -737,7 +754,11 @@ class HvacVrfHrDoasTest < Minitest::Test
       full_flow = wheel.public_send("#{kind}Effectivenessat100#{mode}AirFlow")
       assert_in_delta(values[1.0], full_flow, 1e-6, "#{type} #{kind} #{mode}")
       table = wheel.public_send("#{kind}Effectivenessof#{mode}AirFlowCurve").get.to_TableLookup.get
-      assert_equal([0.75, 1.0], table.independentVariables.first.values.to_a)
+      assert_equal(1, table.independentVariables.size)
+      variable = table.independentVariables.first
+      assert_equal([[0.75, 1.0], 0.0, 10.0, 'Linear', 'Linear', 'Dimensionless'],
+                   [variable.values.to_a, variable.minimumValue.get, variable.maximumValue.get, variable.interpolationMethod, variable.extrapolationMethod, variable.unitType])
+      assert_equal([0.0, 10.0, 'Dimensionless'], [table.minimumOutput.get, table.maximumOutput.get, table.outputUnitType])
       assert_in_delta(values[0.75], full_flow * table.outputValues.first / table.normalizationDivisor, 1e-5, "#{type} #{kind} #{mode} at 75%")
     end
     # 174.188 Pa on the supply side and 124.42 Pa on 90% of the air flow on the exhaust side, at 55% fan efficiency
@@ -746,6 +767,7 @@ class HvacVrfHrDoasTest < Minitest::Test
     assert(wheel.isNominalSupplyAirFlowRateAutosized)
     assert_equal(['Rotary', true, true, 'MinimumExhaustTemperature'], [wheel.heatExchangerType, wheel.supplyAirOutletTemperatureControl, wheel.economizerLockout, wheel.frostControlType])
     assert_in_delta(1.66667, wheel.thresholdTemperature, 1e-9)
+    assert_equal([0.167, 1.44], [wheel.initialDefrostTimeFraction.get, wheel.rateofDefrostTimeFractionIncrease.get])
 
     # the wheel helps to reach the setpoint of the mixed air
     outlet = wheel.primaryAirOutletModelObject.get.to_Node.get
@@ -783,6 +805,13 @@ class HvacVrfHrDoasTest < Minitest::Test
     eval("available = nil\n#{ruby.join("\n")}\navailable") # rubocop:disable Security/Eval
   end
 
+  # check that a schedule has one value all the time
+  def assert_always(value, schedule, message)
+    constant = schedule.to_ScheduleConstant
+    values = constant.is_initialized ? [constant.get.value] : OpenstudioStandards::Schedules.schedule_ruleset_get_hourly_values(schedule.to_ScheduleRuleset.get).uniq
+    assert_equal([value], values, message)
+  end
+
   # check the VRF terminals of the zones and what else is in the zones
   # @param on_doas [Array<OpenStudio::Model::ThermalZone>] zones that get outdoor air from the DOAS
   def check_terminals(zones, on_doas: zones)
@@ -798,6 +827,19 @@ class HvacVrfHrDoasTest < Minitest::Test
       assert_equal(terminal.handle, zone.equipmentInHeatingOrder.first.handle, name)
       assert_equal([0.0, 0.0, 0.0],
                    [terminal.outdoorAirFlowRateDuringCoolingOperation, terminal.outdoorAirFlowRateDuringHeatingOperation, terminal.outdoorAirFlowRateWhenNoCoolingorHeatingisNeeded].map { |flow| flow.respond_to?(:get) ? flow.get : flow })
+
+      # the fan runs only while the unit heats or cools
+      fan = terminal.supplyAirFan.to_FanOnOff.get
+      assert_equal("#{name} VRF Unit Cycling Fan", fan.nameString)
+      assert_equal([300.0, 0.6, 0.8], [fan.pressureRise, fan.fanTotalEfficiency, fan.motorEfficiency], name)
+      assert_always(0.0, terminal.supplyAirFanOperatingModeSchedule, name)
+      assert_always(1.0, terminal.terminalUnitAvailabilityschedule, name)
+      # the zone thermostat is met by the terminal. The air terminal gives what outdoor air there is
+      fractions = zone.equipment.reject { |equipment| equipment.to_FanZoneExhaust.is_initialized }.to_h do |equipment|
+        fraction = ->(schedule) { schedule.is_initialized ? schedule.get.to_ScheduleConstant.get.value : nil }
+        [equipment.handle == terminal.handle, [fraction.call(zone.sequentialCoolingFractionSchedule(equipment)), fraction.call(zone.sequentialHeatingFractionSchedule(equipment))]]
+      end
+      assert_equal(doas ? { true => [nil, nil], false => [0.0, 0.0] } : { true => [nil, nil] }, fractions, name)
 
       # 55 F for cooling and 104 F for heating
       sizing = zone.sizingZone
@@ -878,6 +920,8 @@ class HvacVrfHrDoasTest < Minitest::Test
     set_space_type(dining, 'FullServiceRestaurant', 'Dining')
     exhaust_fan = OpenStudio::Model::FanZoneExhaust.new(model)
     assert(exhaust_fan.addToThermalZone(dining))
+    heater = OpenStudio::Model::ZoneHVACUnitHeater.new(model, model.alwaysOnDiscreteSchedule, OpenStudio::Model::FanConstantVolume.new(model), OpenStudio::Model::CoilHeatingGas.new(model))
+    assert(heater.addToThermalZone(dining))
     assert_equal([1, 2], [model.getAirLoopHVACs.size, model.getPlantLoops.size])
 
     result, returned = apply_measure(model)
@@ -894,7 +938,9 @@ class HvacVrfHrDoasTest < Minitest::Test
     check_doas(doas_of(model), zones, 'ERV', 'erv_bypass_1')
     # hot water reheat stands for gas
     check_single_zone_unit(dining, 'OS_Coil_Heating_Gas')
-    assert_includes(dining.equipment.map { |equipment| equipment.handle.to_s }, exhaust_fan.handle.to_s)
+    # the exhaust fan stays, and the heater goes
+    assert_equal([exhaust_fan.handle.to_s], dining.equipment.reject { |equipment| equipment.iddObjectType.valueName.start_with?('OS_AirTerminal') }.map { |equipment| equipment.handle.to_s })
+    assert_empty(model.getZoneHVACUnitHeaters)
     assert(result.stepInfo.any? { |info| info.include?('new seperate RTU system with NaturalGas heating') })
     assert(result.stepInfo.any? { |info| info == "Applying standard efficiencies to new (Non applicable) airloop #{dining.nameString} PSZ-AC" })
   end
@@ -927,7 +973,7 @@ class HvacVrfHrDoasTest < Minitest::Test
     assert_equal(%w[ground mid top], by_story.keys.sort)
     # the floors are alike and 3.9624 m high, and the roof is half a floor above the middle of the top floor
     { 'top' => 0.5, 'mid' => 1.5, 'ground' => 2.5 }.each do |story, floors|
-      # TODO: EnergyPlus takes the vertical height as the height between the highest and the lowest terminal, and as positive
+      # the height is negative for a unit above its terminals
       assert_in_delta(-floors * 3.9624, by_story[story].last, 1e-3, story)
       assert_in_delta(by_story['top'].first + ((floors - 0.5) * 3.9624), by_story[story].first, 1e-3, story)
     end
@@ -1020,6 +1066,67 @@ class HvacVrfHrDoasTest < Minitest::Test
     reasons = result.stepInfo.find { |info| info.include?('includes multiple types of HVAC systems') }
     ['Room 1 CRAC) is a CRAC/CRAH', "#{data_center.nameString}) is a CRAC/CRAH", 'is an evaporative cooler', 'already served by a heat pump', 'either 100% outdoor air system',
      'uses a residential system with no outdoor air', 'does not have any applicable thermal zones', 'represents RTU serving single zone'].each { |reason| assert_includes(reasons, reason) }
+  end
+
+  # a building where half of the rooftop units got VRF and a DOAS from this measure before, so all the names it gives are taken.
+  # Those systems stay, and the other half gets its own
+  def test_a_doas_that_stays
+    model = load_test_model('361_Strip_Mall_PSZ_Gas_3a')
+    loops = sorted_air_loops(model).reject { |air_loop| air_loop.nameString.include?('Restaurant') }
+    first, second = loops.map { |air_loop| air_loop.thermalZones.first }.each_slice(6).to_a
+    setpoints = second.map do |zone|
+      thermostat = zone.thermostatSetpointDualSetpoint.get
+      [thermostat.heatingSetpointTemperatureSchedule.get, thermostat.coolingSetpointTemperatureSchedule.get]
+    end
+    second.each(&:resetThermostatSetpointDualSetpoint)
+    result, = apply_measure(model)
+    assert_success(result)
+    old_doas = doas_of(model)
+    old_unit = sorted_units(model).first
+    check_doas(old_doas, first, 'ERV', 'erv_bypass_2')
+    second.zip(setpoints) do |zone, (heating, cooling)|
+      thermostat = OpenStudio::Model::ThermostatSetpointDualSetpoint.new(model)
+      assert(thermostat.setHeatingSchedule(heating) && thermostat.setCoolingSchedule(cooling))
+      assert(zone.setThermostatSetpointDualSetpoint(thermostat))
+    end
+    outdoor_air = old_doas.airLoopHVACOutdoorAirSystem.get
+    # nodes get the name of the component before them, which the first run of the measure renamed last
+    kept = [old_doas, *old_doas.components.to_a, *outdoor_air.components.to_a].reject { |object| object.to_Node.is_initialized }.map { |object| object.handle.to_s }
+    kept += first.flat_map { |zone| zone_terminals(zone) }.map { |terminal| terminal.handle.to_s }
+    before = object_texts(model)
+
+    result, returned = apply_measure(model)
+    assert(returned)
+    assert_success(result)
+    after = object_texts(model)
+    kept.each { |handle| assert_equal(before[handle], after[handle]) }
+    assert_equal(6 + 2, model.getAirLoopHVACs.size)
+    new_doas = model.getAirLoopHVACs.reject { |air_loop| before.key?(air_loop.handle.to_s) }
+    assert_equal(1, new_doas.size)
+    check_doas(new_doas.first, second, 'ERV', 'erv_bypass_3', number: ' 1')
+    check_terminals(second)
+    new_unit = sorted_units(model).find { |unit| unit.handle != old_unit.handle }
+    assert_equal(['6 Zone VRF System', '6 Zone VRF System 1'], [old_unit, new_unit].map(&:nameString))
+    [[old_unit, first], [new_unit, second]].each do |unit, zones|
+      check_unit(unit, table_names: false)
+      assert_equal(zones.map(&:nameString).sort, unit.terminals.map { |terminal| zone_of(terminal).nameString }.sort)
+    end
+    # TODO: the outdoor unit that was there is counted as added, and gets the COPs of a new one
+    assert(result.stepFinalCondition.get.start_with?('Added 2 VRF outdoor units to model serving 6 zones with '), result.stepFinalCondition.get)
+  end
+
+  # curves the model has already, with the names of those the measure adds, are left alone and are not taken for them
+  def test_curves_that_stay
+    model = load_test_model('380_Small_Office_psz_gas_1zone_6b')
+    names = HvacVrfHrDoas.const_defined?(:DAIKIN_COMPONENT_CURVES) ? HvacVrfHrDoas::DAIKIN_COMPONENT_CURVES.values.map(&:last) + [HvacVrfHrDoas::COOLING_EIR_FPLR[:name]] : []
+    others = names.map { |name| OpenStudio::Model::CurveCubic.new(model).tap { |curve| assert_equal(name, curve.setName(name).get) } }
+    others += TABLE_CURVES.values.map { |name| OpenStudio::Model::TableLookup.new(model).tap { |table| assert_equal(name, table.setName(name).get) } }
+    before = object_texts(model)
+    result, = apply_measure(model)
+    assert_success(result)
+    after = object_texts(model)
+    others.each { |curve| assert_equal(before[curve.handle.to_s], after[curve.handle.to_s]) }
+    sorted_units(model).each { |unit| check_unit(unit, table_names: false) }
   end
 
   # the outdoor unit stands beside the building when the top floor is not conditioned
@@ -1260,6 +1367,37 @@ class HvacVrfHrDoasTest < Minitest::Test
       assert_equal([[true, [], [], has_schema_checker]], checks.map { |check| check.values_at(:valid, :errors, :warnings, :schema_checked) }, climate_zone)
       assert_success(result)
     end
+  end
+
+  # a fan coil in a zone without an air loop is left alone, and so are the chiller it needs and the loop of the cooling tower.
+  # The measure deleted the loop of the tower before it used a spec, and the chiller became an air cooled one
+  def test_a_water_cooled_chiller_that_stays
+    model = load_test_model('380_vav_air_cooled_chiller_with_gas_boiler_reheat')
+    zone, *zones = model.getThermalZones.sort_by(&:nameString)
+    assert(zone.airLoopHVAC.get.removeBranchForZone(zone))
+    chiller = model.getChillerElectricEIRs.first
+    chilled_water = chiller.chilledWaterLoop.get
+    condenser_water = OpenStudio::Model::PlantLoop.new(model)
+    condenser_water.setName('Condenser Water')
+    condenser_water.sizingPlant.setLoopType('Condenser')
+    assert(condenser_water.addSupplyBranchForComponent(OpenStudio::Model::CoolingTowerSingleSpeed.new(model)))
+    assert(condenser_water.addDemandBranchForComponent(chiller))
+    assert_equal('WaterCooled', chiller.condenserType)
+    always_on = model.alwaysOnDiscreteSchedule
+    cooling_coil = OpenStudio::Model::CoilCoolingWater.new(model, always_on)
+    fan_coil = OpenStudio::Model::ZoneHVACFourPipeFanCoil.new(model, always_on, OpenStudio::Model::FanOnOff.new(model, always_on), cooling_coil, OpenStudio::Model::CoilHeatingElectric.new(model, always_on))
+    assert(fan_coil.addToThermalZone(zone))
+    assert(chilled_water.addDemandBranchForComponent(cooling_coil))
+
+    result, returned = apply_measure(model)
+    assert(returned)
+    assert_success(result)
+    check_terminals(zones)
+    assert_equal([fan_coil.handle.to_s], zone.equipment.map { |equipment| equipment.handle.to_s })
+    assert_equal([chilled_water, condenser_water].map(&:nameString).sort, model.getPlantLoops.map(&:nameString).sort)
+    assert_equal('WaterCooled', chiller.condenserType)
+    assert_equal('Condenser Water', chiller.condenserWaterLoop.get.nameString)
+    assert_equal(1, model.getCoolingTowerSingleSpeeds.size)
   end
 
   # a spec that cannot be built, or a part of it that would have no effect, fails the measure, which stops the workflow
