@@ -38,8 +38,19 @@ class UpgradeHvacRtuAdv < OpenStudio::Measure::ModelMeasure
   COOLING_STAGE_FRACTIONS = { 1 => 0.333, 2 => 0.666, 3 => 1.0 }.freeze
   RATED_COOLING_STAGE = 3
 
-  # name of the part-load fraction curve the cooling coils share (see cooling_part_load_fraction_curve)
+  # name of the part-load fraction curve the cooling coils share (see cooling_part_load_fraction_curve_spec)
   COOLING_PLF_CURVE_NAME = 'rtu_adv_cool_plf_fplr'
+
+  # labels of the size classes (see get_capacity_category) and of the cooling stages (see get_stage_category) in the names of
+  # the performance curves in the resources folder
+  CURVE_SIZE_LABELS = ['0_11', '11_20', '20_9999'].freeze
+  CURVE_STAGE_LABELS = { 'low_stage' => 'low', 'medium_stage' => 'med', 'high_stage' => 'high' }.freeze
+
+  # type of an HVAC creator curve, and its number of coefficients, by the form of a performance curve record
+  CURVE_FORMS = { 'Linear' => ['Linear', 2], 'Quadratic' => ['Quadratic', 3], 'Cubic' => ['Cubic', 4], 'BiQuadratic' => ['Biquadratic', 6], 'BiCubic' => ['Bicubic', 10] }.freeze
+
+  # effectiveness at 100% air flow that the standards give an energy recovery wheel
+  STANDARDS_WHEEL_EFFECTIVENESS = { sens_eff_heat: 0.7, lat_eff_heat: 0.6, sens_eff_cool: 0.75, lat_eff_cool: 0.6 }.freeze
 
   # human readable name
   def name
@@ -175,297 +186,61 @@ class UpgradeHvacRtuAdv < OpenStudio::Measure::ModelMeasure
     combined_data
   end
 
-  # Returns the curve object based on curve type, unit size, and operation stage.
-  def model_add_curve(runner, model, curve_name, standards_data_curve, std, debug_verbose)
-    # Return existing curve if found
-    existing_curve = (
-      model.getCurveLinears +
-      model.getCurveCubics +
-      model.getCurveQuadratics +
-      model.getCurveBicubics +
-      model.getCurveBiquadratics +
-      model.getCurveQuadLinears
-    ).find { |curve| curve.name.get.to_s == curve_name }
-
-    if existing_curve
-      if debug_verbose
-        runner.registerInfo("--- found curve already existing from the model: #{
-          existing_curve.name
-        }")
-      end
-      return existing_curve
-    end
-
-    # Find curve data from JSON
-    data = std.model_find_object(
-      standards_data_curve['tables']['curves'],
-      'name' => curve_name
-    )
-    return nil unless data
-
-    case data['form']
-    when 'Linear'
-      curve = OpenStudio::Model::CurveLinear.new(model)
-      curve.setName(data['name'])
-      curve.setCoefficient1Constant(data['coeff_1'] || 0)
-      curve.setCoefficient2x(data['coeff_2'] || 0)
-      if data['minimum_independent_variable_1']
-        curve.setMinimumValueofx(
-          data['minimum_independent_variable_1'].to_f
-        )
-      end
-      if data['maximum_independent_variable_1']
-        curve.setMaximumValueofx(
-          data['maximum_independent_variable_1'].to_f
-        )
-      end
-      if data['minimum_dependent_variable_output']
-        curve.setMinimumCurveOutput(
-          data['minimum_dependent_variable_output'].to_f
-        )
-      end
-      if data['maximum_dependent_variable_output']
-        curve.setMaximumCurveOutput(
-          data['maximum_dependent_variable_output'].to_f
-        )
-      end
-      return curve
-
-    when 'Cubic'
-      curve = OpenStudio::Model::CurveCubic.new(model)
-      curve.setName(data['name'])
-      curve.setCoefficient1Constant(data['coeff_1'] || 0)
-      curve.setCoefficient2x(data['coeff_2'] || 0)
-      curve.setCoefficient3xPOW2(data['coeff_3'] || 0)
-      curve.setCoefficient4xPOW3(data['coeff_4'] || 0)
-      if data['minimum_independent_variable_1']
-        curve.setMinimumValueofx(data['minimum_independent_variable_1'].to_f)
-      end
-      if data['maximum_independent_variable_1']
-        curve.setMaximumValueofx(data['maximum_independent_variable_1'].to_f)
-      end
-      if data['minimum_dependent_variable_output']
-        curve.setMinimumCurveOutput(data['minimum_dependent_variable_output'].to_f)
-      end
-      if data['maximum_dependent_variable_output']
-        curve.setMaximumCurveOutput(data['maximum_dependent_variable_output'].to_f)
-      end
-      return curve
-
-    when 'Quadratic'
-      curve = OpenStudio::Model::CurveQuadratic.new(model)
-      curve.setName(data['name'])
-      curve.setCoefficient1Constant(data['coeff_1'] || 0)
-      curve.setCoefficient2x(data['coeff_2'] || 0)
-      curve.setCoefficient3xPOW2(data['coeff_3'] || 0)
-      if data['minimum_independent_variable_1']
-        curve.setMinimumValueofx(data['minimum_independent_variable_1'].to_f)
-      end
-      if data['maximum_independent_variable_1']
-        curve.setMaximumValueofx(data['maximum_independent_variable_1'].to_f)
-      end
-      if data['minimum_dependent_variable_output']
-        curve.setMinimumCurveOutput(data['minimum_dependent_variable_output'].to_f)
-      end
-      if data['maximum_dependent_variable_output']
-        curve.setMaximumCurveOutput(data['maximum_dependent_variable_output'].to_f)
-      end
-      return curve
-
-    when 'BiCubic'
-      curve = OpenStudio::Model::CurveBicubic.new(model)
-      curve.setName(data['name'])
-      curve.setCoefficient1Constant(data['coeff_1'] || 0)
-      curve.setCoefficient2x(data['coeff_2'] || 0)
-      curve.setCoefficient3xPOW2(data['coeff_3'] || 0)
-      curve.setCoefficient4y(data['coeff_4'] || 0)
-      curve.setCoefficient5yPOW2(data['coeff_5'] || 0)
-      curve.setCoefficient6xTIMESY(data['coeff_6'] || 0)
-      curve.setCoefficient7xPOW3(data['coeff_7'] || 0)
-      curve.setCoefficient8yPOW3(data['coeff_8'] || 0)
-      curve.setCoefficient9xPOW2TIMESY(data['coeff_9'] || 0)
-      curve.setCoefficient10xTIMESYPOW2(data['coeff_10'] || 0)
-      if data['minimum_independent_variable_1']
-        curve.setMinimumValueofx(data['minimum_independent_variable_1'].to_f)
-      end
-      if data['maximum_independent_variable_1']
-        curve.setMaximumValueofx(data['maximum_independent_variable_1'].to_f)
-      end
-      if data['minimum_independent_variable_2']
-        curve.setMinimumValueofy(data['minimum_independent_variable_2'].to_f)
-      end
-      if data['maximum_independent_variable_2']
-        curve.setMaximumValueofy(data['maximum_independent_variable_2'].to_f)
-      end
-      if data['minimum_dependent_variable_output']
-        curve.setMinimumCurveOutput(data['minimum_dependent_variable_output'].to_f)
-      end
-      if data['maximum_dependent_variable_output']
-        curve.setMaximumCurveOutput(data['maximum_dependent_variable_output'].to_f)
-      end
-      return curve
-
-    when 'BiQuadratic'
-      curve = OpenStudio::Model::CurveBiquadratic.new(model)
-      curve.setName(data['name'])
-      curve.setCoefficient1Constant(data['coeff_1'] || 0)
-      curve.setCoefficient2x(data['coeff_2'] || 0)
-      curve.setCoefficient3xPOW2(data['coeff_3'] || 0)
-      curve.setCoefficient4y(data['coeff_4'] || 0)
-      curve.setCoefficient5yPOW2(data['coeff_5'] || 0)
-      curve.setCoefficient6xTIMESY(data['coeff_6'] || 0)
-      if data['minimum_independent_variable_1']
-        curve.setMinimumValueofx(data['minimum_independent_variable_1'].to_f)
-      end
-      if data['maximum_independent_variable_1']
-        curve.setMaximumValueofx(data['maximum_independent_variable_1'].to_f)
-      end
-      if data['minimum_independent_variable_2']
-        curve.setMinimumValueofy(data['minimum_independent_variable_2'].to_f)
-      end
-      if data['maximum_independent_variable_2']
-        curve.setMaximumValueofy(data['maximum_independent_variable_2'].to_f)
-      end
-      if data['minimum_dependent_variable_output']
-        curve.setMinimumCurveOutput(data['minimum_dependent_variable_output'].to_f)
-      end
-      if data['maximum_dependent_variable_output']
-        curve.setMaximumCurveOutput(data['maximum_dependent_variable_output'].to_f)
-      end
-      return curve
-
-    when 'BiLinear'
-      curve = OpenStudio::Model::CurveBiquadratic.new(model)
-      curve.setName(data['name'])
-      curve.setCoefficient1Constant(data['coeff_1'] || 0)
-      curve.setCoefficient2x(data['coeff_2'] || 0)
-      curve.setCoefficient4y(data['coeff_3'] || 0)
-      if data['minimum_independent_variable_1']
-        curve.setMinimumValueofx(data['minimum_independent_variable_1'].to_f)
-      end
-      if data['maximum_independent_variable_1']
-        curve.setMaximumValueofx(data['maximum_independent_variable_1'].to_f)
-      end
-      if data['minimum_independent_variable_2']
-        curve.setMinimumValueofy(data['minimum_independent_variable_2'].to_f)
-      end
-      if data['maximum_independent_variable_2']
-        curve.setMaximumValueofy(data['maximum_independent_variable_2'].to_f)
-      end
-      if data['minimum_dependent_variable_output']
-        curve.setMinimumCurveOutput(data['minimum_dependent_variable_output'].to_f)
-      end
-      if data['maximum_dependent_variable_output']
-        curve.setMaximumCurveOutput(data['maximum_dependent_variable_output'].to_f)
-      end
-      return curve
-
-    when 'QuadLinear'
-      curve = OpenStudio::Model::CurveQuadLinear.new(model)
-      curve.setName(data['name'])
-      curve.setCoefficient1Constant(data['coeff_1'] || 0)
-      curve.setCoefficient2w(data['coeff_2'] || 0)
-      curve.setCoefficient3x(data['coeff_3'] || 0)
-      curve.setCoefficient4y(data['coeff_4'] || 0)
-      curve.setCoefficient5z(data['coeff_5'] || 0)
-      curve.setMinimumValueofw(data['minimum_independent_variable_w'].to_f)
-      curve.setMaximumValueofw(data['maximum_independent_variable_w'].to_f)
-      curve.setMinimumValueofx(data['minimum_independent_variable_x'].to_f)
-      curve.setMaximumValueofx(data['maximum_independent_variable_x'].to_f)
-      curve.setMinimumValueofy(data['minimum_independent_variable_y'].to_f)
-      curve.setMaximumValueofy(data['maximum_independent_variable_y'].to_f)
-      curve.setMinimumValueofz(data['minimum_independent_variable_z'].to_f)
-      curve.setMaximumValueofz(data['maximum_independent_variable_z'].to_f)
-      curve.setMinimumCurveOutput(data['minimum_dependent_variable_output'].to_f)
-      curve.setMaximumCurveOutput(data['maximum_dependent_variable_output'].to_f)
-      return curve
-
-    when 'MultiVariableLookupTable'
-      num_ind_var = data['number_independent_variables'].to_i
-      table = OpenStudio::Model::TableLookup.new(model)
-      table.setName(data['name'])
-      table.setNormalizationDivisor(data['normalization_reference'].to_f)
-      table.setOutputUnitType(data['output_unit_type'])
-
-      data_points = data.select { |k, _| k.include?('data_point') }
-                        .sort_by { |_, v| v.split(',').map(&:to_f) }
-
-      data_points.each do |_, v|
-        table.addOutputValue(v.split(',')[num_ind_var].to_f)
-      end
-
-      num_ind_var.times do |i|
-        ivar = OpenStudio::Model::TableIndependentVariable.new(model)
-        ivar.setName("#{data['name']}_ind_#{i + 1}")
-        ivar.setInterpolationMethod(data['interpolation_method'])
-        ivar.setMinimumValue(data["minimum_independent_variable_#{i + 1}"].to_f)
-        ivar.setMaximumValue(data["maximum_independent_variable_#{i + 1}"].to_f)
-        ivar.setUnitType(data["input_unit_type_x#{i + 1}"])
-        unique_vals = data_points.map { |_, val| val.split(',')[i].to_f }.uniq
-        unique_vals.each { |v| ivar.addValue(v) }
-        table.addIndependentVariable(ivar)
-      end
-
-      return table
-    end
+  # names of the performance curves of a cooling stage
+  # @param size_label [String] an entry of CURVE_SIZE_LABELS
+  # @param stage_label [String] a value of CURVE_STAGE_LABELS
+  # @return [Hash] curve names, by the key of an HVAC creator cooling stage
+  def stage_curve_names(size_label, stage_label)
+    # there are no energy input ratio data for the lower stages of the large units, so those of their high stage are assumed
+    eir_stage_label = size_label == '20_9999' ? 'high' : stage_label
+    { cap_ft: "lookup_rtu_adv_capacity_#{size_label}_#{stage_label}", cap_ff: "poly_rtu_adv_capacity_#{size_label}_#{stage_label}",
+      eir_ft: "lookup_rtu_adv_eir_#{size_label}_#{eir_stage_label}", eir_ff: "poly_rtu_adv_eir_#{size_label}_#{eir_stage_label}",
+      plf_fplr: COOLING_PLF_CURVE_NAME }
   end
 
-  # Returns the curve object based on curve type, unit size, and operation stage.
-  def get_curve_name(runner, type, reference_capacity, operation_stage, debug_verbose)
-    # Determine prefix and suffix
-    prefix_suffix_map = {
-      'fn_of_t' => ['lookup', ''],
-      'fn_of_ff' => ['poly', ''],
-      'fn_of_plr' => ['poly', 'plr']
-    }
-    curve_name_prefix, curve_name_suffix = prefix_suffix_map.find do |k, _|
-      type.include?(k)
-    end&.last || [nil, nil]
+  # the curves section of an HVAC creator spec: the performance curves of every size class, whichever the building's units are in
+  # @return [Array<Hash>] curves, which coils of the spec refer to by name
+  def curve_specs(performance_data, std)
+    names = CURVE_STAGE_LABELS.values.reverse.product(CURVE_SIZE_LABELS).flat_map { |stage_label, size_label| stage_curve_names(size_label, stage_label).values }.uniq
+    (names - [COOLING_PLF_CURVE_NAME]).map do |curve_name|
+      data = std.model_find_object(performance_data['tables']['curves'], 'name' => curve_name)
+      raise ArgumentError, "the resources folder has no curve '#{curve_name}'" if data.nil?
 
-    # Determine dependent variable
-    curve_name_dep_var =
-      if type.include?('capacity_')
-        'capacity'
-      elsif type.include?('eir_')
-        'eir'
-      end
+      data['form'] == 'MultiVariableLookupTable' ? table_spec(data) : curve_spec(data)
+    end << cooling_part_load_fraction_curve_spec
+  end
 
-    # Determine operation stage
-    curve_name_stage = case operation_stage
-                      when 'rated' then ''
-                      when 1        then 'low'
-                      when 2        then 'med'
-                      when 3        then 'high'
-                       end
+  # the spec of a curve given by its coefficients
+  def curve_spec(data)
+    type, num_coefficients = CURVE_FORMS.fetch(data['form'])
+    {
+      name: data['name'],
+      type: type,
+      coefficients: (1..num_coefficients).map { |i| data["coeff_#{i}"] || 0 },
+      min_x: data['minimum_independent_variable_1'],
+      max_x: data['maximum_independent_variable_1'],
+      min_y: data['minimum_independent_variable_2'],
+      max_y: data['maximum_independent_variable_2'],
+      min_out: data['minimum_dependent_variable_output'],
+      max_out: data['maximum_dependent_variable_output']
+    }.compact
+  end
 
-    # Determine size category
-    curve_name_size, = UpgradeHvacRtuAdv.get_capacity_category(rated_capacity_w)
-
-    # Manual overrides
-    if curve_name_suffix != 'plr' && curve_name_size == '20_9999' &&
-       curve_name_dep_var == 'eir' && [
-         'low', 'med'
-       ].include?(curve_name_stage)
-      curve_name_stage = 'high'
+  # the spec of a lookup table; each data point is a string of its independent variables and then its output
+  def table_spec(data)
+    num_ind_var = data['number_independent_variables'].to_i
+    # data points are sorted in ascending order of the independent variables
+    points = data.select { |key, _value| key.include?('data_point') }.values.map { |value| value.split(',').map(&:to_f) }.sort
+    variables = (0...num_ind_var).map do |i|
+      { values: points.map { |point| point[i] }.uniq,
+        min: data["minimum_independent_variable_#{i + 1}"].to_f,
+        max: data["maximum_independent_variable_#{i + 1}"].to_f,
+        unit_type: data["input_unit_type_x#{i + 1}"] }
     end
-    curve_name_size = '11_20' if curve_name_suffix == 'plr' && curve_name_size == '20_9999'
-
-    # Construct curve name
-    parts = [curve_name_prefix, 'rtu_adv', curve_name_dep_var, curve_name_size, curve_name_suffix,
-             curve_name_stage]
-    curve_name = parts.reject(&:empty?).join('_')
-
-    if debug_verbose
-      runner.registerInfo("--- stage #{
-        operation_stage
-      } | reference_capacity_w = #{
-          reference_capacity
-        } | curve = #{
-            curve_name
-          }")
-    end
-
-    curve_name
+    spec = { name: data['name'], type: 'TableLookup', independent_variables: variables, output_values: points.map { |point| point[num_ind_var] },
+             output_unit_type: data['output_unit_type'] }
+    spec[:normalization_divisor] = data['normalization_reference'].to_f unless data['normalization_reference'].to_f == 1.0
+    spec
   end
 
   # Return capacity category based on rated capacity
@@ -646,7 +421,7 @@ class UpgradeHvacRtuAdv < OpenStudio::Measure::ModelMeasure
     m_3_per_sec_watts / cfm_per_ton_to_m_3_per_sec_watts(1.0)
   end
 
-  # Return the part-load fraction curve of the cooling coils, creating it once per model: the cycling losses of a
+  # Return the HVAC creator spec of the part-load fraction curve the cooling coils share: the cycling losses of a
   # compressor that cycles below its lowest stage. It is the curve upgrade_hvac_add_heat_pump_rtu uses (cool_plf_plr1
   # in its performance files), 0.75 + 0.25 x part-load ratio and not below 0.7, so both RTU upgrades are charged alike.
   # A fit of normalized power against part-load ratio was used before (Figure 11 of the measure documentation, from
@@ -656,20 +431,8 @@ class UpgradeHvacRtuAdv < OpenStudio::Measure::ModelMeasure
   # 0.7 for part-load ratios under two thirds, so there the compressor drew 43% more electricity than in proportion to
   # its load; the heat pump RTU curve gives 14% more at half load and the coils of the units this one replaces 4% to
   # 9% more. Between 33% and 100% of the unit's load the stages and their COP ratios carry the part-load efficiency.
-  def cooling_part_load_fraction_curve(model)
-    existing_curve = model.getCurveQuadratics.find { |curve| curve.name.to_s == COOLING_PLF_CURVE_NAME }
-    return existing_curve if existing_curve
-
-    curve = OpenStudio::Model::CurveQuadratic.new(model)
-    curve.setName(COOLING_PLF_CURVE_NAME)
-    curve.setCoefficient1Constant(0.75)
-    curve.setCoefficient2x(0.25)
-    curve.setCoefficient3xPOW2(0.0)
-    curve.setMinimumValueofx(0.0)
-    curve.setMaximumValueofx(1.0)
-    curve.setMinimumCurveOutput(0.7)
-    curve.setMaximumCurveOutput(1.0)
-    curve
+  def cooling_part_load_fraction_curve_spec
+    { name: COOLING_PLF_CURVE_NAME, type: 'Quadratic', coefficients: [0.75, 0.25, 0.0], min_x: 0.0, max_x: 1.0, min_out: 0.7, max_out: 1.0 }
   end
 
   # Return the airflow (m3/s) and capacity (W) of each cooling stage, as two hashes keyed by stage number, following
@@ -726,95 +489,549 @@ class UpgradeHvacRtuAdv < OpenStudio::Measure::ModelMeasure
     [stage_flows, stage_caps]
   end
 
-  #### End predefined functions
+  # ---------------------------------------------------------
+  # existing equipment
+  # ---------------------------------------------------------
 
-  # define what happens when the measure is run
-  # rubocop:disable Naming/PredicateMethod
+  # The fans, coils and unitary systems on the supply side of an air loop, which the new unit replaces.
+  def replaced_components(air_loop_hvac)
+    air_loop_hvac.supplyComponents.select { |component| ['Fan', 'Unitary', 'Coil'].any? { |word| component.iddObjectType.valueName.to_s.include?(word) } }
+  end
+
+  # The unitary system of an air loop.
+  # @return [OpenStudio::Model::AirLoopHVACUnitarySystem, nil] nil if it has none, or a unitary system of another type
+  def unitary_system_on(air_loop_hvac)
+    units = air_loop_hvac.supplyComponents.map(&:to_AirLoopHVACUnitarySystem).select(&:is_initialized)
+    units.empty? ? nil : units.last.get
+  end
+
+  # Read the parts and settings of a unitary system that its replacement takes over.
+  # @return [Hash, nil] them, or nil after registering an error if one is missing or not supported
+  def existing_unit_properties(runner, air_loop_hvac, unitary_sys)
+    needed = { 'availability schedule' => unitary_sys.availabilitySchedule,
+               'control zone' => unitary_sys.controllingZoneorThermostatLocation,
+               'supply fan operating mode schedule' => unitary_sys.supplyAirFanOperatingModeSchedule,
+               'supply fan' => unitary_sys.supplyFan,
+               'supply airflow during cooling' => unitary_sys.supplyAirFlowRateDuringCoolingOperation,
+               'supply airflow during heating' => unitary_sys.supplyAirFlowRateDuringHeatingOperation,
+               'cooling coil' => unitary_sys.coolingCoil,
+               'heating coil' => unitary_sys.heatingCoil }
+    missing = needed.select { |_part, value| value.empty? }.keys
+    unless missing.empty?
+      runner.registerError("The unitary system of #{air_loop_hvac.name} has no #{missing.join(', no ')}, which this measure needs.")
+      return nil
+    end
+
+    fan_schedule, fan_static_pressure = supply_fan_properties(runner, air_loop_hvac, unitary_sys.supplyFan.get)
+    return nil if fan_schedule.nil?
+
+    cooling_capacity_w, cooling_airflow_m3_per_s = original_cooling_coil_properties(runner, air_loop_hvac, unitary_sys.coolingCoil.get)
+    return nil if cooling_capacity_w.nil? || cooling_airflow_m3_per_s.nil?
+
+    heating_capacity_w, heating_fuel_type = original_heating_coil_properties(runner, air_loop_hvac, unitary_sys.heatingCoil.get)
+    return nil if heating_capacity_w.nil?
+
+    { name: unitary_sys.name.to_s,
+      availability_schedule: unitary_sys.availabilitySchedule.get.name.to_s,
+      control_zone: unitary_sys.controllingZoneorThermostatLocation.get.name.to_s,
+      dehumidification_control_type: unitary_sys.dehumidificationControlType,
+      fan_operating_mode_schedule: unitary_sys.supplyAirFanOperatingModeSchedule.get.name.to_s,
+      fan_schedule: fan_schedule,
+      fan_static_pressure: fan_static_pressure,
+      airflow_during_cooling_m3_per_s: unitary_sys.supplyAirFlowRateDuringCoolingOperation.get,
+      airflow_during_heating_m3_per_s: unitary_sys.supplyAirFlowRateDuringHeatingOperation.get,
+      cooling_capacity_w: cooling_capacity_w,
+      cooling_airflow_m3_per_s: cooling_airflow_m3_per_s,
+      heating_coil: unitary_sys.heatingCoil.get,
+      heating_capacity_w: heating_capacity_w,
+      heating_fuel_type: heating_fuel_type }
+  end
+
+  # @return [Array, nil] name of the availability schedule, and pressure rise; nil after registering an error if not supported
+  def supply_fan_properties(runner, air_loop_hvac, supply_fan)
+    supply_fan = [supply_fan.to_FanConstantVolume, supply_fan.to_FanOnOff, supply_fan.to_FanVariableVolume].find(&:is_initialized)
+    if supply_fan.nil?
+      runner.registerError("Supply fan type for #{air_loop_hvac.name} not supported.")
+      return nil
+    end
+    supply_fan = supply_fan.get
+
+    schedule = supply_fan.availabilitySchedule
+    unless schedule.to_ScheduleConstant.is_initialized || schedule.to_ScheduleRuleset.is_initialized
+      runner.registerError("Supply fan availability schedule type for #{supply_fan.name} not supported.")
+      return nil
+    end
+
+    [schedule.name.to_s, supply_fan.pressureRise]
+  end
+
+  # @return [Array] capacity (W) and rated airflow (m3/s), each nil after registering an error if it is not available
+  def original_cooling_coil_properties(runner, air_loop_hvac, coil)
+    if coil.to_CoilCoolingDXSingleSpeed.is_initialized
+      coil = coil.to_CoilCoolingDXSingleSpeed.get
+      # TODO: to_f of an OpenStudio optional number has single precision only, so these and the heating capacity differ from the
+      # coil's from the eighth digit. get would return them as they are
+      capacity_w = if coil.isRatedTotalCoolingCapacityAutosized
+                     value_or_nil(coil.autosizedRatedTotalCoolingCapacity)
+                   elsif coil.ratedTotalCoolingCapacity.is_initialized
+                     coil.ratedTotalCoolingCapacity.to_f
+                   end
+      # TODO: an autosized airflow is not looked up in the results of a sizing run, unlike the capacity
+      airflow_m3_per_s = coil.ratedAirFlowRate.is_initialized ? coil.ratedAirFlowRate.to_f : nil
+    elsif coil.to_CoilCoolingDXTwoSpeed.is_initialized
+      coil = coil.to_CoilCoolingDXTwoSpeed.get
+      capacity_w = value_or_nil(coil.autosizedRatedHighSpeedTotalCoolingCapacity) || value_or_nil(coil.ratedHighSpeedTotalCoolingCapacity)
+      airflow_m3_per_s = value_or_nil(coil.autosizedRatedHighSpeedAirFlowRate) || value_or_nil(coil.ratedHighSpeedAirFlowRate)
+    else
+      runner.registerError("Original cooling coil of #{air_loop_hvac.name} is of type #{coil.iddObjectType.valueDescription} which is not currently supported by this measure.")
+      return [nil, nil]
+    end
+
+    { 'capacity' => capacity_w, 'airflow' => airflow_m3_per_s }.each do |quantity, value|
+      next unless value.nil?
+
+      runner.registerError("Original cooling coil #{quantity} for #{air_loop_hvac.name} not found. Either it was not directly specified, or sizing run data is not available.")
+    end
+    [capacity_w, airflow_m3_per_s]
+  end
+
+  # @return [Array] capacity (W), nil after registering an error if it is not available, and the fuel type of a coil that burns one
+  def original_heating_coil_properties(runner, air_loop_hvac, coil)
+    fuel_type = nil
+    if coil.to_CoilHeatingElectric.is_initialized
+      coil = coil.to_CoilHeatingElectric.get
+      autosized, sizing_run_value, value = coil.isNominalCapacityAutosized, coil.autosizedNominalCapacity, coil.nominalCapacity
+    elsif coil.to_CoilHeatingGas.is_initialized
+      # CoilHeatingGas covers natural gas, propane and fuel oil - the fuel is a
+      # field, not a separate class. Read as-is so it is by construction a valid
+      # fuel string for this model's OpenStudio version.
+      coil = coil.to_CoilHeatingGas.get
+      fuel_type = coil.fuelType
+      autosized, sizing_run_value, value = coil.isNominalCapacityAutosized, coil.autosizedNominalCapacity, coil.nominalCapacity
+    elsif coil.to_CoilHeatingWater.is_initialized
+      coil = coil.to_CoilHeatingWater.get
+      autosized, sizing_run_value, value = coil.isRatedCapacityAutosized, coil.autosizedRatedCapacity, coil.ratedCapacity
+    else
+      runner.registerError("Heating coil for #{air_loop_hvac.name} is of an unsupported type. This measure currently supports CoilHeatingElectric, CoilHeatingGas and CoilHeatingWater object types.")
+      return [nil, nil]
+    end
+
+    capacity_w = if autosized
+                   value_or_nil(sizing_run_value)
+                 elsif value.is_initialized
+                   value.to_f
+                 end
+    if capacity_w.nil?
+      runner.registerError("Original heating coil capacity for #{air_loop_hvac.name} not found. Either it was not directly specified, or sizing run data is not available.")
+    end
+    [capacity_w, fuel_type]
+  end
+
+  def value_or_nil(optional)
+    optional.is_initialized ? optional.get : nil
+  end
+
+  # terminals that the new unit's no reheat VAV terminal can replace
+  # @return [String, nil] name of the zone's terminal, or nil after registering an error if there is none of a supported type
+  def replaced_terminal_name(runner, air_loop_hvac, thermal_zone)
+    terminal = thermal_zone.airLoopHVACTerminal
+    supported = terminal.is_initialized && [:to_AirTerminalSingleDuctConstantVolumeReheat, :to_AirTerminalSingleDuctConstantVolumeNoReheat,
+                                            :to_AirTerminalSingleDuctVAVHeatAndCoolNoReheat, :to_AirTerminalSingleDuctVAVHeatAndCoolReheat,
+                                            :to_AirTerminalSingleDuctVAVNoReheat, :to_AirTerminalSingleDuctVAVReheat].any? { |cast| terminal.get.public_send(cast).is_initialized }
+    return terminal.get.name.to_s if supported
+
+    runner.registerError("Terminal box type for air loop #{air_loop_hvac.name} not supported.")
+    nil
+  end
+
+  # get the minimum outdoor air flow rate from the controller, hard-sized or autosized
+  # @return [Double, nil] flow rate m3/s, or nil after registering an error if unavailable
+  def min_outdoor_air_flow_m3_per_s(runner, controller_oa)
+    flow = value_or_nil(controller_oa.minimumOutdoorAirFlowRate) || value_or_nil(controller_oa.autosizedMinimumOutdoorAirFlowRate)
+    if flow.nil?
+      runner.registerError("No outdoor air sizing information was found for #{controller_oa.name}, which is required for setting ERV wheel power consumption.")
+    end
+    flow
+  end
+
+  # get the design supply air flow rate of the air loop, hard-sized or autosized
+  # @return [Double, nil] flow rate m3/s, or nil after registering an error if unavailable
+  def design_supply_air_flow_m3_per_s(runner, air_loop_hvac)
+    flow = value_or_nil(air_loop_hvac.designSupplyAirFlowRate) || value_or_nil(air_loop_hvac.autosizedDesignSupplyAirFlowRate)
+    runner.registerError("No sizing data available for air loop #{air_loop_hvac.name} zone terminal box.") if flow.nil?
+    flow
+  end
+
+  # ---------------------------------------------------------
+  # HVAC creator specs
+  # ---------------------------------------------------------
+
+  # HVAC creator spec of the supply fan
+  # @param design_airflow_m3_per_s [Double] design airflow of the air loop
+  # @param min_airflow_ratio [Double] minimum airflow of the unit as a fraction of the design airflow
+  # @param curve_model [OpenStudio::Model::Model] a model for the fan that the standards look up efficiencies for
+  def supply_fan_spec(runner, air_loop_hvac, unit, design_airflow_m3_per_s, min_airflow_ratio, std, curve_model, debug_verbose)
+    # Total fan efficiency is impeller x motor, and it has to be set explicitly.
+    #
+    # Impeller comes from openstudio-standards and the motor from the 90.1 table by
+    # brake horsepower, so the motor tracks fan size. Brake horsepower is air power
+    # divided by impeller efficiency, which is what that lookup expects. This matches
+    # upgrade_hvac_add_heat_pump_rtu so the two RTU measures represent fans the same way.
+    fan_for_lookup = OpenStudio::Model::FanVariableVolume.new(curve_model)
+    fan_impeller_efficiency = std.fan_baseline_impeller_efficiency(fan_for_lookup)
+    fan_brake_hp = (unit[:fan_static_pressure] * design_airflow_m3_per_s) / (fan_impeller_efficiency * 745.7)
+    # Size the motor the way openstudio-standards sizes BASELINE fan motors, or the
+    # upgraded fan can come out less efficient than the fan it replaces. The 90.1
+    # motor table is indexed by nominal nameplate size, and brake horsepower is about
+    # 90% of it (Thornton et al. 2011), so prototype_fan_apply_prototype_fan_efficiency
+    # looks up at brake_hp * 1.1. Looking up at brake horsepower instead lands one
+    # motor size low near a bin boundary: at 2 bhp that is motor 0.865 against the
+    # baseline's 0.895, and at 5 bhp 0.895 against 0.917. The rounding nudge is copied
+    # from that method so ties break the same way.
+    fan_nominal_motor_hp = fan_brake_hp * 1.1
+    if fan_nominal_motor_hp > 0.1
+      fan_nominal_motor_hp = fan_nominal_motor_hp.round(2) + 0.0001
+    elsif fan_nominal_motor_hp < 0.01
+      fan_nominal_motor_hp = 0.01
+    end
+    fan_motor_efficiency, fan_nominal_hp = std.fan_standard_minimum_motor_efficiency_and_size(fan_for_lookup, fan_nominal_motor_hp)
+    if debug_verbose
+      runner.registerInfo("fan summary: #{air_loop_hvac.name} | impeller=#{fan_impeller_efficiency.round(3)} | "                             "bhp=#{fan_brake_hp.round(2)} | nominal_hp=#{fan_nominal_hp} | "                             "motor_eff=#{fan_motor_efficiency.round(3)} | "                             "total_eff=#{(fan_impeller_efficiency * fan_motor_efficiency).round(4)}")
+    end
+
+    {
+      obj_type: 'FanVariableVolume',
+      name: "#{air_loop_hvac.name} VFD Fan",
+      schedule_name: unit[:fan_schedule],
+      pressure_rise_pa: unit[:fan_static_pressure], # from the original fan
+      motor_eff: fan_motor_efficiency,
+      fan_total_eff: fan_impeller_efficiency * fan_motor_efficiency,
+      # 90.1-2016 Appendix G Single Zone VAV; see the constant for provenance.
+      fan_power_coefficients: SINGLE_ZONE_VAV_FAN_POWER_COEFFICIENTS,
+      # the fan power minimum is the unit's minimum airflow
+      # TODO: a unit with more outdoor air than its design airflow should have a minimum of 1. OpenStudio refuses a fraction above 1, so
+      # such a fan has always been left with the 0 of a new one
+      fan_power_min_flow_frac: min_airflow_ratio <= 1.0 ? min_airflow_ratio : 0.0
+    }
+  end
+
+  # HVAC creator spec of the cooling coil: up to three stages (low, medium, high) of a variable-capacity compressor, as a
+  # multispeed DX coil object. The variable-speed coil object with three speeds was used before; EnergyPlus stages
+  # both the same way in a unitary system (it blends neighboring stages and cycles at the lowest), but the unit's
+  # no-load airflow can only be set through its UnitarySystemPerformance:Multispeed object, and OpenStudio 3.10
+  # writes that object with one cooling speed for a variable-speed coil once the model assigns it, which stops
+  # EnergyPlus.
+  # One thing EnergyPlus 25.1 does differently with the same inputs: the multispeed coil runs its crankcase heater
+  # whenever the compressor is off below the temperature limit (the variable-speed coil only counted it in
+  # timesteps with the compressor on).
+  # @param min_airflow_ratio [Double] minimum airflow of the unit as a fraction of the design airflow
+  # @param min_airflow_m3_per_s [Double] minimum airflow of the unit
+  # @param curve_model [OpenStudio::Model::Model] a model with the performance curves, to evaluate them
+  def cooling_coil_spec(runner, air_loop_hvac, unit, min_airflow_ratio, min_airflow_m3_per_s, curve_model, debug_verbose)
+    capacity_w = unit[:cooling_capacity_w]
+    airflow_m3_per_s = unit[:cooling_airflow_m3_per_s]
+    size_label, = UpgradeHvacRtuAdv.get_capacity_category(runner, capacity_w)
+    return nil if size_label.nil?
+
+    # airflow and capacity of each stage: no stage moves less air than the unit's minimum airflow, and the lower
+    # stages are kept within the rated cfm/ton limits where that allows (see the method)
+    stage_flows_cooling, stage_caps_cooling = cooling_stage_flows_and_capacities(capacity_w, airflow_m3_per_s, min_airflow_m3_per_s)
+    removed_stages = COOLING_STAGE_FRACTIONS.keys - stage_caps_cooling.keys
+    unless removed_stages.empty?
+      runner.registerWarning("#{air_loop_hvac.name}: cooling stage #{removed_stages.join(', ')} removed, above #{CFM_PER_TON_MAX_RATED} cfm/ton at the unit's minimum airflow (#{min_airflow_ratio.round(3)} of the design airflow).")
+    end
+    stages_out_of_range = stage_caps_cooling.sort.filter_map do |stage, stage_capacity_w|
+      cfm_per_ton = m_3_per_sec_watts_to_cfm_per_ton(stage_flows_cooling[stage] / stage_capacity_w).round(0)
+      "stage #{stage} at #{cfm_per_ton.to_i} cfm/ton" if cfm_per_ton < CFM_PER_TON_MIN_RATED || cfm_per_ton > CFM_PER_TON_MAX_RATED
+    end
+    unless stages_out_of_range.empty?
+      runner.registerWarning("#{air_loop_hvac.name}: cooling #{stages_out_of_range.join(', ')} left outside the #{CFM_PER_TON_MIN_RATED} to #{CFM_PER_TON_MAX_RATED} cfm/ton limits (minimum airflow #{min_airflow_ratio.round(3)} of the design airflow).")
+    end
+
+    # estimate rated COP
+    high_stage_eir_ff = curve_model.getCurveByName(stage_curve_names(size_label, 'high')[:eir_ff]).get
+    rated_cop = adjust_rated_cop_from_ref_cfm_per_ton(runner, airflow_m3_per_s, capacity_w, UpgradeHvacRtuAdv.get_rated_cop_cooling_adv(runner, capacity_w), high_stage_eir_ff)
+    return nil if rated_cop.nil?
+
+    # the stages that are kept; a stage keeps its own curves and COP ratio whatever its position
+    stages = stage_caps_cooling.sort.map do |stage, stage_capacity_w|
+      stage_airflow_m3_per_s = stage_flows_cooling[stage]
+      if debug_verbose
+        runner.registerInfo("--- stage #{stage} | reference_capacity_w = #{stage_capacity_w}")
+        runner.registerInfo("--- stage #{stage} | reference_airflow_m_3_per_s = #{stage_airflow_m3_per_s}")
+      end
+
+      # no latent degradation inputs (moisture that evaporates from the coil while the compressor is off and the fan
+      # runs): the stage data's defaults of 0 leave that model off, as it is for the coils of the units this one
+      # replaces and for the coils of upgrade_hvac_add_heat_pump_rtu. Modeled for this unit alone, it lowered the
+      # compressor's electricity by up to 5% in test buildings against units that are not charged the same effect,
+      # and left the zones more humid than the baseline's.
+      # To model it, set all four: nominal time for condensate removal to begin (1000 s), ratio of initial moisture
+      # evaporation rate and steady state latent capacity (1.5), maximum cycling rate (2.5 per hour; the stage
+      # data's default of 0 turns the model off whatever the other three are) and latent capacity time constant (45 s).
+      { capacity_w: stage_capacity_w,
+        flow_m3s: stage_airflow_m3_per_s,
+        shr: UpgradeHvacRtuAdv.stage_rated_shr(stage_airflow_m3_per_s, stage_capacity_w),
+        cop: rated_cop * UpgradeHvacRtuAdv.get_reference_cop_ratio(runner, stage),
+        evap_fan_power_2017_w_per_m3s: 773.3,
+        evap_cond_effectiveness: 0.9,
+        curves: stage_curve_names(size_label, CURVE_STAGE_LABELS.fetch(UpgradeHvacRtuAdv.get_stage_category(runner, stage))) }
+    end
+
+    { obj_type: 'CoilCoolingDXMultiSpeed',
+      name: "#{air_loop_hvac.name} Adv RTU Cooling Coil",
+      schedule_name: 'AlwaysOn',
+      condenser_type: 'AirCooled',
+      fuel_type: 'Electricity',
+      min_oadb_temp_c: -25,
+      # the stages represent a variable-speed compressor: above the lowest stage it modulates between two stages and
+      # does not cycle, so cycling losses (the part-load fraction curve) apply only below the lowest stage
+      apply_plf_to_speeds_above_1: false,
+      apply_latent_degradation_above_1: false,
+      # methods from "TECHNICAL SUPPORT DOCUMENT: ENERGY EFFICIENCY PROGRAM FOR CONSUMER PRODUCTS
+      # AND COMMERCIAL AND INDUSTRIAL EQUIPMENT AIR-COOLED COMMERCIAL UNITARY AIR CONDITIONERS
+      # AND COMMERCIAL UNITARY HEAT PUMPS"
+      crankcase: { heater_w: 60 * ((capacity_w * 0.0002843451 / 10)**0.67), max_oat_c: 4.4 },
+      stages: stages }
+  end
+
+  # HVAC creator spec of the backup heating coil, which meets the full heating load
+  # @param prim_ht_fuel_type [String] 'gas' if an air loop of the building burns a fuel, otherwise 'electric'
+  def backup_heating_coil_spec(runner, air_loop_hvac, unit, prim_ht_fuel_type)
+    # supplemental: the unit's heating coil is the one it keeps
+    backup = { capacity_w: unit[:heating_capacity_w], role: 'supplemental' }
+    # TODO: this goes by the building and not by the air loop, so where another air loop has a gas coil, a unit with electric or hot water
+    # heating gets a gas backup, which burns natural gas whatever the fuel of the building is
+    if prim_ht_fuel_type == 'electric'
+      return backup.merge(obj_type: 'CoilHeatingElectric', name: "#{air_loop_hvac.name} electric resistance backup coil")
+    end
+
+    # Match the air loop's original combustion fuel rather than defaulting to natural gas. prim_ht_fuel_type only
+    # distinguishes 'electric' from 'gas', and a fuel oil or propane building is not to be switched to gas.
+    fuel_type = unit[:heating_fuel_type]
+    if fuel_type.to_s.empty?
+      fuel_type = 'NaturalGas'
+      runner.registerWarning("Could not determine the original combustion fuel for #{air_loop_hvac.name}; backup coil defaults to #{fuel_type}.")
+    end
+    backup.merge(obj_type: 'CoilHeatingGas', name: "#{air_loop_hvac.name} #{fuel_type} backup coil", fuel_type: fuel_type, eff_percent: 80.0)
+  end
+
+  # HVAC creator spec that replaces the unit and the terminal of a single zone air loop with a high-efficiency RTU
+  # @param prim_ht_fuel_type [String] 'gas' if an air loop of the building burns a fuel, otherwise 'electric'
+  # @param curve_model [OpenStudio::Model::Model] a model with the performance curves, to evaluate them
+  # @return [Hash, nil] the spec, or nil after registering an error if the air loop is not supported
+  def high_efficiency_rtu_spec(runner, air_loop_hvac, prim_ht_fuel_type, std, curve_model, debug_verbose)
+    thermal_zone = air_loop_hvac.thermalZones[0]
+    unit = existing_unit_properties(runner, air_loop_hvac, unitary_system_on(air_loop_hvac))
+    return nil if unit.nil?
+
+    if debug_verbose
+      runner.registerInfo("--- found unitary system object: #{air_loop_hvac.name}")
+      runner.registerInfo("--- found existing heating coil in unitary system object: #{unit[:heating_coil].name}")
+      runner.registerInfo('--- deleting applicable equipment from the air loop')
+    end
+
+    controller_oa = air_loop_hvac.airLoopHVACOutdoorAirSystem.get.getControllerOutdoorAir
+    oa_flow_m3_per_s = min_outdoor_air_flow_m3_per_s(runner, controller_oa)
+    old_terminal = replaced_terminal_name(runner, air_loop_hvac, thermal_zone)
+    design_airflow_m3_per_s = design_supply_air_flow_m3_per_s(runner, air_loop_hvac)
+    return nil if oa_flow_m3_per_s.nil? || old_terminal.nil? || design_airflow_m3_per_s.nil?
+
+    # minimum airflow of the unit: 0.40 of the design airflow, or higher as needed to maintain outdoor air requirements
+    min_airflow_ratio = [oa_flow_m3_per_s / design_airflow_m3_per_s, 0.40].max
+    min_airflow_m3_per_s = min_airflow_ratio * design_airflow_m3_per_s
+
+    supply_fan = supply_fan_spec(runner, air_loop_hvac, unit, design_airflow_m3_per_s, min_airflow_ratio, std, curve_model, debug_verbose)
+    runner.registerInfo('--- adding new cooling coil') if debug_verbose
+    cooling_coil = cooling_coil_spec(runner, air_loop_hvac, unit, min_airflow_ratio, min_airflow_m3_per_s, curve_model, debug_verbose)
+    return nil if cooling_coil.nil?
+
+    runner.registerInfo('--- adding new backup heating coil') if debug_verbose
+    backup_coil = backup_heating_coil_spec(runner, air_loop_hvac, unit, prim_ht_fuel_type)
+    if debug_verbose
+      runner.registerInfo('--- adding existing main water heating coil back to the hot water loop') if unit[:heating_coil].to_CoilHeatingWater.is_initialized
+      runner.registerInfo('--- adding new unitary system')
+      runner.registerInfo("--- and re-applying existing heating coil to the new unitary system: #{unit[:heating_coil].name}")
+    end
+
+    new_unit = {
+      obj_type: 'AirLoopHVACUnitarySystem',
+      name: "#{thermal_zone.name} RTU SZ-VAV high-efficiency",
+      # the heating coil is the one of the unit it replaces
+      components: [supply_fan, cooling_coil, backup_coil],
+      schedule_name: unit[:availability_schedule],
+      control_type: 'Load',
+      control_zone_name: unit[:control_zone],
+      dehum_ctrl_type: unit[:dehumidification_control_type],
+      fan_operation: { placement: 'DrawThrough', op_mode_sch_name: unit[:fan_operating_mode_schedule] },
+      max_supply_air_temp_c: 50,
+      dx_heating_sizing_ratio: 1,
+      operating_airflows: { cooling_m3s: unit[:airflow_during_cooling_m3_per_s], heating_m3s: unit[:airflow_during_heating_m3_per_s], no_load_m3s: min_airflow_m3_per_s },
+      # EnergyPlus ignores the no-load airflow above in a unit with a multispeed coil: it takes the cooling airflow times the no-load
+      # ratio of the unit's UnitarySystemPerformance:Multispeed object. OpenStudio generates the object at translation when there is
+      # none, with the ratio blank (EnergyPlus default 1), so the units ran at full design airflow whenever the fan ran with no load.
+      # The ratios follow from the airflows of the unit and its stages, and are 1.0 for the single-speed heating coil.
+      multispeed_performance: { single_mode_operation: false }
+    }
+    # a no reheat VAV terminal box replaces the terminal box
+    # the new terminal's maximum flow is the loop design flow, as the terminal it replaces had, and its minimum flow is
+    # the unit's minimum airflow, so the terminal minimum equals the unit's no-load airflow.
+    # Left to autosize, EnergyPlus sizes the maximum from the zone design loads, which can come out below the unit's
+    # airflow. Left at its default of 0, the minimum lets the terminal ask for no air when its zone has no load. In
+    # models with no zone exhaust fan EnergyPlus then passes zero flow to the outdoor air controller, which closes the
+    # outdoor air while the unit's fan keeps running at its no-load airflow.
+    new_terminal = {
+      air_terminal_type: 'AirTerminalSingleDuctVAVHeatAndCoolNoReheat',
+      name: "#{thermal_zone.name} VAV Terminal",
+      max_airflow_m3s: design_airflow_m3_per_s,
+      vav: { min_flow_frac: [min_airflow_ratio, 1.0].min }
+    }
+
+    system = { existing: true, name: air_loop_hvac.name.to_s, design_info: { central_clg_capacity_ctrl_method: 'VAV' } }
+    # a limit on the outdoor air fraction would hold the unit below its minimum outdoor air
+    system[:oa_control] = { economizer: { reset_max_oa_frac_sch: true } } if controller_oa.maximumFractionofOutdoorAirSchedule.is_initialized
+
+    air_loop = { what: 'air_loop', name: air_loop_hvac.name.to_s }
+    operations = [
+      { operation: 'replace', select: { what: 'component', name: unit[:name], of: air_loop }, keep: ['heating_coil'], with: new_unit },
+      { operation: 'replace', select: { what: 'component', name: old_terminal, role: 'air_terminal', of: air_loop }, with: new_terminal }
+    ]
+    # fans and coils beside the unit are not replaced one by one
+    others = replaced_components(air_loop_hvac).map { |component| component.name.to_s } - [unit[:name]]
+    operations.unshift({ operation: 'remove', select: { what: 'component', name: others, of: air_loop } }) unless others.empty?
+    { air_system_info: [system], retrofit_info: operations }
+  end
+
+  # HVAC creator spec that gives air loops an energy recovery wheel in their outdoor air, in place of what they have
   # Real energy recovery units stop the wheel and open bypass dampers when recovery would not help (90.1 section 6.5.6.1),
   # which removes the wheel's added fan pressure; EnergyPlus charges Nominal Electric Power whenever the HX is available.
   # An EMS program keeps the HX available only when it would warm or cool the outdoor air toward its outlet setpoint.
-  # @param model [OpenStudio::Model::Model]
-  # @param hx [OpenStudio::Model::HeatExchangerAirToAirSensibleAndLatent] HX in the air loop's outdoor air system
-  # @param oa_sys [OpenStudio::Model::AirLoopHVACOutdoorAirSystem] the outdoor air system holding the HX
+  # @param air_loops [Array<OpenStudio::Model::AirLoopHVAC>] the air loops
+  # @param climate_zone [String] ASHRAE climate zone
+  # @param doas_type [String] 'ERV' for sensible and latent recovery, 'HRV' for sensible recovery alone
   # @param deadband_c [Double] temperature margin before the wheel runs, deg C
-  # @return [Boolean] true if the bypass control was added
-  def add_erv_bypass_control(model, hx, oa_sys, deadband_c = 0.5)
-    oa_node = oa_sys.outboardOANode
-    ra_node = oa_sys.returnAirModelObject
-    hx_out = hx.primaryAirOutletModelObject
-    return false unless oa_node.is_initialized && ra_node.is_initialized && hx_out.is_initialized
+  # @return [Hash] the spec
+  def energy_recovery_spec(model, air_loops, climate_zone, doas_type, std, deadband_c = 0.5)
+    spec = { schedules: [], air_system_info: [], retrofit_info: [], ems_info: [] }
+    first_tag = model.getEnergyManagementSystemPrograms.size + 1
+    air_loops.each_with_index do |air_loop_hvac, i|
+      air_loop_name = air_loop_hvac.name.to_s
+      hx_name = "#{air_loop_name} #{std.air_loop_hvac_energy_recovery_ventilator_type(air_loop_hvac, climate_zone)}"
+      bypass_schedule_name = "#{hx_name} Bypass Control"
+      spec[:schedules] << { name: bypass_schedule_name, value: 1.0, constant_object: true }
 
-    avail = OpenStudio::Model::ScheduleConstant.new(model)
-    avail.setName("#{hx.name} Bypass Control")
-    avail.setValue(1.0)
-    hx.setAvailabilitySchedule(avail)
+      # a system sized on all outdoor air bypasses the wheel only while economizing
+      sizing_system = air_loop_hvac.sizingSystem
+      bypass_type = sizing_system.allOutdoorAirinCooling && sizing_system.allOutdoorAirinHeating ? 'BypassWhenWithinEconomizerLimits' : 'BypassWhenOAFlowGreaterThanMinimum'
+      spec[:air_system_info] << { existing: true, name: air_loop_name, oa_control: { economizer: { heat_recovery_bypass_ctrl_type: bypass_type } } }
 
-    tag = "erv_bypass_#{model.getEnergyManagementSystemPrograms.size + 1}"
-    sensors = { 'toa' => ['System Node Temperature', oa_node.get.name.to_s],
-                'tra' => ['System Node Temperature', ra_node.get.name.to_s],
-                'tsp' => ['System Node Setpoint Temperature', hx_out.get.name.to_s] }
-    sensors.each do |var, (output, key)|
-      sensor = OpenStudio::Model::EnergyManagementSystemSensor.new(model, output)
-      sensor.setName("#{tag}_#{var}")
-      sensor.setKeyName(key)
+      # existing energy recovery is replaced, also a wheel without ERV in its name: a second wheel would go in series with it
+      old_components = air_loop_hvac.oaComponents.reject { |component| component.to_Node.is_initialized }.select do |component|
+        component.name.to_s.include?('ERV') || component.to_HeatExchangerAirToAirSensibleAndLatent.is_initialized
+      end
+      old_components = old_components.map { |component| component.name.to_s }.uniq
+      unless old_components.empty?
+        spec[:retrofit_info] << { operation: 'remove', select: { what: 'component', name: old_components, of: { what: 'air_loop', name: air_loop_name } } }
+      end
+
+      # design outdoor air flow rate, used to size the wheel and to estimate wheel "fan" power
+      # design OA via the standards helper: it honours the Maximum method (Title 24 zones) and divides air changes
+      # per hour by 3600; the old hand sum always added per-area and per-person and divided air changes by 60
+      oa_flow_m3_per_s = air_loop_hvac.thermalZones.sum { |z| OpenstudioStandards::ThermalZone.thermal_zone_get_outdoor_airflow_rate(z) * z.multiplier }
+      hx = heat_exchanger_spec(hx_name, doas_type, oa_flow_m3_per_s).merge(schedule_name: bypass_schedule_name)
+      # setpoint manager OA pretreat, on the outlet of the wheel, to control it
+      spm = { spm_type: 'OAPretreat', min_setpt_c: -99.0, max_setpt_c: 99.0, min_setpt_hr_kgpkg: 0.00001, max_setpt_hr_kgpkg: 1.0 }
+      spec[:retrofit_info] << { operation: 'add_to', select: { what: 'air_loop', name: air_loop_name }, oa_components: [hx, spm] }
+
+      spec[:ems_info] << bypass_control_spec("erv_bypass_#{first_tag + i}", air_loop_name, hx_name, bypass_schedule_name, deadband_c)
     end
-    actuator = OpenStudio::Model::EnergyManagementSystemActuator.new(avail, 'Schedule:Constant', 'Schedule Value')
-    actuator.setName("#{tag}_avail")
+    spec
+  end
 
-    # heating: outdoor air below both the return air and the HX outlet setpoint; cooling: above both
-    program = OpenStudio::Model::EnergyManagementSystemProgram.new(model)
-    program.setName("#{tag}_program")
-    program.setBody(<<~ERL)
-      IF (#{tag}_toa < (#{tag}_tra - #{deadband_c})) && (#{tag}_toa < (#{tag}_tsp - #{deadband_c}))
-        SET #{tag}_avail = 1
-      ELSEIF (#{tag}_toa > (#{tag}_tra + #{deadband_c})) && (#{tag}_toa > (#{tag}_tsp + #{deadband_c}))
-        SET #{tag}_avail = 1
-      ELSE
-        SET #{tag}_avail = 0
-      ENDIF
-    ERL
-    manager = model.getEnergyManagementSystemProgramCallingManagers.find { |m| m.name.to_s == 'ERV Bypass Control' }
-    if manager.nil?
-      manager = OpenStudio::Model::EnergyManagementSystemProgramCallingManager.new(model)
-      manager.setName('ERV Bypass Control')
-      manager.setCallingPoint('AfterPredictorAfterHVACManagers')
-    end
-    manager.addProgram(program)
+  # HVAC creator spec of an energy recovery wheel, as in upgrade_hvac_exhaust_air_energy_or_heat_recovery
+  def heat_exchanger_spec(name, doas_type, oa_flow_m3_per_s, default_fan_efficiency = 0.55)
+    # rated effectiveness at 100% and 75% of the nominal air flow
+    rated =
+      case doas_type
+      when 'ERV'
+        { sens_eff_heat_100: 0.75, sens_eff_heat_75: 0.78, lat_eff_heat_100: 0.61, lat_eff_heat_75: 0.68,
+          sens_eff_cool_100: 0.75, sens_eff_cool_75: 0.78, lat_eff_cool_100: 0.55, lat_eff_cool_75: 0.60 }
+      when 'HRV'
+        { sens_eff_heat_100: 0.84, sens_eff_heat_75: 0.86, lat_eff_heat_100: 0.0, lat_eff_heat_75: 0.0,
+          sens_eff_cool_100: 0.83, sens_eff_cool_75: 0.84, lat_eff_cool_100: 0.0, lat_eff_cool_75: 0.0 }
+      end
+
+    # assumes 90% of airflow returned to the unit
+    effectiveness = rated.transform_values { |value| value * 0.9 }
+    # scale the values at 75% air flow so that the wheel performs as this measure has always had it: the values used to be set
+    # on a wheel with the curves of the standards, which stayed divided by the standards' effectiveness at 100% air flow
+    # TODO: the wheel should have the rated values at 75% air flow. EnergyPlus divides the air flow of a wheel by the part load ratio
+    # of a cycling fan, so it also sees many times the nominal air flow, where the sensible effectiveness of the HRV for heating falls
+    # to zero, which stops the wheel, and the effectiveness of the ERV for cooling rises above 1. eff_max_flow_frac: 1.0 prevents both
+    STANDARDS_WHEEL_EFFECTIVENESS.each { |type, default| effectiveness[:"#{type}_75"] *= effectiveness[:"#{type}_100"] / default }
+
+    spec = {
+      obj_type: 'HeatExchangerAirToAirSensibleAndLatent',
+      name: name,
+      hx_type: 'Rotary', # rotary is used for fan power modulation when bypass is active. Only affects supply temp control with bypass.
+      sa_temp_ctrl: true,
+      economizer_lockout: true,
+      frost_control_type: 'MinimumExhaustTemperature',
+      threshold_temp_c: 1.66667, # 35F, from E+ recommendation
+      initial_defrost_time_fraction: 0.167,
+      defrost_time_increase_rate: 1.44,
+      # power that accounts for the added static pressure of the wheel; fan efficiency ranges from 40-60%
+      # (Energy Modeling Guide for Very High Efficiency DOAS Final Report)
+      nom_elec_power_w: (oa_flow_m3_per_s * 174.188 / default_fan_efficiency) + ((oa_flow_m3_per_s * 0.9 * 124.42) / default_fan_efficiency),
+      **effectiveness
+    }
+    # size the wheel to the outdoor air it handles; autosizing used the supply air flow, about 4x larger
+    spec[:nom_flow_m3s] = oa_flow_m3_per_s if oa_flow_m3_per_s > 0
+    spec
+  end
+
+  # HVAC creator spec of the EMS program that stops the wheel of an air loop
+  def bypass_control_spec(tag, air_loop_name, hx_name, schedule_name, deadband_c)
+    {
+      sensors: [
+        { name: "#{tag}_toa", variable: 'System Node Temperature', key_node: { air_loop_name: air_loop_name, node: 'outdoor_air' } },
+        { name: "#{tag}_tra", variable: 'System Node Temperature', key_node: { air_loop_name: air_loop_name, node: 'return_air' } },
+        { name: "#{tag}_tsp", variable: 'System Node Setpoint Temperature', key_node: { component_name: hx_name } }
+      ],
+      actuators: [{ name: "#{tag}_avail", component_name: schedule_name, component_type: 'Schedule:Constant', control_type: 'Schedule Value' }],
+      # heating: outdoor air below both the return air and the HX outlet setpoint; cooling: above both
+      programs: [{ name: "#{tag}_program", body: <<~ERL }],
+        IF (#{tag}_toa < (#{tag}_tra - #{deadband_c})) && (#{tag}_toa < (#{tag}_tsp - #{deadband_c}))
+          SET #{tag}_avail = 1
+        ELSEIF (#{tag}_toa > (#{tag}_tra + #{deadband_c})) && (#{tag}_toa > (#{tag}_tsp + #{deadband_c}))
+          SET #{tag}_avail = 1
+        ELSE
+          SET #{tag}_avail = 0
+        ENDIF
+      ERL
+      calling_managers: [{ name: 'ERV Bypass Control', calling_point: 'AfterPredictorAfterHVACManagers', program_names: ["#{tag}_program"] }]
+    }
+  end
+
+  # add the entries of one HVAC creator spec to those of another
+  def merge_spec(spec, other)
+    spec.merge!(other) { |_section, entries, more| entries + more }
+  end
+
+  # rubocop:disable Naming/PredicateMethod
+  # make the changes of an HVAC creator spec to the model
+  # @return [Boolean] false after registering an error if the spec cannot be built
+  def apply_spec(model, runner, spec)
+    # strict, so that a part of the spec that would have no effect is an error too. No trial build in a copy of the model: a measure
+    # that fails stops the workflow, so the model need not be kept as it was
+    OpenstudioStandards::HVAC.apply_hvac(model, spec, strict: true, trial: false)
     true
+  rescue ArgumentError => e
+    runner.registerError("Could not make the HVAC changes: #{e.message}")
+    false
   end
 
-  # Give a unitary system with a multispeed DX cooling coil its own UnitarySystemPerformance:Multispeed so its
-  # continuous-fan no-load airflow is no_load_flow_m3_per_s. EnergyPlus ignores the unitary system's no-load supply air
-  # flow rate when that object is present: it resets the no-load flow to the cooling supply air flow times the object's
-  # No Load Supply Air Flow Rate Ratio. OpenStudio generates the object at translation when none is assigned, with the
-  # ratio blank (EnergyPlus default 1), so the units ran at full design airflow whenever the fan ran with no load.
-  # The stage ratios here are the ones the OpenStudio translator generates: each cooling stage's rated airflow over the
-  # unit's cooling supply air flow, and 1.0 for the single-speed heating coil.
-  # upgrade_hvac_add_heat_pump_rtu has the same method for its multispeed coils.
-  # @return [OpenStudio::Model::UnitarySystemPerformanceMultispeed, nil] the object assigned, or nil if none
-  def assign_multispeed_performance(model, runner, unitary, cooling_coil, no_load_flow_m3_per_s)
-    stages = cooling_coil.stages
-    clg_flow = unitary.supplyAirFlowRateDuringCoolingOperation
-    if stages.empty? || clg_flow.empty? || stages.any? { |stage| stage.ratedAirFlowRate.empty? }
-      runner.registerWarning("#{unitary.name}: cooling stage airflows or the cooling supply airflow are missing, so the no-load airflow ratio was not set and the unit runs at full airflow with no load.")
-      return nil
-    end
-    clg_flow = clg_flow.get
-
-    ratio_fields = stages.map do |stage|
-      OpenStudio::Model::SupplyAirflowRatioField.new(1.0, stage.ratedAirFlowRate.get / clg_flow)
-    end
-    no_load_ratio = (no_load_flow_m3_per_s / clg_flow).clamp(0.0, 1.0)
-
-    performance = OpenStudio::Model::UnitarySystemPerformanceMultispeed.new(model)
-    performance.setName("#{unitary.name} Unitary System Performance")
-    performance.setSingleModeOperation(false)
-    performance.setNoLoadSupplyAirflowRateRatio(no_load_ratio)
-    performance.setSupplyAirflowRatioFields(ratio_fields)
-    unitary.setDesignSpecificationMultispeedObject(performance)
-    performance
-  end
-
+  # define what happens when the measure is run
   def run(model, runner, user_arguments)
     super
 
@@ -842,8 +1059,6 @@ class UpgradeHvacRtuAdv < OpenStudio::Measure::ModelMeasure
     selected_air_loops = []
     applicable_area_m2 = 0
     prim_ht_fuel_type = 'electric' # we assume electric unless we find a gas coil in any air loop
-    is_sizing_run_needed = true
-    unitary_sys = nil
     is_sizing_run_needed = true
     model.getAirLoopHVACs.each do |air_loop_hvac|
       # skip units that are not single zone
@@ -963,6 +1178,11 @@ class UpgradeHvacRtuAdv < OpenStudio::Measure::ModelMeasure
       end
 
       # get previous cooling coil capacity
+      unitary_sys = unitary_system_on(air_loop_hvac)
+      if unitary_sys.nil? || unitary_sys.coolingCoil.empty?
+        runner.registerError("#{air_loop_hvac.name} has no unitary system with a cooling coil. This measure replaces unitary systems only.")
+        return false
+      end
       orig_clg_coil = unitary_sys.coolingCoil.get
       if orig_clg_coil.to_CoilCoolingDXSingleSpeed.is_initialized
         orig_clg_coil = orig_clg_coil.to_CoilCoolingDXSingleSpeed.get
@@ -992,6 +1212,7 @@ class UpgradeHvacRtuAdv < OpenStudio::Measure::ModelMeasure
       end
 
       # only require sizing run if required attributes have not been hardsized.
+      # TODO: one air loop with all of them is enough to skip the sizing run, whatever the others lack
       next if oa_flow_m3_per_s.nil?
       next if old_terminal_sa_flow_m3_per_s.nil?
       next if orig_clg_coil_gross_cap.nil?
@@ -1003,6 +1224,7 @@ class UpgradeHvacRtuAdv < OpenStudio::Measure::ModelMeasure
     # ---------------------------------------------------------
     # do sizing run if model is not hard-sized
     # ---------------------------------------------------------
+    # TODO: this also runs, and hard-sizes the model, when no air loop is applicable
     if is_sizing_run_needed == true
       runner.registerInfo('sizing summary: sizing run needed')
       return false if std.model_run_sizing_run(model, "#{Dir.pwd}/SR1") == false
@@ -1021,29 +1243,12 @@ class UpgradeHvacRtuAdv < OpenStudio::Measure::ModelMeasure
       # get the min OA flow rate for calculating unit OA fraction
       oa_system = air_loop_hvac.airLoopHVACOutdoorAirSystem.get
       controller_oa = oa_system.getControllerOutdoorAir
-      oa_flow_m3_per_s = nil
-      if controller_oa.minimumOutdoorAirFlowRate.is_initialized
-        oa_flow_m3_per_s = controller_oa.minimumOutdoorAirFlowRate.get
-      elsif controller_oa.autosizedMinimumOutdoorAirFlowRate.is_initialized
-        oa_flow_m3_per_s = controller_oa.autosizedMinimumOutdoorAirFlowRate.get
-      else
-        runner.registerError("No outdoor air sizing information was found for #{
-          controller_oa.name
-        }, which is required for setting ERV wheel power consumption.")
-        return false
-      end
+      oa_flow_m3_per_s = min_outdoor_air_flow_m3_per_s(runner, controller_oa)
+      return false if oa_flow_m3_per_s.nil?
 
       # get design supply air flow rate
-      old_terminal_sa_flow_m3_per_s = nil
-      if air_loop_hvac.designSupplyAirFlowRate.is_initialized
-        old_terminal_sa_flow_m3_per_s = air_loop_hvac.designSupplyAirFlowRate.get
-      elsif air_loop_hvac.isDesignSupplyAirFlowRateAutosized
-        old_terminal_sa_flow_m3_per_s = air_loop_hvac.autosizedDesignSupplyAirFlowRate.get
-      else
-        runner.registerError("No sizing data available for air loop #{
-          air_loop_hvac.name
-        } zone terminal box.")
-      end
+      old_terminal_sa_flow_m3_per_s = design_supply_air_flow_m3_per_s(runner, air_loop_hvac)
+      return false if old_terminal_sa_flow_m3_per_s.nil?
 
       # define minimum flow rate needed to maintain ventilation - add in max fraction if in model
       min_oa_flow_ratio = (oa_flow_m3_per_s / old_terminal_sa_flow_m3_per_s)
@@ -1084,6 +1289,8 @@ class UpgradeHvacRtuAdv < OpenStudio::Measure::ModelMeasure
       end
 
       # if supply operating schedule does not include a 0, the unit does not night cycle
+      # TODO: this looks for the array [0, 0.0] among the values, so it is never true, and units with more outdoor air than the
+      # limit that cycle at night are replaced as well. any?(&:zero?) would find them, as in upgrade_hvac_add_heat_pump_rtu
       unit_night_cycles = night_cyc_sched_vals.include? [0, 0.0]
 
       # register as not applicable if OA limit exceeded and unit has night cycling schedules
@@ -1141,6 +1348,7 @@ class UpgradeHvacRtuAdv < OpenStudio::Measure::ModelMeasure
     if model.getBuilding.standardsBuildingType.is_initialized
       model_building_type = model.getBuilding.standardsBuildingType.get
     else
+      # TODO: the error stops a workflow, but the measure returns true
       runner.registerError('Building type not found.')
       return true
     end
@@ -1170,188 +1378,25 @@ class UpgradeHvacRtuAdv < OpenStudio::Measure::ModelMeasure
       end
 
     # ---------------------------------------------------------
-    # pre-load curves and tables
+    # ---------------------------------------------------------
+    # load the performance curves
     # ---------------------------------------------------------
     if debug_verbose
       runner.registerInfo('--- gathering custom data into a variable')
     end
-    custom_performance_map_data = combine_all_performance_curves
-
-    # curve/table mapping
-    curve_table_map = {
-      'high_stage' => {
-        'small_unit' => {
-          'capacity_fn_of_t' => model_add_curve(
-            runner, model, 'lookup_rtu_adv_capacity_0_11_high',
-            custom_performance_map_data, std, debug_verbose
-          ),
-          'capacity_fn_of_ff' => model_add_curve(
-            runner, model, 'poly_rtu_adv_capacity_0_11_high',
-            custom_performance_map_data, std, debug_verbose
-          ),
-          'eir_fn_of_t' => model_add_curve(
-            runner, model, 'lookup_rtu_adv_eir_0_11_high',
-            custom_performance_map_data, std, debug_verbose
-          ),
-          'eir_fn_of_ff' => model_add_curve(
-            runner, model, 'poly_rtu_adv_eir_0_11_high',
-            custom_performance_map_data, std, debug_verbose
-          )
-        },
-        'medium_unit' => {
-          'capacity_fn_of_t' => model_add_curve(
-            runner, model, 'lookup_rtu_adv_capacity_11_20_high',
-            custom_performance_map_data, std, debug_verbose
-          ),
-          'capacity_fn_of_ff' => model_add_curve(
-            runner, model, 'poly_rtu_adv_capacity_11_20_high',
-            custom_performance_map_data, std, debug_verbose
-          ),
-          'eir_fn_of_t' => model_add_curve(
-            runner, model, 'lookup_rtu_adv_eir_11_20_high',
-            custom_performance_map_data, std, debug_verbose
-          ),
-          'eir_fn_of_ff' => model_add_curve(
-            runner, model, 'poly_rtu_adv_eir_11_20_high',
-            custom_performance_map_data, std, debug_verbose
-          )
-        },
-        'large_unit' => {
-          'capacity_fn_of_t' => model_add_curve(
-            runner, model, 'lookup_rtu_adv_capacity_20_9999_high',
-            custom_performance_map_data, std, debug_verbose
-          ),
-          'capacity_fn_of_ff' => model_add_curve(
-            runner, model, 'poly_rtu_adv_capacity_20_9999_high',
-            custom_performance_map_data, std, debug_verbose
-          ),
-          'eir_fn_of_t' => model_add_curve(
-            runner, model, 'lookup_rtu_adv_eir_20_9999_high',
-            custom_performance_map_data, std, debug_verbose
-          ),
-          'eir_fn_of_ff' => model_add_curve(
-            runner, model, 'poly_rtu_adv_eir_20_9999_high',
-            custom_performance_map_data, std, debug_verbose
-          )
-        }
-      },
-      'medium_stage' => {
-        'small_unit' => {
-          'capacity_fn_of_t' => model_add_curve(
-            runner, model, 'lookup_rtu_adv_capacity_0_11_med',
-            custom_performance_map_data, std, debug_verbose
-          ),
-          'capacity_fn_of_ff' => model_add_curve(
-            runner, model, 'poly_rtu_adv_capacity_0_11_med',
-            custom_performance_map_data, std, debug_verbose
-          ),
-          'eir_fn_of_t' => model_add_curve(
-            runner, model, 'lookup_rtu_adv_eir_0_11_med',
-            custom_performance_map_data, std, debug_verbose
-          ),
-          'eir_fn_of_ff' => model_add_curve(
-            runner, model, 'poly_rtu_adv_eir_0_11_med',
-            custom_performance_map_data, std, debug_verbose
-          )
-        },
-        'medium_unit' => {
-          'capacity_fn_of_t' => model_add_curve(
-            runner, model, 'lookup_rtu_adv_capacity_11_20_med',
-            custom_performance_map_data, std, debug_verbose
-          ),
-          'capacity_fn_of_ff' => model_add_curve(
-            runner, model, 'poly_rtu_adv_capacity_11_20_med',
-            custom_performance_map_data, std, debug_verbose
-          ),
-          'eir_fn_of_t' => model_add_curve(
-            runner, model, 'lookup_rtu_adv_eir_11_20_med',
-            custom_performance_map_data, std, debug_verbose
-          ),
-          'eir_fn_of_ff' => model_add_curve(
-            runner, model, 'poly_rtu_adv_eir_11_20_med',
-            custom_performance_map_data, std, debug_verbose
-          )
-        },
-        'large_unit' => {
-          'capacity_fn_of_t' => model_add_curve(
-            runner, model, 'lookup_rtu_adv_capacity_20_9999_med',
-            custom_performance_map_data, std, debug_verbose
-          ),
-          'capacity_fn_of_ff' => model_add_curve(
-            runner, model, 'poly_rtu_adv_capacity_20_9999_med',
-            custom_performance_map_data, std, debug_verbose
-          ),
-          'eir_fn_of_t' => model_add_curve(
-            runner, model, 'lookup_rtu_adv_eir_20_9999_high',
-            custom_performance_map_data, std, debug_verbose
-          ), # missing (i.e., data unavailable) curve assumed
-          'eir_fn_of_ff' => model_add_curve(
-            runner, model, 'poly_rtu_adv_eir_20_9999_high',
-            custom_performance_map_data, std, debug_verbose
-          ) # missing (i.e., data unavailable) curve assumed
-        }
-      },
-      'low_stage' => {
-        'small_unit' => {
-          'capacity_fn_of_t' => model_add_curve(
-            runner, model, 'lookup_rtu_adv_capacity_0_11_low',
-            custom_performance_map_data, std, debug_verbose
-          ),
-          'capacity_fn_of_ff' => model_add_curve(
-            runner, model, 'poly_rtu_adv_capacity_0_11_low',
-            custom_performance_map_data, std, debug_verbose
-          ),
-          'eir_fn_of_t' => model_add_curve(
-            runner, model, 'lookup_rtu_adv_eir_0_11_low',
-            custom_performance_map_data, std, debug_verbose
-          ),
-          'eir_fn_of_ff' => model_add_curve(
-            runner, model, 'poly_rtu_adv_eir_0_11_low',
-            custom_performance_map_data, std, debug_verbose
-          )
-        },
-        'medium_unit' => {
-          'capacity_fn_of_t' => model_add_curve(
-            runner, model, 'lookup_rtu_adv_capacity_11_20_low',
-            custom_performance_map_data, std, debug_verbose
-          ),
-          'capacity_fn_of_ff' => model_add_curve(
-            runner, model, 'poly_rtu_adv_capacity_11_20_low',
-            custom_performance_map_data, std, debug_verbose
-          ),
-          'eir_fn_of_t' => model_add_curve(
-            runner, model, 'lookup_rtu_adv_eir_11_20_low',
-            custom_performance_map_data, std, debug_verbose
-          ),
-          'eir_fn_of_ff' => model_add_curve(
-            runner, model, 'poly_rtu_adv_eir_11_20_low',
-            custom_performance_map_data, std, debug_verbose
-          )
-        },
-        'large_unit' => {
-          'capacity_fn_of_t' => model_add_curve(
-            runner, model, 'lookup_rtu_adv_capacity_20_9999_low',
-            custom_performance_map_data, std, debug_verbose
-          ),
-          'capacity_fn_of_ff' => model_add_curve(
-            runner, model, 'poly_rtu_adv_capacity_20_9999_low',
-            custom_performance_map_data, std, debug_verbose
-          ),
-          'eir_fn_of_t' => model_add_curve(
-            runner, model, 'lookup_rtu_adv_eir_20_9999_high',
-            custom_performance_map_data, std, debug_verbose
-          ), # missing (i.e., data unavailable) curve assumed
-          'eir_fn_of_ff' => model_add_curve(
-            runner, model, 'poly_rtu_adv_eir_20_9999_high',
-            custom_performance_map_data, std, debug_verbose
-          ) # missing (i.e., data unavailable) curve assumed
-        }
-      }
-    }
+    curves = curve_specs(combine_all_performance_curves, std)
+    # a model with the curves alone is used to evaluate them
+    curve_model = OpenStudio::Model::Model.new
+    return false unless apply_spec(curve_model, runner, { curves: curves })
 
     # ---------------------------------------------------------
-    # replace existing applicable air loops with new high-efficiency rtu air loops
+    # compose the spec that replaces the units with high-efficiency RTUs; nothing is changed until all of them are worked out
     # ---------------------------------------------------------
+    # the DCV measure's eligibility and per-loop changes, so this option matches upgrade_hvac_dcv
+    require_relative '../upgrade_hvac_dcv/measure' if dcv
+    spec = { curves: curves, air_system_info: [], retrofit_info: [] }
+    dcv_air_loops = []
+    erv_air_loops = []
     selected_air_loops.sort.each do |air_loop_hvac|
       if debug_verbose
         runner.registerInfo('### ----------------------------------------------------------------')
@@ -1359,698 +1404,28 @@ class UpgradeHvacRtuAdv < OpenStudio::Measure::ModelMeasure
         runner.registerInfo('### ----------------------------------------------------------------')
       end
 
-      # initialize variables before loop
-      hvac_operation_sched = air_loop_hvac.availabilitySchedule
-      unitary_availability_sched = 'tmp'
-      control_zone = 'tmp'
-      dehumid_type = 'tmp'
-      supply_fan_op_sched = 'tmp'
-      supply_fan_avail_sched = 'tmp'
-      fan_tot_eff = 'tmp'
-      fan_mot_eff = 'tmp'
-      fan_static_pressure = 'tmp'
-      orig_clg_coil_gross_cap = nil
-      orig_htg_coil_gross_cap = nil
-      orig_clg_coil_rated_airflow_m_3_per_s = nil
-      orig_htg_coil_obj_existing = nil
-      # Original combustion fuel, carried through to the backup coil below. This is an
-      # efficiency upgrade, not a fuel switch.
-      orig_htg_coil_fuel_type = nil
-      supply_airflow_during_cooling = nil
-      supply_airflow_during_heating = nil
-      hot_water_loop = nil
+      rtu_spec = high_efficiency_rtu_spec(runner, air_loop_hvac, prim_ht_fuel_type, std, curve_model, debug_verbose)
+      return false if rtu_spec.nil?
 
-      # -------------------------------------------------------
-      # delete existing system
-      # -------------------------------------------------------
-      equip_to_delete = []
-      # for unitary systems
-      if air_loop_hvac_unitary_system?(air_loop_hvac)
+      merge_spec(spec, rtu_spec)
 
-        # loop through each relevant component.
-        # store information needed as variable
-        # remove the existing equipment
-        air_loop_hvac.supplyComponents.each do |component|
-          # convert component to string name
-          obj_type = component.iddObjectType.valueName.to_s
-          # skip unless component is of relevant type
-          next unless ['Fan', 'Unitary', 'Coil'].any? { |word| obj_type.include?(word) }
-
-          # make list of equipment to delete
-          equip_to_delete << component
-
-          # get information specifically from unitary system object
-          next unless ['Unitary'].any? do |word|
-                        obj_type.include?(word)
-                      end
-
-          # get unitary system
-          unitary_sys = component.to_AirLoopHVACUnitarySystem.get
-          # get availability schedule
-          unitary_availability_sched = unitary_sys.availabilitySchedule.get
-          # get control zone
-          control_zone = unitary_sys.controllingZoneorThermostatLocation.get
-          # get dehumidification control type
-          dehumid_type = unitary_sys.dehumidificationControlType
-          # get supply fan operation schedule
-          supply_fan_op_sched = unitary_sys.supplyAirFanOperatingModeSchedule.get
-          # get supply fan availability schedule
-          supply_fan = unitary_sys.supplyFan.get
-          # get airflow during cooling/heating operation
-          supply_airflow_during_cooling = unitary_sys.supplyAirFlowRateDuringCoolingOperation.get
-          supply_airflow_during_heating = unitary_sys.supplyAirFlowRateDuringHeatingOperation.get
-          # convert supply fan to appropriate object to access methods
-          if supply_fan.to_FanConstantVolume.is_initialized
-            supply_fan = supply_fan.to_FanConstantVolume.get
-          elsif supply_fan.to_FanOnOff.is_initialized
-            supply_fan = supply_fan.to_FanOnOff.get
-          elsif supply_fan.to_FanVariableVolume.is_initialized
-            supply_fan = supply_fan.to_FanVariableVolume.get
-          else
-            runner.registerError("Supply fan type for #{air_loop_hvac.name} not supported.")
-            return false
-          end
-          # get the availability schedule
-          supply_fan_avail_sched = supply_fan.availabilitySchedule
-          if supply_fan_avail_sched.to_ScheduleConstant.is_initialized ||
-             supply_fan_avail_sched.to_ScheduleRuleset.is_initialized
-            supply_fan_avail_sched = supply_fan_avail_sched.to_ScheduleConstant.get
-          else
-            runner.registerError("Supply fan availability schedule type for #{
-              supply_fan.name
-            } not supported.")
-            return false
-          end
-          # get supply fan motor efficiency
-          fan_tot_eff = supply_fan.fanTotalEfficiency
-          # get supply motor efficiency
-          fan_mot_eff = supply_fan.motorEfficiency
-          # get supply fan static pressure
-          fan_static_pressure = supply_fan.pressureRise
-          # get previous cooling coil capacity
-          orig_clg_coil = unitary_sys.coolingCoil.get
-
-          # check for single speed DX cooling coil
-          if orig_clg_coil.to_CoilCoolingDXSingleSpeed.is_initialized
-            orig_clg_coil = orig_clg_coil.to_CoilCoolingDXSingleSpeed.get
-            # get either autosized or specified cooling capacity
-            if orig_clg_coil.isRatedTotalCoolingCapacityAutosized == true
-              orig_clg_coil_gross_cap = orig_clg_coil.autosizedRatedTotalCoolingCapacity.get
-            elsif orig_clg_coil.ratedTotalCoolingCapacity.is_initialized
-              orig_clg_coil_gross_cap = orig_clg_coil.ratedTotalCoolingCapacity.to_f
-            else
-              runner.registerError("Original cooling coil capacity for #{
-                air_loop_hvac.name
-              } not found. Either it was not directly specified,"\
-                ' or sizing run data is not available.')
-            end
-            if orig_clg_coil.autosizedRatedAirFlowRate == true
-              orig_clg_coil_rated_airflow_m_3_per_s = orig_clg_coil.autosizedRatedAirFlowRate.get
-            elsif orig_clg_coil.ratedAirFlowRate.is_initialized
-              orig_clg_coil_rated_airflow_m_3_per_s = orig_clg_coil.ratedAirFlowRate.to_f
-            else
-              runner.registerError("Original cooling coil airflow for #{
-                air_loop_hvac.name
-              } not found. Either it was not directly specified,"\
-                ' or sizing run data is not available.')
-            end
-          # check for two speed DX cooling coil
-          elsif orig_clg_coil.to_CoilCoolingDXTwoSpeed.is_initialized
-            orig_clg_coil = orig_clg_coil.to_CoilCoolingDXTwoSpeed.get
-            if orig_clg_coil.autosizedRatedHighSpeedTotalCoolingCapacity.is_initialized
-              orig_clg_coil_gross_cap =
-                orig_clg_coil.autosizedRatedHighSpeedTotalCoolingCapacity.get
-            elsif orig_clg_coil.ratedHighSpeedTotalCoolingCapacity.is_initialized
-              orig_clg_coil_gross_cap =
-                orig_clg_coil.ratedHighSpeedTotalCoolingCapacity.get
-            else
-              runner.registerError("Original cooling coil capacity for #{
-                air_loop_hvac.name
-              } not found. Either it was not directly specified,"\
-                ' or sizing run data is not available.')
-            end
-            if orig_clg_coil.autosizedRatedHighSpeedAirFlowRate.is_initialized
-              orig_clg_coil_rated_airflow_m_3_per_s =
-                orig_clg_coil.autosizedRatedHighSpeedAirFlowRate.get
-            elsif orig_clg_coil.ratedHighSpeedAirFlowRate.is_initialized
-              orig_clg_coil_rated_airflow_m_3_per_s =
-                orig_clg_coil.ratedHighSpeedAirFlowRate.get
-            else
-              runner.registerError("Original cooling coil airflow for #{
-                air_loop_hvac.name
-              } not found. Either it was not directly specified,"\
-                ' or sizing run data is not available.')
-            end
-          else
-            runner.registerError("Original cooling coil is of type #{
-              orig_clg_coil.class
-            } which is not currently supported by this measure.")
-          end
-
-          # get original heating coil capacity
-          orig_htg_coil = unitary_sys.heatingCoil.get
-          if orig_htg_coil.to_CoilHeatingElectric.is_initialized
-            orig_htg_coil = orig_htg_coil.to_CoilHeatingElectric.get
-            orig_htg_coil_obj_existing = orig_htg_coil.clone(model).to_CoilHeatingElectric.get
-            if orig_htg_coil.isNominalCapacityAutosized == true
-              orig_htg_coil_gross_cap = orig_htg_coil.autosizedNominalCapacity.get
-            elsif orig_htg_coil.nominalCapacity.is_initialized
-              orig_htg_coil_gross_cap = orig_htg_coil.nominalCapacity.to_f
-            else
-              runner.registerError("Original heating coil capacity for #{
-                air_loop_hvac.name
-              } not found. Either it was not directly specified,"\
-                ' or sizing run data is not available.')
-            end
-          elsif orig_htg_coil.to_CoilHeatingGas.is_initialized
-            orig_htg_coil = orig_htg_coil.to_CoilHeatingGas.get
-            orig_htg_coil_obj_existing = orig_htg_coil.clone(model).to_CoilHeatingGas.get
-            # CoilHeatingGas covers natural gas, propane and fuel oil - the fuel is a
-            # field, not a separate class. Read as-is so it is by construction a valid
-            # fuel string for this model's OpenStudio version.
-            orig_htg_coil_fuel_type = orig_htg_coil.fuelType
-            if orig_htg_coil.isNominalCapacityAutosized == true
-              orig_htg_coil_gross_cap = orig_htg_coil.autosizedNominalCapacity.get
-            elsif orig_htg_coil.nominalCapacity.is_initialized
-              orig_htg_coil_gross_cap = orig_htg_coil.nominalCapacity.to_f
-            else
-              runner.registerError("Original heating coil capacity for #{
-                air_loop_hvac.name
-              } not found. Either it was not directly specified,"\
-                ' or sizing run data is not available.')
-            end
-          elsif orig_htg_coil.to_CoilHeatingWater.is_initialized
-            orig_htg_coil = orig_htg_coil.to_CoilHeatingWater.get
-            hot_water_loop = orig_htg_coil.plantLoop.get
-            orig_htg_coil_obj_existing = orig_htg_coil.clone(model).to_CoilHeatingWater.get
-            if orig_htg_coil.isRatedCapacityAutosized == true
-              orig_htg_coil_gross_cap = orig_htg_coil.autosizedRatedCapacity.get
-            elsif orig_htg_coil.ratedCapacity.is_initialized
-              orig_htg_coil_gross_cap = orig_htg_coil.ratedCapacity.to_f
-            else
-              runner.registerError("Original heating coil capacity for #{
-                air_loop_hvac.name
-              } not found. Either it was not directly specified,"\
-              ' or sizing run data is not available.')
-            end
-          else
-            runner.registerError("Heating coil for #{
-              air_loop_hvac.name
-            } is of an unsupported type. This measure currently supports"\
-              ' CoilHeatingElectric and CoilHeatingGas object types.')
-          end
-        end
-
-        if debug_verbose
-          runner.registerInfo("--- found unitary system object: #{air_loop_hvac.name}")
-          runner.registerInfo("--- found existing heating coil in unitary system object: #{
-            orig_htg_coil_obj_existing.name
-          }")
-        end
-
-      # get non-unitary system objects.
-      else
-        # loop through components
-        air_loop_hvac.supplyComponents.each do |component|
-          # convert component to string name
-          obj_type = component.iddObjectType.valueName.to_s
-          # skip unless component is of relevant type
-          next unless ['Fan', 'Unitary', 'Coil'].any? { |word| obj_type.include?(word) }
-
-          # make list of equipment to delete
-          equip_to_delete << component
-          # check for fan
-          next unless ['Fan'].any? { |word| obj_type.include?(word) }
-
-          supply_fan = component
-          if supply_fan.to_FanConstantVolume.is_initialized
-            supply_fan = supply_fan.to_FanConstantVolume.get
-          elsif supply_fan.to_FanOnOff.is_initialized
-            supply_fan = supply_fan.to_FanOnOff.get
-          elsif supply_fan.to_FanVariableVolume.is_initialized
-            supply_fan = supply_fan.to_FanVariableVolume.get
-          else
-            runner.registerError("Supply fan type for #{air_loop_hvac.name} not supported.")
-            return false
-          end
-          # get the availability schedule
-          supply_fan_avail_sched = supply_fan.availabilitySchedule
-          if supply_fan_avail_sched.to_ScheduleConstant.is_initialized ||
-             supply_fan_avail_sched.to_ScheduleRuleset.is_initialized
-            supply_fan_avail_sched = supply_fan_avail_sched.to_ScheduleConstant.get
-          else
-            runner.registerError("Supply fan availability schedule type for #{
-              supply_fan.name
-            } not supported.")
-            return false
-          end
-          # get supply fan motor efficiency
-          fan_tot_eff = supply_fan.fanTotalEfficiency
-          # get supply motor efficiency
-          fan_mot_eff = supply_fan.motorEfficiency
-          # get supply fan static pressure
-          fan_static_pressure = supply_fan.pressureRise
-          # set unitary supply fan operating schedule equal to
-          # system schedule for non-unitary systems
-          supply_fan_op_sched = hvac_operation_sched
-          # set dehumidification type
-          dehumid_type = 'None'
-          # set control zone to the thermal zone.
-          # This will be used in new unitary system object
-          control_zone = air_loop_hvac.thermalZones[0]
-          # set unitary availability schedule to be always on.
-          # This will be used in new unitary system object.
-          unitary_availability_sched = model.alwaysOnDiscreteSchedule
-        end
-
-        if debug_verbose
-          runner.registerInfo("--- found non-unitary system object: #{air_loop_hvac.name}")
-        end
-      end
-
-      # delete equipment from original loop
-      equip_to_delete.each(&:remove)
-      if debug_verbose
-        runner.registerInfo('--- deleting applicable equipment from the air loop')
-      end
-
-      # -------------------------------------------------------
-      # Update others
-      # -------------------------------------------------------
-      # set always on schedule; this will be used in other object definitions
-      always_on = model.alwaysOnDiscreteSchedule
-
-      # get thermal zone
-      thermal_zone = air_loop_hvac.thermalZones[0]
-
-      # Get the min OA flow rate from the OA; this is used below
-      oa_system = air_loop_hvac.airLoopHVACOutdoorAirSystem.get
-      controller_oa = oa_system.getControllerOutdoorAir
-      oa_flow_m3_per_s = nil
-      if controller_oa.minimumOutdoorAirFlowRate.is_initialized
-        oa_flow_m3_per_s = controller_oa.minimumOutdoorAirFlowRate.get
-      elsif controller_oa.autosizedMinimumOutdoorAirFlowRate.is_initialized
-        oa_flow_m3_per_s = controller_oa.autosizedMinimumOutdoorAirFlowRate.get
-      else
-        runner.registerError("No outdoor air sizing information was found for #{
-          controller_oa.name
-        }, which is required for setting ERV wheel power consumption.")
-        return false
-      end
-
-      # change sizing parameter to vav
-      sizing = air_loop_hvac.sizingSystem
-      sizing.setCentralCoolingCapacityControlMethod('VAV') # CC-TMP
-
-      # replace any CV terminal box with no reheat VAV terminal box
-      # get old terminal box
-      terminal = thermal_zone.airLoopHVACTerminal.get
-      if terminal.to_AirTerminalSingleDuctConstantVolumeReheat.is_initialized
-        old_terminal = terminal.to_AirTerminalSingleDuctConstantVolumeReheat.get
-      elsif terminal.to_AirTerminalSingleDuctConstantVolumeNoReheat.is_initialized
-        old_terminal = terminal.to_AirTerminalSingleDuctConstantVolumeNoReheat.get
-      elsif terminal.to_AirTerminalSingleDuctVAVHeatAndCoolNoReheat.is_initialized
-        old_terminal = terminal.to_AirTerminalSingleDuctVAVHeatAndCoolNoReheat.get
-      elsif terminal.to_AirTerminalSingleDuctVAVHeatAndCoolReheat.is_initialized
-        old_terminal = terminal.to_AirTerminalSingleDuctVAVHeatAndCoolReheat.get
-      elsif terminal.to_AirTerminalSingleDuctVAVNoReheat.is_initialized
-        old_terminal = terminal.to_AirTerminalSingleDuctVAVNoReheat.get
-      elsif terminal.to_AirTerminalSingleDuctVAVReheat.is_initialized
-        old_terminal = terminal.to_AirTerminalSingleDuctVAVReheat.get
-      else
-        runner.registerError(
-          "Terminal box type for air loop #{air_loop_hvac.name} not supported."
-        )
-        return false
-      end
-
-      # get design supply air flow rate
-      old_terminal_sa_flow_m3_per_s = nil
-      if air_loop_hvac.designSupplyAirFlowRate.is_initialized
-        old_terminal_sa_flow_m3_per_s = air_loop_hvac.designSupplyAirFlowRate.get
-      elsif air_loop_hvac.isDesignSupplyAirFlowRateAutosized
-        old_terminal_sa_flow_m3_per_s = air_loop_hvac.autosizedDesignSupplyAirFlowRate.get
-      else
-        runner.registerError("No sizing data available for air loop #{
-          air_loop_hvac.name
-        } zone terminal box.")
-      end
-
-      # define minimum flow rate needed to maintain ventilation - add in max fraction if in model
-      if controller_oa.maximumFractionofOutdoorAirSchedule.is_initialized
-        controller_oa.resetMaximumFractionofOutdoorAirSchedule
-      end
-      min_oa_flow_ratio = (oa_flow_m3_per_s / old_terminal_sa_flow_m3_per_s)
-
-      # remove old equipment
-      old_terminal.remove
-      air_loop_hvac.removeBranchForZone(thermal_zone)
-      # define new terminal box
-      new_terminal = OpenStudio::Model::AirTerminalSingleDuctVAVHeatAndCoolNoReheat.new(model)
-      # set name of terminal box and add
-      new_terminal.setName("#{thermal_zone.name} VAV Terminal")
-      air_loop_hvac.addBranchForZone(thermal_zone, new_terminal.to_StraightComponent)
-
-      # -------------------------------------------------------
-      # fan update
-      # -------------------------------------------------------
-      # add new fan
-      new_fan = OpenStudio::Model::FanVariableVolume.new(model, always_on)
-      new_fan.setAvailabilitySchedule(supply_fan_avail_sched)
-      new_fan.setName("#{air_loop_hvac.name} VFD Fan")
-      new_fan.setFanPowerMinimumFlowRateInputMethod('Fraction')
-
-      # Total fan efficiency is impeller x motor, and it has to be set explicitly.
-      #
-      # The previous two lines here were setMotorEfficiency(fan_mot_eff) followed by
-      # std.fan_change_motor_efficiency(new_fan, fan_mot_eff), which is a no-op: that
-      # helper derives the impeller from the fan's CURRENT total efficiency, and at this
-      # point that is still the OpenStudio FanVariableVolume default of 0.6045 because
-      # setFanTotalEfficiency has never been called. It therefore computes
-      # 0.6045 / motor x motor and writes 0.6045 straight back. Measured on the strip
-      # mall test model, all 48 supply fans came out at exactly 0.6045 regardless of
-      # size, with an implied impeller efficiency of 0.733 that is an artefact of that
-      # arithmetic rather than a property of any fan.
-      #
-      # Impeller comes from openstudio-standards and the motor from the 90.1 table by
-      # brake horsepower, so the motor tracks fan size. Brake horsepower is air power
-      # divided by impeller efficiency, which is what that lookup expects. This matches
-      # upgrade_hvac_add_heat_pump_rtu so the two RTU measures represent fans the same way.
-      fan_impeller_efficiency = std.fan_baseline_impeller_efficiency(new_fan)
-      fan_brake_hp = (fan_static_pressure * old_terminal_sa_flow_m3_per_s) /
-                     (fan_impeller_efficiency * 745.7)
-      # Size the motor the way openstudio-standards sizes BASELINE fan motors, or the
-      # upgraded fan can come out less efficient than the fan it replaces. The 90.1
-      # motor table is indexed by nominal nameplate size, and brake horsepower is about
-      # 90% of it (Thornton et al. 2011), so prototype_fan_apply_prototype_fan_efficiency
-      # looks up at brake_hp * 1.1. Looking up at brake horsepower instead lands one
-      # motor size low near a bin boundary: at 2 bhp that is motor 0.865 against the
-      # baseline's 0.895, and at 5 bhp 0.895 against 0.917. The rounding nudge is copied
-      # from that method so ties break the same way.
-      fan_nominal_motor_hp = fan_brake_hp * 1.1
-      if fan_nominal_motor_hp > 0.1
-        fan_nominal_motor_hp = fan_nominal_motor_hp.round(2) + 0.0001
-      elsif fan_nominal_motor_hp < 0.01
-        fan_nominal_motor_hp = 0.01
-      end
-      fan_motor_efficiency, fan_nominal_hp =
-        std.fan_standard_minimum_motor_efficiency_and_size(new_fan, fan_nominal_motor_hp)
-      new_fan.setMotorEfficiency(fan_motor_efficiency)
-      new_fan.setFanTotalEfficiency(fan_impeller_efficiency * fan_motor_efficiency)
-      if debug_verbose
-        runner.registerInfo("fan summary: #{air_loop_hvac.name} | impeller=#{fan_impeller_efficiency.round(3)} | "                             "bhp=#{fan_brake_hp.round(2)} | nominal_hp=#{fan_nominal_hp} | "                             "motor_eff=#{fan_motor_efficiency.round(3)} | "                             "total_eff=#{(fan_impeller_efficiency * fan_motor_efficiency).round(4)}")
-      end
-
-      # 90.1-2016 Appendix G Single Zone VAV; see the constant for provenance.
-      c1, c2, c3, c4, c5 = SINGLE_ZONE_VAV_FAN_POWER_COEFFICIENTS
-      new_fan.setFanPowerCoefficient1(c1)
-      new_fan.setFanPowerCoefficient2(c2)
-      new_fan.setFanPowerCoefficient3(c3)
-      new_fan.setFanPowerCoefficient4(c4)
-      new_fan.setFanPowerCoefficient5(c5)
-
-      # set minimum flow rate to 0.40, or higher as needed to maintain outdoor air requirements
-      min_flow = 0.40
-
-      # determine minimum airflow ratio for sizing; 0.4 is used unless OA requires higher
-      min_airflow_m3_per_s = nil
-      current_min_oa_flow_ratio = oa_flow_m3_per_s / old_terminal_sa_flow_m3_per_s
-      if current_min_oa_flow_ratio > min_flow
-        min_airflow_ratio = current_min_oa_flow_ratio
-        min_airflow_m3_per_s = min_airflow_ratio * old_terminal_sa_flow_m3_per_s
-      else
-        min_airflow_ratio = min_flow
-        min_airflow_m3_per_s = min_airflow_ratio * old_terminal_sa_flow_m3_per_s
-      end
-
-      # the new terminal's maximum flow is the loop design flow, as the terminal it replaces had, and its minimum flow is
-      # the unit's minimum airflow, so the terminal minimum equals the unit's no-load airflow.
-      # Left to autosize, EnergyPlus sizes the maximum from the zone design loads, which can come out below the unit's
-      # airflow. Left at its default of 0, the minimum lets the terminal ask for no air when its zone has no load. In
-      # models with no zone exhaust fan EnergyPlus then passes zero flow to the outdoor air controller, which closes the
-      # outdoor air while the unit's fan keeps running at its no-load airflow.
-      new_terminal.setMaximumAirFlowRate(old_terminal_sa_flow_m3_per_s)
-      new_terminal.setZoneMinimumAirFlowFraction([min_airflow_ratio, 1.0].min)
-
-      # set minimum fan power flow fraction to the higher of 0.40 or the min flow fraction
-      if min_airflow_ratio > min_flow
-        new_fan.setFanPowerMinimumFlowFraction(min_airflow_ratio)
-      else
-        new_fan.setFanPowerMinimumFlowFraction(min_flow)
-      end
-      # set from origial fan power; 0.5in will be added later if adding HR
-      new_fan.setPressureRise(fan_static_pressure)
-
-      # -------------------------------------------------------
-      # create coils: cooling
-      # -------------------------------------------------------
-      # define the cooling coil: up to three stages (low, medium, high) of a variable-capacity compressor, as a
-      # multispeed DX coil object. The variable-speed coil object with three speeds was used before; EnergyPlus stages
-      # both the same way in a unitary system (it blends neighboring stages and cycles at the lowest), but the unit's
-      # no-load airflow can only be set through its UnitarySystemPerformance:Multispeed object, and OpenStudio 3.10
-      # writes that object with one cooling speed for a variable-speed coil once the model assigns it, which stops
-      # EnergyPlus.
-      # One thing EnergyPlus 25.1 does differently with the same inputs: the multispeed coil runs its crankcase heater
-      # whenever the compressor is off below the temperature limit (the variable-speed coil only counted it in
-      # timesteps with the compressor on).
-      if debug_verbose
-        runner.registerInfo('--- adding new cooling coil')
-      end
-      _, size_category = UpgradeHvacRtuAdv.get_capacity_category(runner, orig_clg_coil_gross_cap)
-      new_dx_cooling_coil = OpenStudio::Model::CoilCoolingDXMultiSpeed.new(model)
-      new_dx_cooling_coil.setName("#{air_loop_hvac.name} Adv RTU Cooling Coil")
-      new_dx_cooling_coil.setCondenserType('AirCooled')
-      new_dx_cooling_coil.setAvailabilitySchedule(always_on)
-      new_dx_cooling_coil.setFuelType('Electricity')
-      new_dx_cooling_coil.setMinimumOutdoorDryBulbTemperatureforCompressorOperation(-25)
-      new_dx_cooling_coil.setMaximumOutdoorDryBulbTemperatureforCrankcaseHeaterOperation(4.4)
-      # the stages represent a variable-speed compressor: above the lowest stage it modulates between two stages and
-      # does not cycle, so cycling losses (the part-load fraction curve) apply only below the lowest stage
-      new_dx_cooling_coil.setApplyPartLoadFractiontoSpeedsGreaterthan1(false)
-      new_dx_cooling_coil.setApplyLatentDegradationtoSpeedsGreaterthan1(false)
-      # methods from "TECHNICAL SUPPORT DOCUMENT: ENERGY EFFICIENCY PROGRAM FOR CONSUMER PRODUCTS
-      # AND COMMERCIAL AND INDUSTRIAL EQUIPMENT AIR-COOLED COMMERCIAL UNITARY AIR CONDITIONERS
-      # AND COMMERCIAL UNITARY HEAT PUMPS"
-      crankcase_heater_power = ((60 * ((orig_clg_coil_gross_cap * 0.0002843451 / 10)**0.67)))
-      new_dx_cooling_coil.setCrankcaseHeaterCapacity(crankcase_heater_power)
-
-      # part-load fraction curve of the coil: the cycling losses below the lowest stage (see the method)
-      plf_curve = cooling_part_load_fraction_curve(model)
-
-      # airflow and capacity of each stage: no stage moves less air than the unit's minimum airflow, and the lower
-      # stages are kept within the rated cfm/ton limits where that allows (see the method)
-      stage_flows_cooling, stage_caps_cooling = cooling_stage_flows_and_capacities(
-        orig_clg_coil_gross_cap, orig_clg_coil_rated_airflow_m_3_per_s, min_airflow_m3_per_s
-      )
-      removed_stages = COOLING_STAGE_FRACTIONS.keys - stage_caps_cooling.keys
-      unless removed_stages.empty?
-        runner.registerWarning("#{air_loop_hvac.name}: cooling stage #{removed_stages.join(', ')} removed, above #{CFM_PER_TON_MAX_RATED} cfm/ton at the unit's minimum airflow (#{min_airflow_ratio.round(3)} of the design airflow).")
-      end
-      stages_out_of_range = stage_caps_cooling.sort.filter_map do |stage, capacity_w|
-        cfm_per_ton = m_3_per_sec_watts_to_cfm_per_ton(stage_flows_cooling[stage] / capacity_w).round(0)
-        "stage #{stage} at #{cfm_per_ton.to_i} cfm/ton" if cfm_per_ton < CFM_PER_TON_MIN_RATED || cfm_per_ton > CFM_PER_TON_MAX_RATED
-      end
-      unless stages_out_of_range.empty?
-        runner.registerWarning("#{air_loop_hvac.name}: cooling #{stages_out_of_range.join(', ')} left outside the #{CFM_PER_TON_MIN_RATED} to #{CFM_PER_TON_MAX_RATED} cfm/ton limits (minimum airflow #{min_airflow_ratio.round(3)} of the design airflow).")
-      end
-
-      # estimate rated COP
-      rated_cop_pre_rated_airflow_adjust = UpgradeHvacRtuAdv.get_rated_cop_cooling_adv(
-        runner,
-        orig_clg_coil_gross_cap
-      )
-      rated_cop_post_rated_airflow_adjust = adjust_rated_cop_from_ref_cfm_per_ton(
-        runner,
-        orig_clg_coil_rated_airflow_m_3_per_s,
-        orig_clg_coil_gross_cap,
-        rated_cop_pre_rated_airflow_adjust,
-        curve_table_map['high_stage'][size_category]['eir_fn_of_ff']
-      )
-
-      # loop through the stages that are kept; a stage keeps its own curves and COP ratio whatever its position
-      stage_caps_cooling.sort.each do |stage, reference_capacity_w|
-        # stage label
-        stage_label = UpgradeHvacRtuAdv.get_stage_category(runner, stage)
-
-        reference_airflow_m_3_per_s = stage_flows_cooling[stage]
-        if debug_verbose
-          runner.registerInfo("--- stage #{stage} | reference_capacity_w = #{
-            reference_capacity_w
-          }")
-          runner.registerInfo("--- stage #{stage} | reference_airflow_m_3_per_s = #{
-            reference_airflow_m_3_per_s
-          }")
-        end
-
-        # add stage data for each stage
-        dx_coil_stage_data = OpenStudio::Model::CoilCoolingDXMultiSpeedStageData.new(model)
-        dx_coil_stage_data.setGrossRatedTotalCoolingCapacity(reference_capacity_w)
-        dx_coil_stage_data.setRatedAirFlowRate(reference_airflow_m_3_per_s)
-        dx_coil_stage_data.setGrossRatedSensibleHeatRatio(
-          UpgradeHvacRtuAdv.stage_rated_shr(reference_airflow_m_3_per_s, reference_capacity_w)
-        )
-        dx_coil_stage_data.setGrossRatedCoolingCOP(
-          rated_cop_post_rated_airflow_adjust * UpgradeHvacRtuAdv.get_reference_cop_ratio(
-            runner, stage
-          )
-        )
-        dx_coil_stage_data.setRatedEvaporatorFanPowerPerVolumeFlowRate2017(773.3)
-        dx_coil_stage_data.setTotalCoolingCapacityFunctionofTemperatureCurve(
-          curve_table_map[stage_label][size_category]['capacity_fn_of_t']
-        )
-        dx_coil_stage_data.setTotalCoolingCapacityFunctionofFlowFractionCurve(
-          curve_table_map[stage_label][size_category]['capacity_fn_of_ff']
-        )
-        dx_coil_stage_data.setEnergyInputRatioFunctionofTemperatureCurve(
-          curve_table_map[stage_label][size_category]['eir_fn_of_t']
-        )
-        dx_coil_stage_data.setEnergyInputRatioFunctionofFlowFractionCurve(
-          curve_table_map[stage_label][size_category]['eir_fn_of_ff']
-        )
-        # one part-load fraction curve for the coil, as the variable-speed coil object had; it acts at the lowest stage
-        dx_coil_stage_data.setPartLoadFractionCorrelationCurve(plf_curve)
-        # no latent degradation inputs (moisture that evaporates from the coil while the compressor is off and the fan
-        # runs): the stage data's defaults of 0 leave that model off, as it is for the coils of the units this one
-        # replaces and for the coils of upgrade_hvac_add_heat_pump_rtu. Modeled for this unit alone, it lowered the
-        # compressor's electricity by up to 5% in test buildings against units that are not charged the same effect,
-        # and left the zones more humid than the baseline's.
-        # To model it, set all four: nominal time for condensate removal to begin (1000 s), ratio of initial moisture
-        # evaporation rate and steady state latent capacity (1.5), maximum cycling rate (2.5 per hour; the stage
-        # data's default of 0 turns the model off whatever the other three are) and latent capacity time constant (45 s).
-        dx_coil_stage_data.setEvaporativeCondenserEffectiveness(0.9)
-        dx_coil_stage_data.autosizeEvaporativeCondenserAirFlowRate
-        dx_coil_stage_data.autosizeRatedEvaporativeCondenserPumpPowerConsumption
-
-        # add stage data to the multispeed coil object
-        new_dx_cooling_coil.addStage(dx_coil_stage_data)
-      end
-
-      # -------------------------------------------------------
-      # create coils: backup heating
-      # -------------------------------------------------------
-      if debug_verbose
-        runner.registerInfo('--- adding new backup heating coil')
-      end
-      # add new supplemental heating coil
-      new_backup_heating_coil = nil
-      # define backup heat source
-      if prim_ht_fuel_type == 'electric'
-        new_backup_heating_coil = OpenStudio::Model::CoilHeatingElectric.new(model)
-        new_backup_heating_coil.setEfficiency(1.0)
-        new_backup_heating_coil.setName("#{air_loop_hvac.name} electric resistance backup coil")
-      else
-        new_backup_heating_coil = OpenStudio::Model::CoilHeatingGas.new(model)
-        new_backup_heating_coil.setGasBurnerEfficiency(0.80)
-        # Match the building's original combustion fuel rather than defaulting to natural
-        # gas. prim_ht_fuel_type only distinguishes 'electric' from 'gas', and a new
-        # CoilHeatingGas defaults to NaturalGas, so a fuel oil or propane building was
-        # silently switched to gas. Measured on the strip mall test model relabelled to
-        # FuelOilNo2, the result contained NaturalGas backup coils.
-        if orig_htg_coil_fuel_type.nil? || orig_htg_coil_fuel_type.to_s.empty?
-          runner.registerWarning("Could not determine the original combustion fuel for #{air_loop_hvac.name}; backup coil defaults to #{new_backup_heating_coil.fuelType}.")
-        else
-          new_backup_heating_coil.setFuelType(orig_htg_coil_fuel_type)
-        end
-        backup_fuel_label = new_backup_heating_coil.fuelType.to_s
-        new_backup_heating_coil.setName("#{air_loop_hvac.name} #{backup_fuel_label} backup coil")
-      end
-      # set availability schedule
-      new_backup_heating_coil.setAvailabilitySchedule(always_on)
-      # set capacity of backup heat to meet full heating load
-      new_backup_heating_coil.setNominalCapacity(orig_htg_coil_gross_cap)
-
-      # -------------------------------------------------------
-      # add existing main heating coil back to hot water loop
-      # -------------------------------------------------------
-      if orig_htg_coil_obj_existing.instance_of?(OpenStudio::Model::CoilHeatingWater)
-        if debug_verbose
-          runner.registerInfo('--- adding existing main water heating coil back'\
-                              ' to the hot water loop')
-        end
-        hot_water_loop.addDemandBranchForComponent(orig_htg_coil_obj_existing)
-      end
-
-      # -------------------------------------------------------
-      # unitary system update
-      # -------------------------------------------------------
-      if debug_verbose
-        runner.registerInfo('--- adding new unitary system')
-        runner.registerInfo('--- and re-applying existing heating coil to the'\
-                            " new unitary system: #{orig_htg_coil_obj_existing.name}")
-      end
-      # add new unitary system object
-      new_rtu = OpenStudio::Model::AirLoopHVACUnitarySystem.new(model)
-      new_rtu.setName("#{air_loop_hvac.name} Unitary high-efficiency System")
-      new_rtu.setSupplyFan(new_fan)
-      new_rtu.setHeatingCoil(orig_htg_coil_obj_existing)
-      new_rtu.setCoolingCoil(new_dx_cooling_coil)
-      new_rtu.setSupplementalHeatingCoil(new_backup_heating_coil)
-      new_rtu.addToNode(air_loop_hvac.supplyOutletNode)
-
-      # set other features
-      new_rtu.setControllingZoneorThermostatLocation(control_zone)
-      new_rtu.setFanPlacement('DrawThrough')
-      new_rtu.setAvailabilitySchedule(unitary_availability_sched)
-      new_rtu.setDehumidificationControlType(dehumid_type)
-      new_rtu.setSupplyAirFanOperatingModeSchedule(supply_fan_op_sched)
-      new_rtu.setControlType('Load')
-      new_rtu.setName("#{thermal_zone.name} RTU SZ-VAV high-efficiency")
-      new_rtu.setMaximumSupplyAirTemperature(50)
-      new_rtu.setDXHeatingCoilSizingRatio(1)
-
-      # handle deprecated methods for OS Version 3.7.0
-      if model.version < OpenStudio::VersionString.new('3.7.0')
-        # set no load design flow rate
-        new_rtu.resetSupplyAirFlowRateMethodWhenNoCoolingorHeatingisRequired
-      end
-      # set cooling design flow rate
-      new_rtu.setSupplyAirFlowRateDuringCoolingOperation(supply_airflow_during_cooling)
-      # set heating design flow rate
-      new_rtu.setSupplyAirFlowRateDuringHeatingOperation(supply_airflow_during_heating)
-      # set no load design flow rate
-      new_rtu.setSupplyAirFlowRateWhenNoCoolingorHeatingisRequired(min_airflow_m3_per_s)
-      # a unit with a multispeed coil takes its no-load airflow from its UnitarySystemPerformance:Multispeed object
-      # (see the method)
-      assign_multispeed_performance(model, runner, new_rtu, new_dx_cooling_coil, min_airflow_m3_per_s)
-
-      # -------------------------------------------------------
-      # DCV update
-      # -------------------------------------------------------
       # add dcv to air loop if dcv flag is true
-      if dcv == true
+      if dcv
         runner.registerInfo('--- adding DCV') if debug_verbose
-        # the DCV measure's eligibility and per-loop changes, so this option matches upgrade_hvac_dcv
-        require_relative '../upgrade_hvac_dcv/measure'
         reason = HVACDCV.building_ineligibility(model) || HVACDCV.air_loop_ineligibility(air_loop_hvac)
         if reason.nil?
-          HVACDCV.enable_dcv(model, air_loop_hvac, std, runner)
+          dcv_air_loops << air_loop_hvac
         else
           runner.registerInfo("DCV not added to '#{air_loop_hvac.name}': #{HVACDCV::INELIGIBILITY_TEXT[reason]}.")
         end
       end
 
-      # -------------------------------------------------------
-      # E/HRV update
-      # -------------------------------------------------------
-      # Energy recovery
-      # check for ERV, and get components
-      # ERV components will be removed and replaced if ERV flag was selected
-      # If ERV flag was not selected, ERV equipment will remain in place as-is
-      erv_components = []
-      air_loop_hvac.oaComponents.each do |component|
-        component_name = component.name.to_s
-        next if component_name.include? 'Node'
-
-        if component_name.include? 'ERV'
-          erv_components << component
-          erv_components = erv_components.uniq
-        end
-      end
-
       # add energy recovery if specified by user and if the building type is applicable
-      next unless (hr == true) && (btype_erv_applicable == true)
+      # existing ERV components are replaced if the ERV flag is selected; otherwise they remain in place as-is
+      next unless hr && btype_erv_applicable
 
       # check for space type applicability: no energy recovery on kitchens and dining
+      thermal_zone = air_loop_hvac.thermalZones[0]
       if OpenstudioStandards::SpaceType.thermal_zone_serves_space_types?(thermal_zone, ['food preparation', 'dining'])
         runner.registerWarning('The user selected to add energy recovery to the HP-RTUs,'\
         " but thermal zone #{
@@ -2058,94 +1433,22 @@ class UpgradeHvacRtuAdv < OpenStudio::Measure::ModelMeasure
         } is a non-applicable space type for energy recovery. Any existing energy recovery will"\
           ' remain for consistancy, but no new energy recovery will be added.')
       else
-        if debug_verbose
-          runner.registerInfo('--- adding H/ERV')
-        end
-        # remove existing ERV; these will be replaced with new ERV equipment
-        erv_components.each(&:remove)
-        # get oa system
-        oa_sys = air_loop_hvac.airLoopHVACOutdoorAirSystem
-        std.air_loop_hvac_apply_energy_recovery_ventilator(air_loop_hvac, climate_zone)
-        # set heat exchanger efficiency levels
-        # get outdoor airflow (which is used for sizing)
-        oa_sys = oa_sys.get
-        # get design outdoor air flow rate
-        # this is used to estimate wheel "fan" power
-        # loop through thermal zones
-        # design OA via the standards helper: it honours the Maximum method (Title 24 zones) and divides air changes
-        # per hour by 3600; the old hand sum always added per-area and per-person and divided air changes by 60
-        oa_flow_m3_per_s = air_loop_hvac.thermalZones.sum { |z| OpenstudioStandards::ThermalZone.thermal_zone_get_outdoor_airflow_rate(z) * z.multiplier }
-
-        oa_sys.oaComponents.each do |oa_comp|
-          next unless oa_comp.to_HeatExchangerAirToAirSensibleAndLatent.is_initialized
-
-          hx = oa_comp.to_HeatExchangerAirToAirSensibleAndLatent.get
-          # set controls
-          hx.setSupplyAirOutletTemperatureControl(true)
-          hx.setEconomizerLockout(true)
-          hx.setFrostControlType('MinimumExhaustTemperature')
-          hx.setThresholdTemperature(1.66667) # 35F, from E+ recommendation
-          # rotary is used for fan power modulation when bypass is active.
-          # Only affects supply temp control with bypass.
-          hx.setHeatExchangerType('Rotary')
-          # add setpoint manager to control recovery
-          # Add a setpoint manager OA pretreat to control the ERV
-          spm_oa_pretreat = OpenStudio::Model::SetpointManagerOutdoorAirPretreat.new(air_loop_hvac.model)
-          spm_oa_pretreat.setMinimumSetpointTemperature(-99.0)
-          spm_oa_pretreat.setMaximumSetpointTemperature(99.0)
-          spm_oa_pretreat.setMinimumSetpointHumidityRatio(0.00001)
-          spm_oa_pretreat.setMaximumSetpointHumidityRatio(1.0)
-          # Reference setpoint node and mixed air stream node are outlet node of the OA system
-          mixed_air_node = oa_sys.mixedAirModelObject.get.to_Node.get
-          spm_oa_pretreat.setReferenceSetpointNode(mixed_air_node)
-          spm_oa_pretreat.setMixedAirStreamNode(mixed_air_node)
-          # Outdoor air node is the outboard OA node of the OA system
-          spm_oa_pretreat.setOutdoorAirStreamNode(oa_sys.outboardOANode.get)
-          # Return air node is the inlet node of the OA system
-          return_air_node = oa_sys.returnAirModelObject.get.to_Node.get
-          spm_oa_pretreat.setReturnAirStreamNode(return_air_node)
-          # Attach to the outlet of the HX
-          hx_outlet = hx.primaryAirOutletModelObject.get.to_Node.get
-          spm_oa_pretreat.addToNode(hx_outlet)
-
-          # set parameters for ERV
-          case doas_type
-          when 'ERV'
-            # set efficiencies; assumed 90% airflow returned to unit
-            hx.setSensibleEffectivenessat100HeatingAirFlow(0.75 * 0.9)
-            hx.setSensibleEffectivenessat75HeatingAirFlow(0.78 * 0.9)
-            hx.setLatentEffectivenessat100HeatingAirFlow(0.61 * 0.9)
-            hx.setLatentEffectivenessat75HeatingAirFlow(0.68 * 0.9)
-            hx.setSensibleEffectivenessat100CoolingAirFlow(0.75 * 0.9)
-            hx.setSensibleEffectivenessat75CoolingAirFlow(0.78 * 0.9)
-            hx.setLatentEffectivenessat100CoolingAirFlow(0.55 * 0.9)
-            hx.setLatentEffectivenessat75CoolingAirFlow(0.60 * 0.9)
-          # set parameters for HRV
-          when 'HRV'
-            # set efficiencies; assumed 90% airflow returned to unit
-            hx.setSensibleEffectivenessat100HeatingAirFlow(0.84 * 0.9)
-            hx.setSensibleEffectivenessat75HeatingAirFlow(0.86 * 0.9)
-            hx.setLatentEffectivenessat100HeatingAirFlow(0)
-            hx.setLatentEffectivenessat75HeatingAirFlow(0)
-            hx.setSensibleEffectivenessat100CoolingAirFlow(0.83 * 0.9)
-            hx.setSensibleEffectivenessat75CoolingAirFlow(0.84 * 0.9)
-            hx.setLatentEffectivenessat100CoolingAirFlow(0)
-            hx.setLatentEffectivenessat75CoolingAirFlow(0)
-          end
-
-          # fan efficiency ranges from 40-60%
-          # (Energy Modeling Guide for Very High Efficiency DOAS Final Report)
-          default_fan_efficiency = 0.55
-          power =
-            (oa_flow_m3_per_s * 174.188 / default_fan_efficiency) +
-            ((oa_flow_m3_per_s * 0.9 * 124.42) / default_fan_efficiency)
-          hx.setNominalElectricPower(power)
-          # size the wheel to the outdoor air it handles; autosizing used the supply air flow, about 4x larger
-          hx.setNominalSupplyAirFlowRate(oa_flow_m3_per_s) if oa_flow_m3_per_s > 0
-          add_erv_bypass_control(model, hx, oa_sys)
-        end
+        runner.registerInfo('--- adding H/ERV') if debug_verbose
+        erv_air_loops << air_loop_hvac
       end
     end
+    merge_spec(spec, HVACDCV.dcv_spec(model, dcv_air_loops, runner)) unless dcv_air_loops.empty?
+
+    # ---------------------------------------------------------
+    # replace the units, with demand control ventilation if selected
+    # ---------------------------------------------------------
+    return false unless apply_spec(model, runner, spec)
+
+    # ---------------------------------------------------------
+    # energy recovery
+    # ---------------------------------------------------------
+    # composed after the changes above are made, because demand control ventilation can change the design outdoor air the wheels are sized for
+    return false unless erv_air_loops.empty? || apply_spec(model, runner, energy_recovery_spec(model, erv_air_loops, climate_zone, doas_type, std))
 
     # report final condition of model
     condition_final = 'The building finished with high-efficiency RTUs replacing'\
