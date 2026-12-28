@@ -1421,6 +1421,44 @@ class AddHeatPumpRtuTest < Minitest::Test
     verify_cfm_per_ton(model, result)
   end
 
+  # every high outdoor air, night cycling unit is left out, not only every other one: the guard used to delete
+  # from the list it was looping over, so the unit after a removed one was never checked
+  def test_high_oa_night_cycling_units_are_all_left_out
+    osm_name = '380_retail_psz_gas_6B.osm'
+    announce_test(osm_name)
+    osm_path = model_input_path(osm_name)
+    epw_path = epw_input_path('NE_Kearney_Muni_725526_16.epw')
+    measure = AddHeatPumpRtu.new
+    model = load_model(osm_path)
+    argument_map = build_argument_map(measure.arguments(model), 'hprtu_scenario' => 'variable_speed_high_eff')
+
+    # alter every unit but one to cycle its fan at night with 60% outdoor air
+    fan_off = OpenStudio::Model::ScheduleConstant.new(model)
+    fan_off.setValue(0.0)
+    kept, *altered = model.getAirLoopHVACs.sort
+    altered.each do |air_loop|
+      controller_oa = air_loop.airLoopHVACOutdoorAirSystem.get.getControllerOutdoorAir
+      controller_oa.setMinimumOutdoorAirFlowRate(0.6 * air_loop.designSupplyAirFlowRate.get)
+      air_loop.supplyComponents.each do |component|
+        unitary = component.to_AirLoopHVACUnitarySystem
+        unitary.get.setSupplyAirFanOperatingModeSchedule(fan_off) if unitary.is_initialized
+      end
+    end
+    kept_name = kept.name.to_s
+
+    set_weather_and_apply_measure_and_run(__method__, measure, argument_map, osm_path, epw_path, model: model)
+    model = load_model(model_output_path(__method__))
+
+    assert_equal(1, model.getBuilding.additionalProperties.getFeatureAsInteger('hprtu_air_loops_replaced').get)
+    converted = model.getAirLoopHVACs.select do |air_loop|
+      air_loop.supplyComponents.any? do |component|
+        unitary = component.to_AirLoopHVACUnitarySystem
+        unitary.is_initialized && unitary.get.heatingCoil.get.to_CoilHeatingDXMultiSpeed.is_initialized
+      end
+    end
+    assert_equal([kept_name], converted.map { |air_loop| air_loop.name.to_s })
+  end
+
   # cfm/ton check for the standard performance unit, with a lookup table value check
   def test_380_full_service_restaurant_psz_gas_coil_std_perf
     osm_name = '380_full_service_restaurant_psz_gas_coil.osm'
