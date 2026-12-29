@@ -1,0 +1,344 @@
+# CROP combined test run on Kestrel, check before the run: the 58 upgrades of
+# crop-kestrel-combined-25056.yml on a small sample. The baseline and 58 upgrades:
+# 15,340 simulations in 12 jobs, uploads to S3.
+# Purpose: 48 of the 58 upgrades, the 9 other building types, and hardsize have not run on the
+# image of CROP. This run shows in about 2 hours if each one builds and simulates, before the
+# combined run starts 1,478,304 simulations.
+# 260 models of sampling/make_combined_sample.py, of the same sample files as the combined run:
+#   types             216  models of the 9 other building types, with each HVAC system type of each type
+#   types_hardsize     18  of them with baseline_hvac_sizing = hardsize
+#   repeat             24  small_office models of the custom pilot run
+#   repeat_hardsize     2  of them with baseline_hvac_sizing = hardsize
+# The upgrades and the settings are those of crop-kestrel-combined-25056.yml, but for the sample,
+# the output directory, and the job settings.
+# "Combined test run on Kestrel" in sampling/README.md gives what to look at.
+# Submit from this folder with the crop env active:
+#   module load python/3.12.12
+#   source /kfs2/projects/crop/buildstock/envs/crop-bsb/bin/activate
+#   buildstock_kestrel --validateonly crop-kestrel-combined-check-260.yml
+#   buildstock_kestrel crop-kestrel-combined-check-260.yml
+# Refresh the temporary keys in /kfs2/projects/crop/buildstock/aws_credentials.sh first.
+schema_version: '0.3'
+buildstock_directory: /kfs2/projects/crop/repos/ComStock
+project_directory: national
+output_directory: /kfs2/projects/crop/runs/crop_combined_check_260
+weather_files_path: /kfs2/projects/crop/weather/BuildStock_2018_FIPS_HI.zip
+sys_image_dir: /kfs2/projects/crop/buildstock/apptainer_images
+
+sampler:
+  type: precomputed
+  args:
+    sample_file: /kfs2/projects/crop/samples/crop_combined_check_260.csv
+
+# 15,340 simulations in 12 jobs are 1,279 for each job. The time limit of a job is 13 rounds on the
+# 104 cores of a node x minutes_per_sim: 468 minutes. It is above max_minutes_per_sim, so one slow
+# simulation does not stop a job. Estimate of the need: about 1.7 hours for a job, with the
+# 8.5 minutes for a simulation of crop-kestrel-combined-25056.yml.
+kestrel:
+  account: crop
+  n_jobs: 12
+  minutes_per_sim: 36
+  postprocessing:
+    time: 600
+    n_workers: 2
+
+postprocessing:
+  keep_individual_timeseries: false
+  aws:
+    region_name: 'us-east-1'
+    s3:
+      bucket: crop-comstock-data
+      prefix: comstock/tests/
+
+baseline:
+  n_buildings_represented: 260
+  custom_gems: True
+
+# On Kestrel the gems come from the image and not from resources/Gemfile. The image file is
+# OpenStudio-<os_version>.<os_sha>-Apptainer.sif in sys_image_dir: os_sha is the build of
+# OpenStudio 3.10.0, and ct_adca4dea names the comstock-typical commit of the image. It is the
+# commit of resources/Gemfile, and the image of the pilot runs.
+os_version: os_3_10_0_ct_adca4dea
+os_sha: 86d7e215a1
+max_minutes_per_sim: 240
+
+workflow_generator:
+  type: commercial_default
+  args:
+    reporting_measures:
+    - measure_dir_name: SimulationOutputReport
+    - measure_dir_name: comstock_sensitivity_reports
+    - measure_dir_name: qoi_report
+    - measure_dir_name: simulation_settings_check
+      arguments:
+        run_sim_settings_checks: true
+    - measure_dir_name: emissions_reporting
+    - measure_dir_name: utility_bills
+    - measure_dir_name: run_directory_cleanup
+
+# 58 upgrades: the 65 upgrades of the 2025 Release 3 data without 27 (Ideal Thermal Air Loads, a
+# load study and no upgrade of a building) and without 35 and 38 to 42 (not ready: answer of the
+# ComStock team of 2026-12-07). "R3 <number>" is the upgrade number of that release. The Stage 1
+# surrogate tests have 56 of them: not 46 and 47 (photovoltaics), which do not change the site
+# energy use. They are here for their generation results.
+# up01 to up10 are the upgrades of the pilot runs, with their names and their order, so these
+# results files compare with the pilot. The others have the name and the order of the release.
+# The repository has no yml of the release, so each option comes from resources/options_lookup.tsv.
+# For 5 upgrades the lookup file has more than one option, and the option here is a choice (the
+# plain one): R3 11, 26, 31, 34 and 44. Compare them with the yml of the release if it is at hand.
+upgrades:
+  # R3 1
+  - upgrade_name: HP RTU E Backup
+    options:
+      - option: hvac_add_heat_pump_rtu|electric_backup_base
+  # R3 52
+  - upgrade_name: New Windows
+    options:
+      - option: env_new_aedg_windows|new_aedg_windows
+  # R3 43
+  - upgrade_name: LED Lighting
+    options:
+      - option: light_led|lighting_technology_gen5
+  # R3 4
+  - upgrade_name: HP RTU Std Performance
+    options:
+      - option: hvac_add_heat_pump_rtu|standard_performance
+  # R3 22
+  - upgrade_name: Advanced RTU Controls
+    options:
+      - option: hvac_advanced_rtu_controls|advanced_rtu_dcv_econ
+  # R3 19
+  - upgrade_name: Economizer
+    options:
+      - option: hvac_economizer|apply_measure
+  # R3 20
+  - upgrade_name: DCV
+    options:
+      - option: hvac_dcv_v2|demand_control_ventilation
+  # R3 48
+  - upgrade_name: Wall Insulation
+    options:
+      - option: env_exterior_wall_insulation|exterior_wall_insulation
+  # R3 49
+  - upgrade_name: Roof Insulation
+    options:
+      - option: env_roof_insul_aedg|roof_insul_aedg
+  # R3 54, Package 1
+  - upgrade_name: Envelope Package
+    options:
+      - option: env_exterior_wall_insulation|exterior_wall_insulation
+      - option: env_roof_insul_aedg|roof_insul_aedg
+      - option: env_new_aedg_windows|new_aedg_windows
+  # up11 and up from here: new for the image of CROP.
+  # R3 2
+  - upgrade_name: Variable Speed HP RTU, Original Heating Fuel Backup
+    options:
+      - option: hvac_add_heat_pump_rtu|orig_fuel_backup_base
+  # R3 3
+  - upgrade_name: Variable Speed HP RTU, Electric Backup, Energy Recovery
+    options:
+      - option: hvac_add_heat_pump_rtu|electric_backup_no_oversize_hr
+  # R3 5
+  - upgrade_name: Standard Performance HP RTU using Lab Data, Electric Backup
+    options:
+      - option: hvac_add_heat_pump_rtu|standard_performance_lab_data
+  # R3 6. The measure of the HP RTU adds the roof insulation itself.
+  - upgrade_name: Standard Performance HP RTU, Electric Backup + Roof Insulation
+    options:
+      - option: hvac_add_heat_pump_rtu|standard_performance_w_roof
+  # R3 7. The measure of the HP RTU adds the windows itself.
+  - upgrade_name: Standard Performance HP RTU, Electric Backup + New Windows
+    options:
+      - option: hvac_add_heat_pump_rtu|standard_performance_w_window
+  # R3 8
+  - upgrade_name: Standard Performance HP RTU, Electric Backup, 32F Minimum Compressor Lockout
+    options:
+      - option: hvac_add_heat_pump_rtu|compressor_lockout_32F
+  # R3 9
+  - upgrade_name: Standard Performance HP RTU, Electric Backup, 2F Unoccupied Htg Thermostat Setback
+    options:
+      - option: hvac_add_heat_pump_rtu|setback_2F
+  # R3 10
+  - upgrade_name: Commercial HVAC Challenge HP RTU, Electric Backup
+    options:
+      - option: hvac_add_heat_pump_rtu|cchpc_2027_spec
+  # R3 11. A choice: no heat recovery and no DCV.
+  - upgrade_name: Advanced RTU
+    options:
+      - option: hvac_rtu|upgrade_rtu
+  # R3 12
+  - upgrade_name: VRF with DOAS
+    options:
+      - option: hvac_vrf_hr_doas|vrf_hr
+  # R3 13
+  - upgrade_name: VRF with 25pct Upsizing Allowance
+    options:
+      - option: hvac_vrf_hr_doas|vrf_25pct_upsizing
+  # R3 14
+  - upgrade_name: DOAS HP Minisplits
+    options:
+      - option: hvac_add_doas_heat_pump_minisplit|hp_minisplit_default
+  # R3 15
+  - upgrade_name: HP Boiler, Electric Backup
+    options:
+      - option: hvac_replace_boiler_by_heatpump|boiler_backup_new_hot_water_setpoint_coil_autosize
+  # R3 16
+  - upgrade_name: HP Boiler, Gas Backup
+    options:
+      - option: hvac_replace_boiler_by_heatpump|gas_boiler_backup_new_hot_water_setpoint_coil_autosize
+  # R3 17
+  - upgrade_name: Condensing Gas Boilers
+    options:
+      - option: hvac_condensing_boiler|condensing_boiler
+  # R3 18
+  - upgrade_name: Electric Resistance Boilers
+    options:
+      - option: hvac_electric_boiler|elec_boiler
+  # R3 21
+  - upgrade_name: Energy Recovery for AHUs
+    options:
+      - option: hvac_exhaust_air_energy_or_heat_recovery|add_energy_or_heat_recovery
+  # R3 23
+  - upgrade_name: Unoccupied AHU Control
+    options:
+      - option: hvac_unocc_oa_control|unocc_oa_control
+  # R3 24
+  - upgrade_name: Fan Static Pressure Reset for Multizone VAV
+    options:
+      - option: hvac_fan_sp_reset|default
+  # R3 25
+  - upgrade_name: Thermostat Setbacks
+    options:
+      - option: hvac_thermostat_setback|htg10
+  # R3 26. A choice: no temperature reset.
+  - upgrade_name: VFD Pumps
+    options:
+      - option: hvac_pump|upgrade_pump
+  # R3 28
+  - upgrade_name: Hydronic Water-to-Water Geothermal Heat Pump
+    options:
+      - option: hvac_hydronic_geothermal_hp|hydronic_ghp
+  # R3 29
+  - upgrade_name: Packaged Water-to-Air Geothermal Heat Pump
+    options:
+      - option: hvac_packaged_geothermal_hp|packaged_ghp_dcv_econ
+  # R3 30
+  - upgrade_name: Console Water-to-Air Geothermal Heat Pump
+    options:
+      - option: hvac_console_geothermal_hp|console_ghp
+  # R3 31. A choice: the chiller only, no pump and no temperature reset.
+  - upgrade_name: Chiller Replacement
+    options:
+      - option: hvac_chiller|upgrade_chiller
+  # R3 32
+  - upgrade_name: Demand Flexibility, Thermostat Control, Load Shed for Daily Bldg Peak Reduction
+    options:
+      - option: thermostat_control_load_shed|shed_full_baseline_15min
+  # R3 33
+  - upgrade_name: Demand Flexibility, Thermostat Control, Load Shift for Daily Bldg Peak Reduction
+    options:
+      - option: thermostat_control_load_shift|shift_full_baseline_15min
+  # R3 34. A choice: 30 percent, as the lighting part of the packages.
+  - upgrade_name: Demand Flexibility, Lighting Control, Load Shed for Daily Bldg Peak Reduction
+    options:
+      - option: lighting_load_shed|light_shed_abs_30_15min
+  # R3 36
+  - upgrade_name: Demand Flexibility, Thermostat Control, Load Shed for Grid Peak Reduction
+    options:
+      - option: thermostat_control_grid_load_shed|tstat_grid_shed
+  # R3 37
+  - upgrade_name: Demand Flexibility, Lighting Control, Load Shed for Grid Peak Reduction
+    options:
+      - option: lighting_grid_load_shed|light_grid_shed_abs_30
+  # R3 44. A choice: daylighting and occupancy controls.
+  - upgrade_name: Lighting Controls
+    options:
+      - option: light_lighting_controls|daylighting_occupancy
+  # R3 45
+  - upgrade_name: Electric Kitchen Equipment
+    options:
+      - option: ppl_electric_kitchen_equip|electric_kitchen_equip
+  # R3 46
+  - upgrade_name: Photovoltaics with 40pct Roof Coverage
+    options:
+      - option: gen_pv|pv_40pct
+  # R3 47
+  - upgrade_name: Photovoltaics with 40pct Roof Coverage + Battery Storage
+    options:
+      - option: gen_pv|pv_40pct_w_batt
+  # R3 50
+  - upgrade_name: Secondary Windows
+    options:
+      - option: env_secondary_windows|secondary_windows
+  # R3 51
+  - upgrade_name: Window Film
+    options:
+      - option: env_window_film|window_film
+  # R3 53
+  - upgrade_name: Code Envelope
+    options:
+      - option: env_upgrade_envelope_to_code|envelope_to_code
+  # R3 55
+  - upgrade_name: Package 2, LED Lighting + Variable Speed HP RTU or HP Boilers
+    options:
+      - option: light_led|lighting_technology_gen5
+      - option: hvac_replace_boiler_by_heatpump|boiler_backup_new_hot_water_setpoint_coil_autosize
+      - option: hvac_add_heat_pump_rtu|electric_backup_base
+  # R3 56
+  - upgrade_name: Package 3, Package 2 with Standard Performance HP RTU
+    options:
+      - option: light_led|lighting_technology_gen5
+      - option: hvac_replace_boiler_by_heatpump|boiler_backup_new_hot_water_setpoint_coil_autosize
+      - option: hvac_add_heat_pump_rtu|standard_performance
+  # R3 57
+  - upgrade_name: Package 4, Package 1 + Package 2
+    options:
+      - option: env_exterior_wall_insulation|exterior_wall_insulation
+      - option: env_roof_insul_aedg|roof_insul_aedg
+      - option: env_new_aedg_windows|new_aedg_windows
+      - option: light_led|lighting_technology_gen5
+      - option: hvac_replace_boiler_by_heatpump|boiler_backup_new_hot_water_setpoint_coil_autosize
+      - option: hvac_add_heat_pump_rtu|electric_backup_base
+  # R3 58
+  - upgrade_name: Package 5, Variable Speed HP RTU or HP Boilers + Economizer + DCV + Energy Recovery
+    options:
+      - option: hvac_add_heat_pump_rtu|electric_backup_base
+      - option: hvac_replace_boiler_by_heatpump|boiler_backup_new_hot_water_setpoint_coil_autosize
+      - option: hvac_economizer|apply_measure
+      - option: hvac_dcv_v2|demand_control_ventilation
+      - option: hvac_exhaust_air_energy_or_heat_recovery|add_energy_or_heat_recovery
+  # R3 59
+  - upgrade_name: Package 6, Hydronic GHP or Packaged GHP or Console GHP
+    options:
+      - option: hvac_hydronic_geothermal_hp|hydronic_ghp
+      - option: hvac_packaged_geothermal_hp|packaged_ghp_dcv_econ
+      - option: hvac_console_geothermal_hp|console_ghp
+  # R3 60
+  - upgrade_name: Package 7, Demand Flexibility, Lighting + Thermostat Control, Load Shed for Grid Peak Reduction
+    options:
+      - option: thermostat_lighting_grid_load_shed|tstat_light_grid_shed
+  # R3 61. The measure of the load shed adds the PV itself.
+  - upgrade_name: Package 8, Demand Flexibility, Lighting + Thermostat Control Load Shed for Daily Bldg Peak Reduction + PV
+    options:
+      - option: thermostat_lighting_load_shed_pv|tstat_light_load_shed_pv
+  # R3 62
+  - upgrade_name: Package 9, Demand Flexibility, Lighting + Thermostat Control, Load Shed for Daily Bldg Peak Reduction
+    options:
+      - option: thermostat_lighting_load_shed|tstat_light_load_shed
+  # R3 63. The measures of the GHP add the envelope themselves.
+  - upgrade_name: Package 10, Package 1 + Package 6
+    options:
+      - option: hvac_hydronic_geothermal_hp_with_envelope|hydronic_ghp_envelope
+      - option: hvac_packaged_geothermal_hp_with_envelope|packaged_ghp_dcv_econ_envelope
+      - option: hvac_console_geothermal_hp_with_envelope|console_ghp_envelope
+  # R3 64. The measures of the GHP add the envelope and the lighting themselves.
+  - upgrade_name: Package 11, Package 10 + LED Lighting
+    options:
+      - option: hvac_hydronic_geothermal_hp_with_envelope_lighting|hydronic_ghp_envelope_lighting
+      - option: hvac_packaged_geothermal_hp_with_envelope_lighting|packaged_ghp_dcv_econ_envelope_lighting
+      - option: hvac_console_geothermal_hp_with_envelope_lighting|console_ghp_envelope_lighting
+  # R3 65
+  - upgrade_name: Package 12, Photovoltaics with 40pct Roof Coverage + Roof Insulation
+    options:
+      - option: gen_pv|pv_40pct
+      - option: env_roof_insul_aedg|roof_insul_aedg
