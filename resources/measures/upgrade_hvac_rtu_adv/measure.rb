@@ -1015,7 +1015,8 @@ class UpgradeHvacRtuAdv < OpenStudio::Measure::ModelMeasure
     # ---------------------------------------------------------
     # add systems with high outdoor air ratios to a list for non-applicability
     oa_ration_allowance = 0.55
-    selected_air_loops.each do |air_loop_hvac|
+    # loop over a sorted copy: deleting from the list being looped over skips the next unit
+    selected_air_loops.sort.each do |air_loop_hvac|
       thermal_zone = air_loop_hvac.thermalZones[0]
 
       # get the min OA flow rate for calculating unit OA fraction
@@ -1084,7 +1085,7 @@ class UpgradeHvacRtuAdv < OpenStudio::Measure::ModelMeasure
       end
 
       # if supply operating schedule does not include a 0, the unit does not night cycle
-      unit_night_cycles = night_cyc_sched_vals.include? [0, 0.0]
+      unit_night_cycles = night_cyc_sched_vals.any?(&:zero?)
 
       # register as not applicable if OA limit exceeded and unit has night cycling schedules
       next unless (min_oa_flow_ratio > oa_ration_allowance) && (unit_night_cycles == true)
