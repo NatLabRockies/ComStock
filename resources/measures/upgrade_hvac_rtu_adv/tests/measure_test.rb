@@ -1704,4 +1704,39 @@ class UpgradeHvacRtuAdvTest < Minitest::Test
     assert_oa_controller_sees_fan_airflow(applied, test_name)
     assert_fan_at_least_minimum_airflow_while_cooling(applied, test_name)
   end
+
+  # every unit with more than 55% outdoor air whose fan cycles at night is left out
+  def test_high_oa_night_cycling_units_are_all_left_out
+    osm_path = model_input_path('380_retail_psz_gas_6B.osm')
+    epw_path = epw_input_path('NE_Kearney_Muni_725526_16.epw')
+    measure = UpgradeHvacRtuAdv.new
+    model = load_model(osm_path)
+    argument_map = OpenStudio::Measure.convertOSArgumentVectorToMap(measure.arguments(model))
+
+    # alter every unit but one to cycle its fan at night with 60% outdoor air
+    fan_off = OpenStudio::Model::ScheduleConstant.new(model)
+    fan_off.setValue(0.0)
+    kept, *altered = model.getAirLoopHVACs.sort
+    assert_operator(altered.size, :>, 1)
+    altered.each do |air_loop|
+      controller_oa = air_loop.airLoopHVACOutdoorAirSystem.get.getControllerOutdoorAir
+      controller_oa.setMinimumOutdoorAirFlowRate(0.6 * air_loop.designSupplyAirFlowRate.get)
+      air_loop.supplyComponents.each do |component|
+        unitary = component.to_AirLoopHVACUnitarySystem
+        unitary.get.setSupplyAirFanOperatingModeSchedule(fan_off) if unitary.is_initialized
+      end
+    end
+    kept_name = kept.name.to_s
+
+    set_weather_and_apply_measure_and_run(__method__, measure, argument_map, osm_path, epw_path, model: model)
+    model = load_model(model_output_path(__method__))
+
+    upgraded = model.getAirLoopHVACs.select do |air_loop|
+      air_loop.supplyComponents.any? do |component|
+        unitary = component.to_AirLoopHVACUnitarySystem
+        unitary.is_initialized && unitary.get.coolingCoil.get.to_CoilCoolingDXMultiSpeed.is_initialized
+      end
+    end
+    assert_equal([kept_name], upgraded.map { |air_loop| air_loop.name.to_s })
+  end
 end
